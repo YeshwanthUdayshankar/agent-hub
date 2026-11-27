@@ -1,0 +1,134 @@
+export type AssetKind = "skill" | "subagent" | "instruction" | "cli-engine";
+export type AssetScope = "repo" | "workspace" | "global" | "registry";
+export type LinkMode = "symlink" | "copy";
+export type DriftStatus =
+  | "in_sync"
+  | "source_updated"
+  | "locally_modified"
+  | "broken_symlink"
+  | "untracked";
+export type IsolationMode = "direct" | "worktree";
+export type ExecMode = "stream" | "pty";
+export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type TargetConvention = "agents" | "claude" | "both";
+
+export interface RepoInfo {
+  id: string;
+  name: string;
+  path: string;
+  is_git: boolean;
+  git_branch: string | null;
+  git_dirty: boolean;
+  git_remote: string | null;
+  stack: string[];
+  readme_excerpt: string | null;
+  asset_counts: Record<string, number>;
+  last_scanned_at: string;
+}
+
+export interface EngineInputSpec {
+  type: "repo" | "path" | "string" | "enum" | "boolean" | "integer";
+  label?: string;
+  description?: string;
+  required: boolean;
+  default?: unknown;
+  values?: string[];
+}
+
+export interface AssetInfo {
+  id: string;
+  kind: AssetKind;
+  name: string;
+  description: string;
+  repo_id: string | null;
+  repo_name: string | null;
+  scope: AssetScope;
+  path: string;
+  content_sha256: string | null;
+  symlink_target: string | null;
+  symlink_broken: boolean;
+  metadata: Record<string, unknown>;
+  drift_status: DriftStatus | null;
+  link_id: string | null;
+  link_source_path: string | null;
+  last_scanned_at: string;
+}
+
+export interface AssetLinkInfo {
+  id: string;
+  source_asset_id: string;
+  source_path: string;
+  target_repo_id: string | null;
+  target_path: string;
+  mode: LinkMode;
+  copied_sha256: string | null;
+  drift_status: DriftStatus;
+  created_at: string;
+}
+
+export interface RunnerAdapterInfo {
+  id: string;
+  name: string;
+  kind: "cli-engine" | "coding-cli";
+  available: boolean;
+  executable: string | null;
+  version: string | null;
+  supports_pty: boolean;
+  supports_stream: boolean;
+}
+
+export interface HealthStatus {
+  status: string;
+  version: string;
+  roots: string[];
+  global_dirs: string[];
+  runners: RunnerAdapterInfo[];
+  langfuse_url: string | null;
+  langfuse_reachable: boolean;
+  active_runs: number;
+}
+
+export interface RunRecord {
+  id: string;
+  asset_id: string | null;
+  asset_name: string;
+  adapter: string;
+  runner_cli: string | null;
+  target_repo_id: string | null;
+  target_path: string;
+  isolation_mode: IsolationMode;
+  worktree_path: string | null;
+  worktree_branch: string | null;
+  exec_mode: ExecMode;
+  status: RunStatus;
+  command_argv: string[];
+  inputs: Record<string, unknown>;
+  env_profile: string | null;
+  exit_code: number | null;
+  log_path: string;
+  artifact_dir: string;
+  langfuse_url: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface ArtifactItem {
+  relpath: string;
+  size_bytes: number;
+  kind: string;
+}
+
+export interface WorktreeDiffInfo {
+  run_id: string;
+  worktree_path: string | null;
+  branch: string | null;
+  has_changes: boolean;
+  files: string[];
+  diff: string;
+}
+
+export interface EnvProfileSummary {
+  name: string;
+  path: string;
+  keys: string[];
+}

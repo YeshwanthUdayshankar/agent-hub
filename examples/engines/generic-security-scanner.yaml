@@ -1,0 +1,41 @@
+# Example central registry manifest for a sandboxed security scanner CLI engine.
+# Copy to ~/.config/agent-hub/engines/ and adjust `cwd` to point to your local checkout.
+schema_version: 1
+engines:
+  - id: sandbox-security-remediate
+    name: Sandboxed Security Remediate (Example)
+    description: Runs isolated SAST, CVE reachability, active probing, and patch verification against any local repository.
+    kind: cli-engine
+    cwd: "/path/to/your/scanner-repo"
+    command:
+      - uv
+      - run
+      - vulnbox
+      - remediate
+      - "{{inputs.target_repo}}"
+      - --backend
+      - "{{inputs.backend}}"
+      - --out
+      - "{{run.artifact_dir}}"
+    execution:
+      mode: stream
+      default_isolation: direct
+      mutates_target: false
+      timeout_seconds: 1800
+    env:
+      load_engine_dotenv: true
+      load_target_dotenv: false
+    inputs:
+      target_repo:
+        type: repo
+        label: Target Repository
+        required: true
+      backend:
+        type: enum
+        label: Sandbox Backend
+        values: [docker, local]
+        default: docker
+    artifacts:
+      - "**/*.md"
+      - "**/*.sarif"
+      - "**/*.patch"

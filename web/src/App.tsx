@@ -1,0 +1,883 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Boxes,
+  FolderGit2,
+  Sparkles,
+  Bot,
+  Cpu,
+  Play,
+  FolderPlus,
+  RefreshCw,
+  Search,
+  Link2,
+  Save,
+  Trash2,
+  GitBranch,
+  FileText,
+  Settings,
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+} from "lucide-react";
+import { api, wsUrl } from "./api";
+import type {
+  AssetInfo,
+  AssetLinkInfo,
+  EnvProfileSummary,
+  HealthStatus,
+  RepoInfo,
+  RunRecord,
+} from "./types";
+import { AttachModal } from "./components/AttachModal";
+import { BootstrapModal } from "./components/BootstrapModal";
+import { RunModal } from "./components/RunModal";
+import { RunDetailView } from "./components/RunDetailView";
+
+type Section = "dashboard" | "repos" | "skills" | "subagents" | "engines" | "instructions" | "runs" | "settings";
+
+export function App() {
+  const [section, setSection] = useState<Section>("dashboard");
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [repos, setRepos] = useState<RepoInfo[]>([]);
+  const [assets, setAssets] = useState<AssetInfo[]>([]);
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
+  const [query, setQuery] = useState("");
+  const [scanning, setScanning] = useState(false);
+
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [assetContent, setAssetContent] = useState<string>("");
+  const [assetLinks, setAssetLinks] = useState<AssetLinkInfo[]>([]);
+  const [editing, setEditing] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+
+  const [attachAsset, setAttachAsset] = useState<AssetInfo | null>(null);
+  const [showBootstrap, setShowBootstrap] = useState(false);
+  const [runModalCtx, setRunModalCtx] = useState<{
+    asset?: AssetInfo | null;
+    repoId?: string | null;
+  } | null>(null);
+
+  const refreshAll = useCallback(async () => {
+    const [h, r, a, rn, ep] = await Promise.all([
+      api.health(),
+      api.repos(),
+      api.assets(),
+      api.runs(),
+      api.envProfiles(),
+    ]);
+    setHealth(h);
+    setRepos(r);
+    setAssets(a);
+    setRuns(rn);
+    setEnvProfiles(ep);
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+    const ws = new WebSocket(wsUrl("/api/events"));
+    ws.onmessage = () => {
+      void refreshAll();
+    };
+    return () => ws.close();
+  }, [refreshAll]);
+
+  const refreshSelectedAsset = useCallback(async (id: string) => {
+    try {
+      const res = await api.assetDetail(id);
+      setAssetContent(res.content || "");
+      setAssetLinks(res.links);
+    } catch {
+      setAssetContent("");
+      setAssetLinks([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedAssetId) return;
+    setEditing(false);
+    setSaveMessage(null);
+    void refreshSelectedAsset(selectedAssetId);
+  }, [selectedAssetId, refreshSelectedAsset]);
+
+  const handleRescan = async () => {
+    setScanning(true);
+    try {
+      await api.scan();
+      await refreshAll();
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleSaveContent = async () => {
+    if (!selectedAssetId) return;
+    try {
+      await api.saveAssetContent(selectedAssetId, assetContent);
+      setEditing(false);
+      setSaveMessage("Saved and rescanned.");
+      await refreshAll();
+    } catch (e) {
+      setSaveMessage(`Error: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handleSyncLink = async (linkId: string) => {
+    await api.syncLink(linkId);
+    await refreshAll();
+    if (selectedAssetId) {
+      const res = await api.assetDetail(selectedAssetId);
+      setAssetLinks(res.links);
+    }
+  };
+
+  const handleDeleteLink = async (linkId: string) => {
+    await api.deleteLink(linkId);
+    await refreshAll();
+    if (selectedAssetId) {
+      const res = await api.assetDetail(selectedAssetId);
+      setAssetLinks(res.links);
+    }
+  };
+
+  const counts = useMemo(() => {
+    const byKind: Record<string, number> = { skill: 0, subagent: 0, "cli-engine": 0, instruction: 0 };
+    for (const a of assets) byKind[a.kind] = (byKind[a.kind] || 0) + 1;
+    return byKind;
+  }, [assets]);
+
+  const activeRunsCount = runs.filter((r) => r.status === "running" || r.status === "queued").length;
+
+  const filteredAssets = useMemo(() => {
+    const kindMap: Partial<Record<Section, string>> = {
+      skills: "skill",
+      subagents: "subagent",
+      engines: "cli-engine",
+      instructions: "instruction",
+    };
+    const wantKind = kindMap[section];
+    return assets.filter((a) => {
+      if (wantKind && a.kind !== wantKind) return false;
+      if (query.trim()) {
+        const q = query.toLowerCase();
+        return (
+          a.name.toLowerCase().includes(q) ||
+          a.description.toLowerCase().includes(q) ||
+          (a.repo_name || "").toLowerCase().includes(q) ||
+          a.path.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [assets, section, query]);
+
+  const filteredRepos = useMemo(() => {
+    if (!query.trim()) return repos;
+    const q = query.toLowerCase();
+    return repos.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        (r.readme_excerpt || "").toLowerCase().includes(q) ||
+        r.stack.some((s) => s.toLowerCase().includes(q))
+    );
+  }, [repos, query]);
+
+  const selectedAsset = useMemo(
+    () => assets.find((a) => a.id === selectedAssetId) || null,
+    [assets, selectedAssetId]
+  );
+
+  const selectedRepo = useMemo(
+    () => repos.find((r) => r.id === selectedRepoId) || null,
+    [repos, selectedRepoId]
+  );
+
+  const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
+    { id: "dashboard", label: "Overview", icon: Boxes },
+    { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
+    { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
+    { id: "subagents", label: "Subagents", icon: Bot, count: counts.subagent },
+    { id: "engines", label: "CLI Engines", icon: Cpu, count: counts["cli-engine"] },
+    { id: "instructions", label: "Instructions", icon: FileText, count: counts.instruction },
+    { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
+    { id: "settings", label: "Runners & Config", icon: Settings },
+  ];
+
+  const isCatalogSection =
+    section === "skills" || section === "subagents" || section === "engines" || section === "instructions";
+
+  return (
+    <div className="flex min-h-screen bg-slate-950 text-slate-100">
+      {/* Sidebar */}
+      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/50">
+        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
+            <Boxes className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-sm font-bold tracking-tight text-white">Agent Hub</div>
+            <div className="text-[11px] text-slate-400">v{health?.version || "0.2.0"} · Local</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  setSection(item.id);
+                  setSelectedRunId(null);
+                  setSelectedRepoId(null);
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  active
+                    ? "bg-sky-500/15 text-sky-200"
+                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4" />
+                  {item.label}
+                </span>
+                {item.count !== undefined && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                      item.id === "runs" && activeRunsCount > 0
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-800 p-3 text-[11px] text-slate-500">
+          <div className="flex items-center justify-between">
+            <span>Langfuse</span>
+            <span className={health?.langfuse_reachable ? "text-emerald-400" : "text-slate-500"}>
+              {health?.langfuse_reachable ? "Connected" : "Offline"}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between">
+            <span>CLIs ready</span>
+            <span className="text-slate-300">
+              {health ? health.runners.filter((r) => r.available).length : 0}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex flex-1 flex-col min-w-0">
+        {/* Topbar */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/30 px-6 py-3">
+          <div className="relative w-full max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search repos, skills, subagents, CLI engines..."
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pl-9 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleRescan}
+              disabled={scanning}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+              Rescan
+            </button>
+            <button
+              onClick={() => setShowBootstrap(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <FolderPlus className="h-3.5 w-3.5 text-sky-400" />
+              New Repo
+            </button>
+            <button
+              onClick={() => setRunModalCtx({})}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Run Anything
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto p-6">
+          {/* Selected Run Detail overrides section */}
+          {selectedRunId ? (
+            <RunDetailView
+              key={selectedRunId}
+              runId={selectedRunId}
+              langfuseReachable={Boolean(health?.langfuse_reachable)}
+              onBack={() => setSelectedRunId(null)}
+              onUpdated={refreshAll}
+            />
+          ) : section === "dashboard" ? (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                {[
+                  { label: "Repositories", value: repos.length, icon: FolderGit2, color: "text-sky-400", target: "repos" as Section },
+                  { label: "Skills (SKILL.md)", value: counts.skill, icon: Sparkles, color: "text-amber-400", target: "skills" as Section },
+                  { label: "Subagents", value: counts.subagent, icon: Bot, color: "text-violet-400", target: "subagents" as Section },
+                  { label: "CLI Engines", value: counts["cli-engine"], icon: Cpu, color: "text-emerald-400", target: "engines" as Section },
+                ].map((c) => {
+                  const Icon = c.icon;
+                  return (
+                    <button
+                      key={c.label}
+                      onClick={() => setSection(c.target)}
+                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-left hover:border-slate-700 transition"
+                    >
+                      <div>
+                        <div className="text-xs text-slate-400">{c.label}</div>
+                        <div className="mt-1 text-2xl font-bold text-white">{c.value}</div>
+                      </div>
+                      <Icon className={`h-7 w-7 ${c.color}`} />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                {/* Recent Runs */}
+                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-white">Recent Runs</h3>
+                    <button onClick={() => setSection("runs")} className="text-xs text-sky-400 hover:underline">
+                      View all
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {runs.slice(0, 6).map((r) => (
+                      <button
+                        key={r.id}
+                        onClick={() => setSelectedRunId(r.id)}
+                        className="flex w-full items-center justify-between rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-left text-xs hover:border-slate-700"
+                      >
+                        <div>
+                          <div className="font-medium text-slate-200">{r.asset_name}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{r.target_path}</div>
+                        </div>
+                        <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                          {r.status}
+                        </span>
+                      </button>
+                    ))}
+                    {runs.length === 0 && (
+                      <p className="text-xs text-slate-500">
+                        No runs yet. Click <strong>Run Anything</strong> to execute a skill, subagent, or engine.
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Detected Coding CLIs */}
+                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+                  <h3 className="mb-3 text-sm font-semibold text-white">Detected Agent Runtimes</h3>
+                  <div className="space-y-2">
+                    {(health?.runners || []).map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center justify-between rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <div className="font-medium text-slate-200">{r.name}</div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {r.executable || "Not found on PATH"}
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] ${
+                            r.available
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : "bg-slate-800 text-slate-500"
+                          }`}
+                        >
+                          {r.available ? "Ready" : "Unavailable"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : section === "repos" ? (
+            selectedRepo ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                  <div>
+                    <button
+                      onClick={() => setSelectedRepoId(null)}
+                      className="mb-1 text-xs text-sky-400 hover:underline"
+                    >
+                      ← Back to all repositories
+                    </button>
+                    <h2 className="text-lg font-bold text-white">{selectedRepo.name}</h2>
+                    <p className="font-mono text-xs text-slate-400">{selectedRepo.path}</p>
+                  </div>
+                  <button
+                    onClick={() => setRunModalCtx({ repoId: selectedRepo.id })}
+                    className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Play className="h-3.5 w-3.5" /> Run Agent on Repo
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+                  <h3 className="mb-3 text-sm font-semibold text-white">
+                    Assets in {selectedRepo.name}
+                  </h3>
+                  <div className="space-y-2">
+                    {assets
+                      .filter((a) => a.repo_id === selectedRepo.id)
+                      .map((a) => (
+                        <div
+                          key={a.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-100">{a.name}</span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                {a.kind}
+                              </span>
+                              {a.symlink_target && (
+                                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                  symlink
+                                </span>
+                              )}
+                              {a.drift_status === "source_updated" && (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                                  source updated
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-400">{a.description}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {a.link_id && a.drift_status === "source_updated" && (
+                              <button
+                                onClick={() => void handleSyncLink(a.link_id!)}
+                                className="rounded border border-amber-600 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-950"
+                              >
+                                Pull Update
+                              </button>
+                            )}
+                            {(a.kind === "skill" || a.kind === "subagent") && (
+                              <button
+                                onClick={() => setAttachAsset(a)}
+                                className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                              >
+                                Share
+                              </button>
+                            )}
+                            {a.kind !== "instruction" && (
+                              <button
+                                onClick={() => setRunModalCtx({ asset: a, repoId: selectedRepo.id })}
+                                className="rounded bg-emerald-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                              >
+                                Run
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    {assets.filter((a) => a.repo_id === selectedRepo.id).length === 0 && (
+                      <p className="text-xs text-slate-500">
+                        No agents, skills, or instructions in this repo yet. Attach skills from the Skills tab!
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {filteredRepos.map((r) => (
+                  <div
+                    key={r.id}
+                    onClick={() => setSelectedRepoId(r.id)}
+                    className="cursor-pointer rounded-xl border border-slate-800 bg-slate-900/50 p-4 transition hover:border-sky-500/50"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-white">{r.name}</h3>
+                      {r.is_git && (
+                        <span className="flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                          <GitBranch className="h-3 w-3" />
+                          {r.git_branch || "HEAD"}
+                          {r.git_dirty ? "*" : ""}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 text-xs text-slate-400">
+                      {r.readme_excerpt || r.path}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-1">
+                      {r.stack.map((s) => (
+                        <span key={s} className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
+                          {s}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex items-center justify-between border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
+                      <span>
+                        Skills: <strong className="text-slate-200">{r.asset_counts.skill || 0}</strong> · Agents:{" "}
+                        <strong className="text-slate-200">{r.asset_counts.subagent || 0}</strong> · Engines:{" "}
+                        <strong className="text-slate-200">{r.asset_counts["cli-engine"] || 0}</strong>
+                      </span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRunModalCtx({ repoId: r.id });
+                        }}
+                        className="rounded bg-emerald-600/20 px-2 py-0.5 text-emerald-300 hover:bg-emerald-600/30"
+                      >
+                        Run
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : isCatalogSection ? (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              {/* Asset List */}
+              <div className="space-y-2 lg:col-span-5">
+                {filteredAssets.map((a) => (
+                  <button
+                    key={a.id}
+                    onClick={() => setSelectedAssetId(a.id)}
+                    className={`w-full rounded-xl border p-3.5 text-left transition ${
+                      selectedAssetId === a.id
+                        ? "border-sky-500 bg-sky-500/10"
+                        : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">{a.name}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {a.repo_name || a.scope}
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {a.symlink_target && (
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                          Symlinked
+                        </span>
+                      )}
+                      {a.drift_status === "source_updated" && (
+                        <span className="flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                          <AlertTriangle className="h-3 w-3" /> Source Updated
+                        </span>
+                      )}
+                      {a.drift_status === "broken_symlink" && (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                          Broken Symlink
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+                {filteredAssets.length === 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-500">
+                    No matching items found.
+                  </div>
+                )}
+              </div>
+
+              {/* Asset Detail & Editor */}
+              <div className="lg:col-span-7">
+                {selectedAsset ? (
+                  <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/50 p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base font-bold text-white">{selectedAsset.name}</h2>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                            {selectedAsset.kind}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-mono text-[11px] text-slate-400 break-all">
+                          {selectedAsset.path}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(selectedAsset.kind === "skill" || selectedAsset.kind === "subagent") && (
+                          <button
+                            onClick={() => setAttachAsset(selectedAsset)}
+                            className="flex items-center gap-1.5 rounded-lg border border-sky-600/60 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
+                          >
+                            <Link2 className="h-3.5 w-3.5" /> Attach to Repos
+                          </button>
+                        )}
+                        {selectedAsset.kind !== "instruction" && (
+                          <button
+                            onClick={() => setRunModalCtx({ asset: selectedAsset })}
+                            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                          >
+                            <Play className="h-3.5 w-3.5" /> Run...
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Linked installations */}
+                    {assetLinks.length > 0 && (
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                        <div className="mb-2 text-xs font-semibold text-slate-300">
+                          Attached Installations ({assetLinks.length})
+                        </div>
+                        <div className="space-y-1.5">
+                          {assetLinks.map((lnk) => (
+                            <div
+                              key={lnk.id}
+                              className="flex items-center justify-between gap-2 text-[11px] text-slate-300"
+                            >
+                              <span className="truncate font-mono">
+                                [{lnk.mode}] {lnk.target_path}
+                              </span>
+                              <div className="flex shrink-0 gap-1.5">
+                                {lnk.mode === "copy" && (
+                                  <button
+                                    onClick={() => void handleSyncLink(lnk.id)}
+                                    className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800"
+                                  >
+                                    Sync
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => void handleDeleteLink(lnk.id)}
+                                  className="rounded border border-rose-900 p-1 text-rose-400 hover:bg-rose-950"
+                                  title="Remove link/copy"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Source Content Viewer / Editor */}
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-300">Definition Content</span>
+                        <div className="flex items-center gap-2">
+                          {saveMessage && <span className="text-[11px] text-emerald-400">{saveMessage}</span>}
+                          {editing ? (
+                            <>
+                              <button
+                                onClick={() => setEditing(false)}
+                                className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                onClick={handleSaveContent}
+                                className="flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+                              >
+                                <Save className="h-3 w-3" /> Save
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => setEditing(true)}
+                              className="rounded border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {editing ? (
+                        <textarea
+                          rows={18}
+                          value={assetContent}
+                          onChange={(e) => setAssetContent(e.target.value)}
+                          className="w-full rounded-lg border border-sky-500/60 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:outline-none"
+                        />
+                      ) : (
+                        <pre className="max-h-[460px] overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
+                          {assetContent || "(No readable file content)"}
+                        </pre>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-slate-800 text-xs text-slate-500">
+                    Select an item on the left to inspect, edit, attach, or run it.
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : section === "runs" ? (
+            <div className="space-y-2">
+              {runs.map((r) => (
+                <button
+                  key={r.id}
+                  onClick={() => setSelectedRunId(r.id)}
+                  className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3 text-left transition hover:border-sky-500/50"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{r.asset_name}</span>
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                        {r.adapter}
+                      </span>
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
+                        {r.isolation_mode}
+                      </span>
+                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                        {r.exec_mode}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-mono text-xs text-slate-400">
+                      {r.id} · {r.target_path} · {new Date(r.started_at).toLocaleString()}
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      r.status === "succeeded"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : r.status === "failed"
+                        ? "bg-rose-500/15 text-rose-300"
+                        : "bg-sky-500/15 text-sky-300"
+                    }`}
+                  >
+                    {r.status}
+                  </span>
+                </button>
+              ))}
+              {runs.length === 0 && (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-500">
+                  No runs recorded yet.
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Settings / Runners view */
+            <div className="space-y-4 max-w-3xl">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <h3 className="mb-2 text-sm font-semibold text-white">Configured Workspace Roots</h3>
+                <ul className="space-y-1 font-mono text-xs text-slate-300">
+                  {(health?.roots || []).map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+                {health?.global_dirs && health.global_dirs.length > 0 && (
+                  <>
+                    <h4 className="mt-4 mb-1 text-xs font-semibold text-slate-400">Global Agent Directories</h4>
+                    <ul className="space-y-1 font-mono text-xs text-slate-400">
+                      {health.global_dirs.map((g) => (
+                        <li key={g}>{g}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                <h3 className="mb-2 text-sm font-semibold text-white">Named Local Env Profiles (Keys Only)</h3>
+                {envProfiles.length > 0 ? (
+                  <div className="space-y-2">
+                    {envProfiles.map((p) => (
+                      <div key={p.name} className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+                        <div className="font-semibold text-slate-200">{p.name}</div>
+                        <div className="mt-1 font-mono text-[11px] text-slate-400">
+                          Keys: {p.keys.join(", ") || "(empty)"}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    Place mode-0600 <code className="text-sky-300">*.env</code> files in{" "}
+                    <code className="text-sky-300">~/.config/agent-hub/env-profiles/</code> to select
+                    reusable secret profiles per run without storing secrets in SQLite.
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-white">Langfuse Integration</span>
+                  <span className="flex items-center gap-1 text-slate-300">
+                    {health?.langfuse_reachable ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4 text-emerald-400" /> Reachable
+                      </>
+                    ) : (
+                      "Not reachable"
+                    )}
+                  </span>
+                </div>
+                <p className="mt-1 font-mono text-slate-400">{health?.langfuse_url || "Not configured"}</p>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Modals */}
+      {attachAsset && (
+        <AttachModal
+          asset={attachAsset}
+          repos={repos}
+          onClose={() => setAttachAsset(null)}
+          onSuccess={() => {
+            void refreshAll();
+            if (selectedAssetId) void refreshSelectedAsset(selectedAssetId);
+          }}
+        />
+      )}
+
+      {showBootstrap && (
+        <BootstrapModal
+          roots={health?.roots || []}
+          assets={assets}
+          onClose={() => setShowBootstrap(false)}
+          onCreated={(repoId) => {
+            void refreshAll();
+            if (repoId) {
+              setSection("repos");
+              setSelectedRepoId(repoId);
+            }
+          }}
+        />
+      )}
+
+      {runModalCtx && (
+        <RunModal
+          initialAsset={runModalCtx.asset}
+          initialRepoId={runModalCtx.repoId}
+          repos={repos}
+          assets={assets}
+          runners={health?.runners || []}
+          envProfiles={envProfiles}
+          onClose={() => setRunModalCtx(null)}
+          onLaunched={(run) => {
+            void refreshAll();
+            setSection("runs");
+            setSelectedRunId(run.id);
+          }}
+        />
+      )}
+    </div>
+  );
+}

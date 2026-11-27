@@ -1,0 +1,110 @@
+# Agent Hub — End-to-End User Journey
+
+This guide walks through the full **Agent Hub** user experience—from discovering existing repositories, skills, subagents, and CLI engines, to sharing assets across repositories, bootstrapping a brand-new repository, and executing isolated runs with live logs, unified diffs, artifacts, and an interactive browser PTY terminal.
+
+All screenshots below are captured directly from the automated headless Chrome Playwright end-to-end test suite (`cd web && CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui`).
+
+---
+
+## 1. Workspace Overview & Runtime Detection
+
+When you launch `uv run agent-hub serve --root /path/to/projects`, Agent Hub scans every configured workspace root and global agent folder (`~/.agents`, `~/.claude`, `~/.gemini`), keeping the local filesystem as the single source of truth.
+
+The **Overview** dashboard shows:
+- Counts of discovered **Repositories**, **Skills (`SKILL.md`)**, **Subagents**, and **CLI Engines**.
+- Auto-detected local coding agent CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`) and their readiness status.
+- Live **Langfuse** connectivity status in the sidebar footer for optional trace deep-linking.
+
+![Overview Dashboard](screenshots/01-overview.png)
+
+---
+
+## 2. Browsing Repositories & Inspecting Repo Assets
+
+Open **Repositories** to see every project under your workspace roots with Git branch & dirty-state badges, detected technology stacks (`Python`, `Node/TS`, `Go`, `Rust`, `Docker`), README excerpts, and asset counts.
+
+![Repositories Grid](screenshots/02-repositories.png)
+
+Clicking any repository opens its **Repository Detail** view, showing all local, symlinked, or copied skills, subagents, instructions (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`), and engines—plus a 1-click **Run Agent on Repo** launcher.
+
+![Repository Detail](screenshots/03-repo-detail.png)
+
+---
+
+## 3. Sharing Skills & Subagents Across Repositories
+
+From the **Skills** or **Subagents** catalog, click **Attach to Repos** to reuse any asset from Repo A in Repo B (or install it globally into `~/.agents` / `~/.claude`):
+
+- **Symlink (Recommended):** Keeps a single canonical source of truth; edits propagate automatically across every linked repo.
+- **Copy / Pin:** Snapshots the asset into the target repo for standalone/public portability while tracking SHA-256 hashes to flag `Source Updated` or `Locally Modified` drift with 1-click **Sync**.
+- **Directory Convention:** Install into `.agents/`, `.claude/`, or **Both** simultaneously.
+
+![Attach Skill Modal](screenshots/05-attach-modal.png)
+
+Once attached, the **Skills Catalog** detail pane lists all **Attached Installations** (with per-link **Sync** and **Remove** controls) alongside a frontmatter-validated inline **Definition Content** editor.
+
+![Skills Catalog and Inline Editor](screenshots/04-skills-catalog.png)
+
+---
+
+## 4. Bootstrapping a Brand-New Repository
+
+Click **New Repo** in the top bar to scaffold a brand-new repository under any configured workspace root:
+- Choose a starter template (`Python (uv + pyproject.toml)`, `Node / TypeScript`, `Go module`, or `Empty`).
+- Automatically run `git init` and generate `README.md`, `.gitignore`, and `AGENTS.md`.
+- Multi-select any existing **Skills** and **Subagents** from your other repos to pre-wire via Symlink or Copy.
+
+![Bootstrap New Repository Modal](screenshots/06-bootstrap-modal.png)
+
+---
+
+## 5. Running Agents, Skills & Standalone CLI Engines
+
+Click **Run Anything** (or **Run** on any repo/asset card) to open the **Universal Run Modal**:
+- **Standalone CLI Engines** (declared via `agent-hub.yaml` or `~/.config/agent-hub/engines/*.yaml`) automatically render typed forms (`repo`, `enum`, `string`, `boolean`, `integer`).
+- **Skills, Subagents & Freeform Tasks** execute through any auto-detected coding agent CLI (`agy`, `gemini`, `claude`, `codex`, `opencode`) with optional **ephemeral skill overlays** (zero mutation to the target repo).
+- Choose **Isolation Mode** (**Git Worktree** vs **Direct Path**), **Execution Viewer** (**Stream Logs** vs **Interactive PTY**), and an optional **Named Env Profile** (loaded from mode-`0600` `.env` files, never stored in SQLite).
+
+![Universal Run Modal](screenshots/07-run-modal.png)
+
+---
+
+## 6. Live Streaming Output & Automatic Secret Redaction
+
+Headless runs stream real-time output over WebSockets into the **Live Output** viewer. All loaded `.env` secret values and common token formats (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`) are automatically scrubbed to `[REDACTED]` before persisting to disk or streaming to the browser.
+
+![Live Streaming Output with Secret Redaction](screenshots/08-run-output.png)
+
+---
+
+## 7. Inspecting Generated Artifacts
+
+Any report, SARIF scan, JSON output, or patch file written to `{{run.artifact_dir}}` is automatically indexed in the **Artifacts** tab for instant browser inspection (with strict directory confinement).
+
+![Run Artifacts Viewer](screenshots/09-run-artifacts.png)
+
+---
+
+## 8. Reviewing Isolated Git Worktree Diffs & Applying Changes
+
+Mutating runs execute inside an isolated Git worktree (`agent-hub/<run-id>`) so your target repository's working tree stays completely untouched until you review the result.
+
+Switch to the **Git Diff** tab to inspect color-coded additions, deletions, and new files—then click **Apply to Target Repo** to bring changes back cleanly, or **Discard Worktree** to clean up with zero side effects.
+
+![Isolated Worktree Git Diff Viewer](screenshots/10-run-diff.png)
+
+---
+
+## 9. Interactive Browser PTY Terminal (`xterm.js`) for HITL & CLIs
+
+For interactive coding sessions or engines with Human-in-the-Loop (HITL) approval TUIs (such as `psirt-engine review`), choose **Interactive PTY**. Agent Hub allocates a real Linux pseudo-terminal (`pty.openpty`) bridged over WebSockets to an embedded **`xterm.js`** terminal—supporting live keyboard input, terminal resizing, and full redacted transcript recording.
+
+![Interactive PTY Terminal](screenshots/11-pty-terminal.png)
+
+---
+
+## 10. Runners, Roots, Env Profiles & Langfuse Configuration
+
+Open **Runners & Config** to audit configured workspace roots, global agent directories, named local `.env` profiles (showing **variable names only—never secret values**), and Langfuse observability connectivity.
+
+![Runners and Configuration](screenshots/12-settings.png)

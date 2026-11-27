@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+AssetKind = Literal["skill", "subagent", "instruction", "cli-engine"]
+AssetScope = Literal["repo", "workspace", "global", "registry"]
+LinkMode = Literal["symlink", "copy"]
+DriftStatus = Literal["in_sync", "source_updated", "locally_modified", "broken_symlink", "untracked"]
+IsolationMode = Literal["direct", "worktree"]
+ExecMode = Literal["stream", "pty"]
+RunStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+TargetConvention = Literal["agents", "claude", "both"]
+
+
+class RepoInfo(BaseModel):
+    id: str
+    name: str
+    path: str
+    is_git: bool = False
+    git_branch: str | None = None
+    git_dirty: bool = False
+    git_remote: str | None = None
+    stack: list[str] = Field(default_factory=list)
+    readme_excerpt: str | None = None
+    asset_counts: dict[str, int] = Field(default_factory=dict)
+    last_scanned_at: str
+
+
+class EngineInputSpec(BaseModel):
+    type: Literal["repo", "path", "string", "enum", "boolean", "integer"] = "string"
+    label: str | None = None
+    description: str | None = None
+    required: bool = False
+    default: Any = None
+    values: list[str] = Field(default_factory=list)
+
+
+class EngineExecutionConfig(BaseModel):
+    mode: ExecMode = "stream"
+    default_isolation: IsolationMode = "direct"
+    mutates_target: bool = False
+    timeout_seconds: int = 1800
+
+
+class EngineEnvConfig(BaseModel):
+    load_engine_dotenv: bool = False
+    load_target_dotenv: bool = False
+
+
+class EngineDefinition(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    kind: Literal["cli-engine"] = "cli-engine"
+    cwd: str
+    command: list[str]
+    execution: EngineExecutionConfig = Field(default_factory=EngineExecutionConfig)
+    env: EngineEnvConfig = Field(default_factory=EngineEnvConfig)
+    inputs: dict[str, EngineInputSpec] = Field(default_factory=dict)
+    artifacts: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    source_manifest: str | None = None
+
+
+class AssetInfo(BaseModel):
+    id: str
+    kind: AssetKind
+    name: str
+    description: str = ""
+    repo_id: str | None = None
+    repo_name: str | None = None
+    scope: AssetScope = "repo"
+    path: str
+    content_sha256: str | None = None
+    symlink_target: str | None = None
+    symlink_broken: bool = False
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    drift_status: DriftStatus | None = None
+    link_id: str | None = None
+    link_source_path: str | None = None
+    last_scanned_at: str
+
+
+class AssetLinkInfo(BaseModel):
+    id: str
+    source_asset_id: str
+    source_path: str
+    target_repo_id: str | None = None
+    target_path: str
+    mode: LinkMode
+    copied_sha256: str | None = None
+    drift_status: DriftStatus = "in_sync"
+    created_at: str
+
+
+class AttachAssetRequest(BaseModel):
+    target_repo_ids: list[str] = Field(default_factory=list)
+    attach_global: bool = False
+    mode: LinkMode = "symlink"
+    convention: TargetConvention = "agents"
+    overwrite: bool = False
+
+
+class UpdateContentRequest(BaseModel):
+    content: str
+
+
+class BootstrapRepoRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    root_path: str | None = None
+    template: Literal["empty", "python-uv", "node-ts", "go"] = "empty"
+    init_git: bool = True
+    description: str = ""
+    attach_asset_ids: list[str] = Field(default_factory=list)
+    attach_mode: LinkMode = "symlink"
+    attach_convention: TargetConvention = "agents"
+    agents_md: str | None = None
+
+
+class RunnerAdapterInfo(BaseModel):
+    id: str
+    name: str
+    kind: Literal["cli-engine", "coding-cli"]
+    available: bool
+    executable: str | None = None
+    version: str | None = None
+    supports_pty: bool = True
+    supports_stream: bool = True
+
+
+class RunRequest(BaseModel):
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str = ""
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    isolation_mode: IsolationMode | None = None
+    exec_mode: ExecMode | None = None
+    env_profile: str | None = None
+    load_target_dotenv: bool = False
+    load_engine_dotenv: bool | None = None
+
+
+class RunRecord(BaseModel):
+    id: str
+    asset_id: str | None = None
+    asset_name: str
+    adapter: str
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str
+    isolation_mode: IsolationMode
+    worktree_path: str | None = None
+    worktree_branch: str | None = None
+    exec_mode: ExecMode
+    status: RunStatus
+    command_argv: list[str] = Field(default_factory=list)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    env_profile: str | None = None
+    exit_code: int | None = None
+    log_path: str
+    artifact_dir: str
+    langfuse_url: str | None = None
+    started_at: str
+    finished_at: str | None = None
+
+
+class ArtifactItem(BaseModel):
+    relpath: str
+    size_bytes: int
+    kind: str
+
+
+class WorktreeDiffInfo(BaseModel):
+    run_id: str
+    worktree_path: str | None = None
+    branch: str | None = None
+    has_changes: bool = False
+    files: list[str] = Field(default_factory=list)
+    diff: str = ""
+
+
+class EnvProfileSummary(BaseModel):
+    name: str
+    path: str
+    keys: list[str] = Field(default_factory=list)
+
+
+class HealthStatus(BaseModel):
+    status: str = "ok"
+    version: str
+    roots: list[str]
+    global_dirs: list[str]
+    runners: list[RunnerAdapterInfo]
+    langfuse_url: str | None = None
+    langfuse_reachable: bool = False
+    active_runs: int = 0

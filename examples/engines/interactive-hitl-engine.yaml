@@ -1,0 +1,69 @@
+# Example multi-action manifest featuring both a headless scan and an interactive HITL PTY review step.
+# Copy to ~/.config/agent-hub/engines/ and adjust `cwd` to point to your local checkout.
+schema_version: 1
+engines:
+  - id: triage-engine-scan
+    name: Vulnerability Triage Scan (Example)
+    description: Runs multi-agent vulnerability triage and halts at the human-in-the-loop approval checkpoint.
+    kind: cli-engine
+    cwd: "/path/to/your/triage-engine"
+    command:
+      - uv
+      - run
+      - psirt-engine
+      - scan
+      - "{{inputs.target_repo}}"
+      - --profile
+      - "{{inputs.profile}}"
+      - --deployment-mode
+      - "{{inputs.deployment_mode}}"
+    execution:
+      mode: stream
+      default_isolation: direct
+      mutates_target: false
+      timeout_seconds: 1800
+    env:
+      load_engine_dotenv: true
+      load_target_dotenv: false
+    inputs:
+      target_repo:
+        type: repo
+        label: Target Repository
+        required: true
+      profile:
+        type: enum
+        label: LLM Profile
+        values: [ollama_local, openai, anthropic]
+        default: ollama_local
+      deployment_mode:
+        type: enum
+        label: Deployment Mode
+        values: [on_prem, hybrid, saas]
+        default: on_prem
+
+  - id: triage-engine-review
+    name: Vulnerability Triage Interactive Review (PTY)
+    description: Opens the interactive Rich TUI inside the browser PTY terminal for HITL sign-off.
+    kind: cli-engine
+    cwd: "/path/to/your/triage-engine"
+    command:
+      - uv
+      - run
+      - psirt-engine
+      - review
+      - --reviewer
+      - "{{inputs.reviewer}}"
+    execution:
+      mode: pty
+      default_isolation: direct
+      mutates_target: false
+      timeout_seconds: 3600
+    env:
+      load_engine_dotenv: true
+      load_target_dotenv: false
+    inputs:
+      reviewer:
+        type: string
+        label: Reviewer Name
+        default: security-engineer
+        required: true

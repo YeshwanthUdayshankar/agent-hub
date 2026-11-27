@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../..");
+const venvPython = path.join(repoRoot, ".venv/bin/python");
+const venvCli = path.join(repoRoot, ".venv/bin/agent-hub");
+const PORT = 18765;
+const BASE_URL = `http://127.0.0.1:${PORT}`;
+const CAPTURE_DIR = process.env.CAPTURE_SCREENSHOTS_DIR || "";
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error("No Chromium/Chrome executable found. Set CHROME_PATH.");
+}
+
+function makeGitRepo(dir, files) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [rel, content] of Object.entries(files)) {
+    const full = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, "utf-8");
+  }
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "e2e@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "E2E Bot"], { cwd: dir });
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-q", "-m", "initial commit"], { cwd: dir });
+}
+
+async function waitForHealth(url, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${url}/api/health`);
+      if (res.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`Server did not become healthy at ${url} within ${timeoutMs}ms`);
+}
+
+async function main() {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hub-ui-e2e-"));
+  const wsRoot = path.join(tmpBase, "projects");
+  const dataDir = path.join(tmpBase, "data");
+  const cfgDir = path.join(tmpBase, "config");
+  fs.mkdirSync(wsRoot, { recursive: true });
+  fs.mkdirSync(path.join(cfgDir, "env-profiles"), { recursive: true });
+  fs.writeFileSync(
+    path.join(cfgDir, "env-profiles", "e2e-secrets.env"),
+    "DEMO_SECRET_KEY=topsecret_ui_value_98765\n",
+    "utf-8"
+  );
+
+  // Fixture repo 1: alpha-service (Python + SKILL.md + subagent + AGENTS.md)
+  makeGitRepo(path.join(wsRoot, "alpha-service"), {
+    "README.md": "# Alpha Service\n\nCore API service with built-in security skills.\n",
+    "pyproject.toml": '[project]\nname = "alpha-service"\nversion = "0.1.0"\n',
+    "AGENTS.md": "# Alpha Service Rules\n\nAlways run pytest before merging.\n",
+    "skills/sec-audit/SKILL.md":
+      "---\nname: sec-audit\ndescription: Audits Python and Node repos for common security issues.\n---\n\n# Security Audit Skill\n\nRun static analysis and review findings.\n",
+    ".claude/agents/code-reviewer.md":
+      "---\nname: code-reviewer\ndescription: Reviews pull requests for correctness and security.\ntools: Read, Grep, Glob\n---\n\n# Code Reviewer\n\nInspect diffs carefully.\n",
+  });
+
+  // Fixture repo 2: beta-app (Node/TS target repo)
+  makeGitRepo(path.join(wsRoot, "beta-app"), {
+    "README.md": "# Beta App\n\nFrontend application target for cross-repo skills and engines.\n",
+    "package.json": '{"name": "beta-app", "version": "1.0.0"}\n',
+    "hello.txt": "original line\n",
+  });
+
+  // Fixture repo 3: demo-engine (CLI engine with stream + PTY modes)
+  makeGitRepo(path.join(wsRoot, "demo-engine"), {
+    "README.md": "# Demo Engine\n\nStandalone multi-agent CLI engine fixture.\n",
+    "pyproject.toml": '[project]\nname = "demo-engine"\nversion = "0.1.0"\n',
+    "run_stream.py": `
+import os, sys
+from pathlib import Path
+
+target = Path(sys.argv[1])
+out_dir = Path(sys.argv[2])
+mode = sys.argv[3]
+print("Starting demo scan on:", target)
+print("Env secret test:", os.environ.get("DEMO_SECRET_KEY", "none"))
+(out_dir / "report.md").write_text("# Demo Security Report\\n\\n- Status: PASS\\n- Mode: " + mode + "\\n", encoding="utf-8")
+(target / "hello.txt").write_text("updated from worktree\\n", encoding="utf-8")
+(target / "audit-note.md").write_text("Audited cleanly.\\n", encoding="utf-8")
+print("Done.")
+`,
+    "run_pty.py": `
+import sys
+sys.stdout.write("HITL Review Gate\\r\\nApprove deployment? ")
+sys.stdout.flush()
+answer = input()
+print(f"DECISION={answer.strip()}")
+`,
+    "agent-hub.yaml": `
+schema_version: 1
+engines:
+  - id: demo-mutate
+    name: Demo Mutate Engine
+    description: Runs a sandboxed check, writes report.md, and updates target files in a worktree.
+    cwd: "{{engine_repo}}"
+    command:
+      - "${venvPython}"
+      - "run_stream.py"
+      - "{{inputs.target_repo}}"
+      - "{{run.artifact_dir}}"
+      - "{{inputs.mode}}"
+    execution:
+      mode: stream
+      default_isolation: worktree
+      mutates_target: true
+    inputs:
+      target_repo:
+        type: repo
+        label: Target Repository
+        required: true
+      mode:
+        type: enum
+        label: Scan Depth
+        values: [quick, deep]
+        default: deep
+
+  - id: demo-pty-hitl
+    name: Demo PTY HITL Gate
+    description: Interactive terminal approval prompt rendered via xterm.js.
+    cwd: "{{engine_repo}}"
+    command:
+      - "${venvPython}"
+      - "run_pty.py"
+    execution:
+      mode: pty
+      default_isolation: direct
+      mutates_target: false
+`,
+  });
+
+  const serverProc = spawn(
+    venvCli,
+    ["serve", "--root", wsRoot, "--port", String(PORT), "--no-global", "--no-watch"],
+    {
+      env: {
+        ...process.env,
+        AGENT_HUB_DATA_DIR: dataDir,
+        AGENT_HUB_CONFIG_DIR: cfgDir,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+  );
+
+  let serverStderr = "";
+  serverProc.stderr.on("data", (d) => {
+    serverStderr += d.toString();
+  });
+
+  const pageErrors = [];
+  const consoleErrors = [];
+  const failedRequests = [];
+  let browser;
+
+  try {
+    await waitForHealth(BASE_URL);
+    console.log("✓ Backend server healthy at", BASE_URL);
+
+    browser = await chromium.launch({
+      executablePath: findChrome(),
+      headless: true,
+      args: ["--no-sandbox", "--disable-gpu"],
+    });
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("response", (resp) => {
+      if (resp.status() >= 400 && !resp.url().includes("favicon")) {
+        failedRequests.push(`${resp.status()} ${resp.url()}`);
+      }
+    });
+
+    const snap = async (filename) => {
+      if (CAPTURE_DIR) {
+        await page.waitForTimeout(200);
+        fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(CAPTURE_DIR, filename), fullPage: false });
+      }
+    };
+
+    // 1. Overview / Dashboard
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+    await page.getByText("Agent Hub").first().waitFor();
+    await page.getByText("Detected Agent Runtimes").waitFor();
+    await page.locator("main").getByRole("button", { name: /Repositories\s+3/i }).waitFor();
+    await page.locator("main").getByRole("button", { name: /Skills \(SKILL\.md\)\s+1/i }).waitFor();
+    await page.locator("main").getByRole("button", { name: /CLI Engines\s+2/i }).waitFor();
+    await snap("01-overview.png");
+    console.log("✓ Flow 1: Overview dashboard metrics & runtimes rendered");
+
+    // 2. Repositories & Repo Detail
+    await page.locator("aside").getByRole("button", { name: /Repositories/i }).click();
+    await page.getByText("alpha-service").first().waitFor();
+    await page.getByText("beta-app").first().waitFor();
+    await snap("02-repositories.png");
+    await page.getByText("alpha-service").first().click();
+    await page.getByText("Assets in alpha-service").waitFor();
+    await page.getByText("sec-audit").first().waitFor();
+    await snap("03-repo-detail.png");
+    await page.getByRole("button", { name: /Back to all repositories/i }).click();
+    console.log("✓ Flow 2: Repositories grid and repo detail view verified");
+
+    // 3. Skills Catalog + Inline Edit + Save
+    await page.locator("aside").getByRole("button", { name: /^Skills/i }).click();
+    await page.getByRole("button", { name: /sec-audit/i }).first().click();
+    await page.getByText("Definition Content").waitFor();
+    await page.getByRole("button", { name: "Edit" }).click();
+    const editor = page.locator("textarea");
+    const curVal = await editor.inputValue();
+    await editor.fill(curVal + "\nEdited via Playwright UI test.\n");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved and rescanned.").waitFor();
+    assert.match(
+      fs.readFileSync(path.join(wsRoot, "alpha-service/skills/sec-audit/SKILL.md"), "utf-8"),
+      /Edited via Playwright UI test\./
+    );
+    console.log("✓ Flow 3: Skill inspection & inline frontmatter-validated editing verified");
+
+    // 4. Cross-Repo Attach (Copy/Pin into beta-app)
+    await page.getByRole("button", { name: /Attach to Repos/i }).click();
+    await page.getByText(/Attach “sec-audit” to Repos/i).waitFor();
+    await page.getByRole("button", { name: /Copy \/ Pin/i }).click();
+    await page.locator("label", { hasText: "beta-app" }).locator('input[type="checkbox"]').check();
+    await snap("05-attach-modal.png");
+    await page.getByRole("button", { name: "Attach Asset" }).click();
+    await page.getByText(/Attached Installations \(1\)/i).waitFor();
+    await snap("04-skills-catalog.png");
+    assert.equal(
+      fs.existsSync(path.join(wsRoot, "beta-app/.agents/skills/sec-audit/SKILL.md")),
+      true
+    );
+    console.log("✓ Flow 4: Cross-repo Copy/Pin attach verified on disk & UI");
+
+    // 5. Subagents, Instructions & Search
+    await page.locator("aside").getByRole("button", { name: /Subagents/i }).click();
+    await page.getByRole("button", { name: /code-reviewer/i }).first().click();
+    await page.locator("pre").getByText("Inspect diffs carefully.").waitFor();
+    await page.locator("aside").getByRole("button", { name: /Instructions/i }).click();
+    await page.getByRole("button", { name: /AGENTS\.md/i }).first().click();
+    await page.locator("pre").getByText("Always run pytest before merging.").waitFor();
+    const searchInput = page.getByPlaceholder("Search repos, skills, subagents, CLI engines...");
+    await searchInput.fill("no-such-item-xyz");
+    await page.getByText("No matching items found.").waitFor();
+    await searchInput.fill("");
+    console.log("✓ Flow 5: Subagents, Instructions, and global search verified");
+
+    // 6. Bootstrap New Repo Wizard
+    await page.getByRole("button", { name: /New Repo/i }).click();
+    await page.getByText("Bootstrap New Repository").waitFor();
+    await page.getByPlaceholder("my-new-service").fill("gamma-new-app");
+    await page.getByPlaceholder("Short description for README.md").fill("Bootstrapped from UI test");
+    await page.locator("label", { hasText: "sec-audit" }).first().locator('input[type="checkbox"]').check();
+    await snap("06-bootstrap-modal.png");
+    await page.getByRole("button", { name: "Create Repository" }).click();
+    await page.getByText("Assets in gamma-new-app").waitFor();
+    assert.equal(fs.existsSync(path.join(wsRoot, "gamma-new-app/pyproject.toml")), true);
+    assert.equal(fs.existsSync(path.join(wsRoot, "gamma-new-app/AGENTS.md")), true);
+    assert.equal(
+      fs.lstatSync(path.join(wsRoot, "gamma-new-app/.agents/skills/sec-audit")).isSymbolicLink(),
+      true
+    );
+    console.log("✓ Flow 6: New Repo Bootstrap wizard with pre-wired symlinked skill verified");
+
+    // 7. CLI Engine Stream Run + Redaction + Artifacts + Worktree Diff + Apply & Discard
+    await page.getByRole("button", { name: /Run Anything/i }).click();
+    await page.getByText("Run Agent / Skill / Engine").waitFor();
+    const selects = page.locator("select");
+    // Select 0 = Asset to Run, Select 1 = Target Repository
+    const demoMutateOpt = await selects
+      .nth(0)
+      .locator("option", { hasText: "Demo Mutate Engine" })
+      .getAttribute("value");
+    await selects.nth(0).selectOption(demoMutateOpt);
+    const betaOpt = await selects
+      .nth(1)
+      .locator("option", { hasText: "beta-app" })
+      .getAttribute("value");
+    await selects.nth(1).selectOption(betaOpt);
+    // Select env profile
+    const envSelect = page.locator("select").last();
+    await envSelect.selectOption("e2e-secrets");
+    await snap("07-run-modal.png");
+    await page.getByRole("button", { name: "Launch Run" }).click();
+
+    // Wait for run completion in RunDetailView
+    await page.getByText("succeeded").waitFor({ timeout: 15000 });
+    const logContent = await page.locator("pre").first().innerText();
+    assert.match(logContent, /Starting demo scan/);
+    assert.match(logContent, /\[REDACTED\]/);
+    assert.doesNotMatch(logContent, /topsecret_ui_value_98765/);
+    await snap("08-run-output.png");
+
+    // Check Artifacts tab
+    await page.getByRole("button", { name: /Artifacts \(1\)/i }).click();
+    await page.getByRole("button", { name: /report\.md/i }).click();
+    await page.getByText(/Status: PASS/).waitFor();
+    await snap("09-run-artifacts.png");
+
+    // Check Git Diff tab & Apply to Target Repo
+    await page.getByRole("button", { name: /Git Diff/i }).click();
+    await page.getByText("+updated from worktree").waitFor();
+    await snap("10-run-diff.png");
+    assert.equal(fs.readFileSync(path.join(wsRoot, "beta-app/hello.txt"), "utf-8"), "original line\n");
+    await page.getByRole("button", { name: /Apply to Target Repo/i }).click();
+    await page.getByText(/Applied \d+ change\(s\) to target repository\./).waitFor();
+    assert.equal(
+      fs.readFileSync(path.join(wsRoot, "beta-app/hello.txt"), "utf-8"),
+      "updated from worktree\n"
+    );
+    assert.equal(fs.existsSync(path.join(wsRoot, "beta-app/audit-note.md")), true);
+
+    // Discard worktree
+    await page.getByRole("button", { name: /Discard Worktree/i }).click();
+    await page.getByText("Worktree discarded and cleaned up.").waitFor();
+    console.log("✓ Flow 7: CLI Engine stream, secret redaction, artifacts, worktree diff/apply/discard verified");
+
+    // 8. Interactive PTY (xterm.js) Run
+    await page.getByRole("button", { name: /Run Anything/i }).click();
+    const ptyOpt = await page
+      .locator("select")
+      .nth(0)
+      .locator("option", { hasText: "Demo PTY HITL Gate" })
+      .getAttribute("value");
+    await page.locator("select").nth(0).selectOption(ptyOpt);
+    await page.getByRole("button", { name: "Launch Run" }).click();
+
+    await page.locator(".xterm").waitFor({ timeout: 10000 });
+    await page.waitForTimeout(400);
+    await page.locator(".xterm").click();
+    await page.keyboard.type("approved");
+    await page.keyboard.press("Enter");
+    await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 10000 });
+    await snap("11-pty-terminal.png");
+    console.log("✓ Flow 8: Interactive xterm.js PTY keyboard input & completion verified");
+
+    // 9. Settings & Runners + Rescan
+    await page.locator("aside").getByRole("button", { name: /Runners & Config/i }).click();
+    await page.getByText("Configured Workspace Roots").waitFor();
+    await page.getByText("e2e-secrets").waitFor();
+    await page.getByText("Keys: DEMO_SECRET_KEY").waitFor();
+    await snap("12-settings.png");
+    await page.getByRole("button", { name: "Rescan" }).click();
+    console.log("✓ Flow 9: Settings, env profile keys-only display, and Rescan verified");
+
+    assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
+    assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
+    assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
+    console.log("\nALL 9 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+  } catch (err) {
+    console.error("E2E UI TEST FAILED:", err);
+    if (serverStderr) console.error("Server stderr:\n", serverStderr);
+    process.exitCode = 1;
+  } finally {
+    if (browser) await browser.close();
+    serverProc.kill("SIGKILL");
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+}
+
+main().finally(() => process.exit(process.exitCode ?? 0));

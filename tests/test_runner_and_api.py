@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import asyncio
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from agent_hub.config import load_config
+from agent_hub.runner.env_redactor import SecretRedactor, build_run_env
+from agent_hub.server import create_app
+
+
+def _make_git_repo(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(path), check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(path), check=True)
+    (path / "hello.txt").write_text("hello world\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(path), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=str(path), check=True)
+
+
+def test_secret_redactor_scrubs_env_and_token_patterns(tmp_path: Path) -> None:
+    cfg = load_config(
+        roots=[tmp_path],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    prof = cfg.env_profiles_dir / "prod.env"
+    prof.write_text("MY_CUSTOM_API_KEY=supersecretvalue999\nPLAIN_FLAG=on\n", encoding="utf-8")
+
+    env, redactor = build_run_env(cfg, run_id="run_test1", env_profile="prod")
+    assert env["MY_CUSTOM_API_KEY"] == "supersecretvalue999"
+    assert env["AGENT_HUB_RUN_ID"] == "run_test1"
+
+    sample = (
+        "Key=supersecretvalue999 "
+        "OpenAI=sk-1234567890abcdefghij "
+        "GH=ghp_1234567890abcdefghijklmno "
+        "Auth=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+    )
+    scrubbed = redactor.redact(sample)
+    assert "supersecretvalue999" not in scrubbed
+    assert "sk-1234567890" not in scrubbed
+    assert "ghp_1234567890" not in scrubbed
+    assert "eyJhbGciOiJIUzI1Ni" not in scrubbed
+    assert "[REDACTED]" in scrubbed
+
+    r2 = SecretRedactor(["short"])
+    assert r2.redact("short") == "short"
+
+
+@pytest.mark.asyncio
+async def test_cli_engine_stream_artifacts_redaction_and_worktree_flow(tmp_path: Path) -> None:
+    ws = tmp_path / "projects"
+    target_repo = ws / "target-app"
+    engine_repo = ws / "demo-engine"
+    _make_git_repo(target_repo)
+    _make_git_repo(engine_repo)
+
+    # Engine script writes an artifact, prints a secret from env, and edits target repo when asked
+    (engine_repo / "run_demo.py").write_text(
+        """
+import os, sys
+from pathlib import Path
+
+mode = sys.argv[1]
+target = Path(sys.argv[2])
+out_dir = Path(sys.argv[3])
+print("Running demo in mode:", mode)
+print("Secret leak attempt:", os.environ.get("DEMO_SECRET_TOKEN", ""))
+(out_dir / "report.md").write_text("# Report\\nAll good\\n", encoding="utf-8")
+if mode == "mutate":
+    (target / "hello.txt").write_text("hello mutated world\\n", encoding="utf-8")
+    (target / "added.txt").write_text("new file\\n", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+
+    (engine_repo / "agent-hub.yaml").write_text(
+        f"""
+schema_version: 1
+engines:
+  - id: demo-runner
+    name: Demo Runner
+    description: Test engine
+    cwd: "{{{{engine_repo}}}}"
+    command:
+      - "{sys.executable}"
+      - "run_demo.py"
+      - "{{{{inputs.mode}}}}"
+      - "{{{{inputs.target_repo}}}}"
+      - "{{{{run.artifact_dir}}}}"
+    execution:
+      mode: stream
+      default_isolation: worktree
+      mutates_target: true
+    inputs:
+      target_repo:
+        type: repo
+        required: true
+      mode:
+        type: enum
+        values: [read, mutate]
+        default: mutate
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    (cfg.env_profiles_dir / "demo.env").write_text("DEMO_SECRET_TOKEN=topsecret_xyz_12345\n", encoding="utf-8")
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            # Verify CSRF protection rejects forged browser Origin without token
+            forged = await client.post(
+                "/api/scan",
+                headers={"Origin": "http://127.0.0.1:8765"},
+            )
+            assert forged.status_code == 403
+
+            cross = await client.get(
+                "/api/health",
+                headers={"Origin": "https://evil.example.com"},
+            )
+            assert cross.status_code == 403
+
+            # Fetch valid session token
+            token = (await client.get("/api/session")).json()["csrf_token"]
+            headers = {"Origin": "http://127.0.0.1:8765", "X-Agent-Hub-Token": token}
+
+            repos = (await client.get("/api/repos")).json()
+            target = next(r for r in repos if r["name"] == "target-app")
+            assets = (await client.get("/api/assets?kind=cli-engine")).json()
+            assert len(assets) == 1
+            eng = assets[0]
+
+            # Launch run in worktree isolation with env profile
+            run_resp = await client.post(
+                "/api/runs",
+                headers=headers,
+                json={
+                    "asset_id": eng["id"],
+                    "adapter": "cli-engine",
+                    "target_repo_id": target["id"],
+                    "inputs": {"mode": "mutate"},
+                    "isolation_mode": "worktree",
+                    "exec_mode": "stream",
+                    "env_profile": "demo",
+                },
+            )
+            assert run_resp.status_code == 200, run_resp.text
+            run_id = run_resp.json()["id"]
+
+            # Wait for completion
+            for _ in range(50):
+                detail = (await client.get(f"/api/runs/{run_id}")).json()
+                if detail["run"]["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["run"]["status"] == "succeeded"
+            assert detail["run"]["exit_code"] == 0
+            assert any(a["relpath"] == "report.md" for a in detail["artifacts"])
+
+            # Verify secret redaction in persisted log
+            log_text = (await client.get(f"/api/runs/{run_id}/log")).text
+            assert "topsecret_xyz_12345" not in log_text
+            assert "[REDACTED]" in log_text
+
+            # Verify artifact read + traversal blocked
+            art = await client.get(f"/api/runs/{run_id}/artifacts/report.md")
+            assert art.status_code == 200 and "# Report" in art.text
+            bad_art = await client.get(f"/api/runs/{run_id}/artifacts/../../hub.db")
+            assert bad_art.status_code in (403, 404)
+
+            # Verify target repo is UNTOUCHED before applying worktree
+            assert (target_repo / "hello.txt").read_text(encoding="utf-8") == "hello world\n"
+            assert not (target_repo / "added.txt").exists()
+
+            # Check diff
+            diff_resp = (await client.get(f"/api/runs/{run_id}/diff")).json()
+            assert diff_resp["has_changes"] is True
+            assert "hello mutated world" in diff_resp["diff"]
+            assert "added.txt" in diff_resp["diff"]
+
+            # Apply worktree changes back to target repo
+            apply_resp = await client.post(f"/api/runs/{run_id}/worktree/apply", headers=headers)
+            assert apply_resp.status_code == 200
+            assert (target_repo / "hello.txt").read_text(encoding="utf-8") == "hello mutated world\n"
+            assert (target_repo / "added.txt").read_text(encoding="utf-8") == "new file\n"
+
+            # Discard worktree cleanly
+            disc_resp = await client.post(f"/api/runs/{run_id}/worktree/discard", headers=headers)
+            assert disc_resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_pty_interactive_run(tmp_path: Path) -> None:
+    ws = tmp_path / "projects"
+    repo = ws / "pty-repo"
+    _make_git_repo(repo)
+
+    (repo / "hitl.py").write_text(
+        'ans = input("Approve? ")\nprint("DECISION=" + ans.strip())\n',
+        encoding="utf-8",
+    )
+    (repo / "agent-hub.yaml").write_text(
+        f"""
+schema_version: 1
+engines:
+  - id: hitl-prompt
+    name: HITL Prompt
+    cwd: "{{{{engine_repo}}}}"
+    command: ["{sys.executable}", "hitl.py"]
+    execution:
+      mode: pty
+      default_isolation: direct
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        orch = app.state.orchestrator
+        assets = await app.state.db.list_assets(kind="cli-engine")
+        repos = await app.state.db.list_repos()
+        from agent_hub.models import RunRequest
+
+        run = await orch.start_run(
+            RunRequest(
+                asset_id=assets[0].id,
+                adapter="cli-engine",
+                target_repo_id=repos[0].id,
+                exec_mode="pty",
+                isolation_mode="direct",
+            )
+        )
+        # Wait for prompt, write interactive approval into PTY
+        for _ in range(30):
+            if orch.get_active(run.id) and orch.get_active(run.id).master_fd is not None:
+                await asyncio.sleep(0.15)
+                assert orch.write_pty_input(run.id, "yes\n") is True
+                break
+            await asyncio.sleep(0.05)
+
+        for _ in range(50):
+            cur = await app.state.db.get_run(run.id)
+            if cur and cur.status in ("succeeded", "failed"):
+                break
+            await asyncio.sleep(0.1)
+
+        cur = await app.state.db.get_run(run.id)
+        assert cur is not None and cur.status == "succeeded"
+        log_text = Path(cur.log_path).read_text(encoding="utf-8")
+        assert "DECISION=yes" in log_text

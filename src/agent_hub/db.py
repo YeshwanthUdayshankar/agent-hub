@@ -1,0 +1,445 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+from agent_hub.models import AssetInfo, AssetLinkInfo, RepoInfo, RunRecord
+
+SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS repos (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT UNIQUE NOT NULL,
+  is_git INTEGER NOT NULL,
+  git_branch TEXT,
+  git_dirty INTEGER NOT NULL DEFAULT 0,
+  git_remote TEXT,
+  stack_json TEXT NOT NULL DEFAULT '[]',
+  readme_excerpt TEXT,
+  last_scanned_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  repo_id TEXT REFERENCES repos(id) ON DELETE CASCADE,
+  repo_name TEXT,
+  scope TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content_sha256 TEXT,
+  symlink_target TEXT,
+  symlink_broken INTEGER NOT NULL DEFAULT 0,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  last_scanned_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS asset_links (
+  id TEXT PRIMARY KEY,
+  source_asset_id TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_repo_id TEXT REFERENCES repos(id) ON DELETE SET NULL,
+  target_path TEXT UNIQUE NOT NULL,
+  mode TEXT NOT NULL,
+  copied_sha256 TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  asset_id TEXT,
+  asset_name TEXT NOT NULL,
+  adapter TEXT NOT NULL,
+  runner_cli TEXT,
+  target_repo_id TEXT,
+  target_path TEXT NOT NULL,
+  isolation_mode TEXT NOT NULL,
+  worktree_path TEXT,
+  worktree_branch TEXT,
+  exec_mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  command_argv_json TEXT NOT NULL DEFAULT '[]',
+  inputs_json TEXT NOT NULL DEFAULT '{}',
+  env_profile TEXT,
+  exit_code INTEGER,
+  log_path TEXT NOT NULL,
+  artifact_dir TEXT NOT NULL,
+  langfuse_url TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
+CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
+CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+"""
+
+
+class HubDatabase:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._conn: aiosqlite.Connection | None = None
+
+    async def connect(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = await aiosqlite.connect(str(self.db_path))
+        self._conn.row_factory = aiosqlite.Row
+        await self._conn.executescript(SCHEMA_SQL)
+        await self._conn.commit()
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("Database is not connected")
+        return self._conn
+
+    async def replace_catalog(self, repos: list[RepoInfo], assets: list[AssetInfo]) -> None:
+        async with self.conn.execute("BEGIN"):
+            await self.conn.execute("DELETE FROM assets")
+            await self.conn.execute("DELETE FROM repos")
+            for repo in repos:
+                await self.conn.execute(
+                    """
+                    INSERT INTO repos (id, name, path, is_git, git_branch, git_dirty, git_remote, stack_json, readme_excerpt, last_scanned_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        repo.id,
+                        repo.name,
+                        repo.path,
+                        int(repo.is_git),
+                        repo.git_branch,
+                        int(repo.git_dirty),
+                        repo.git_remote,
+                        json.dumps(repo.stack),
+                        repo.readme_excerpt,
+                        repo.last_scanned_at,
+                    ),
+                )
+            for asset in assets:
+                await self.conn.execute(
+                    """
+                    INSERT INTO assets (id, kind, name, description, repo_id, repo_name, scope, path, content_sha256, symlink_target, symlink_broken, metadata_json, last_scanned_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        asset.id,
+                        asset.kind,
+                        asset.name,
+                        asset.description,
+                        asset.repo_id,
+                        asset.repo_name,
+                        asset.scope,
+                        asset.path,
+                        asset.content_sha256,
+                        asset.symlink_target,
+                        int(asset.symlink_broken),
+                        json.dumps(asset.metadata),
+                        asset.last_scanned_at,
+                    ),
+                )
+        await self.conn.commit()
+
+    async def list_repos(self) -> list[RepoInfo]:
+        counts_cur = await self.conn.execute(
+            "SELECT repo_id, kind, COUNT(*) AS cnt FROM assets WHERE repo_id IS NOT NULL GROUP BY repo_id, kind"
+        )
+        counts_map: dict[str, dict[str, int]] = {}
+        async for row in counts_cur:
+            counts_map.setdefault(row["repo_id"], {})[row["kind"]] = int(row["cnt"])
+
+        cur = await self.conn.execute("SELECT * FROM repos ORDER BY lower(name) ASC")
+        rows = await cur.fetchall()
+        return [
+            RepoInfo(
+                id=r["id"],
+                name=r["name"],
+                path=r["path"],
+                is_git=bool(r["is_git"]),
+                git_branch=r["git_branch"],
+                git_dirty=bool(r["git_dirty"]),
+                git_remote=r["git_remote"],
+                stack=json.loads(r["stack_json"]),
+                readme_excerpt=r["readme_excerpt"],
+                asset_counts=counts_map.get(r["id"], {}),
+                last_scanned_at=r["last_scanned_at"],
+            )
+            for r in rows
+        ]
+
+    async def get_repo(self, repo_id: str) -> RepoInfo | None:
+        repos = await self.list_repos()
+        for repo in repos:
+            if repo.id == repo_id:
+                return repo
+        return None
+
+    async def list_assets(
+        self,
+        kind: str | None = None,
+        repo_id: str | None = None,
+        scope: str | None = None,
+        q: str | None = None,
+    ) -> list[AssetInfo]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params.append(repo_id)
+        if scope:
+            clauses.append("scope = ?")
+            params.append(scope)
+        if q:
+            clauses.append("(lower(name) LIKE ? OR lower(description) LIKE ? OR lower(path) LIKE ?)")
+            like = f"%{q.lower()}%"
+            params.extend([like, like, like])
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = await self.conn.execute(f"SELECT * FROM assets {where} ORDER BY kind, lower(name)", params)
+        rows = await cur.fetchall()
+
+        links = await self.list_links()
+        links_by_target = {lnk.target_path: lnk for lnk in links}
+        # Build a lookup by path so we can compute copy drift dynamically
+        all_cur = await self.conn.execute("SELECT path, content_sha256 FROM assets")
+        sha_by_path = {r["path"]: r["content_sha256"] for r in await all_cur.fetchall()}
+
+        result: list[AssetInfo] = []
+        for r in rows:
+            link = links_by_target.get(r["path"])
+            drift = None
+            link_id = None
+            link_src = None
+            if bool(r["symlink_broken"]):
+                drift = "broken_symlink"
+            elif r["symlink_target"]:
+                drift = "in_sync"
+                link_src = r["symlink_target"]
+            if link is not None:
+                link_id = link.id
+                link_src = link.source_path
+                if link.mode == "symlink":
+                    drift = "broken_symlink" if bool(r["symlink_broken"]) else "in_sync"
+                else:
+                    src_sha = sha_by_path.get(link.source_path)
+                    cur_sha = r["content_sha256"]
+                    if cur_sha and link.copied_sha256 and cur_sha != link.copied_sha256:
+                        drift = "locally_modified"
+                    elif src_sha and link.copied_sha256 and src_sha != link.copied_sha256:
+                        drift = "source_updated"
+                    else:
+                        drift = "in_sync"
+
+            result.append(
+                AssetInfo(
+                    id=r["id"],
+                    kind=r["kind"],
+                    name=r["name"],
+                    description=r["description"],
+                    repo_id=r["repo_id"],
+                    repo_name=r["repo_name"],
+                    scope=r["scope"],
+                    path=r["path"],
+                    content_sha256=r["content_sha256"],
+                    symlink_target=r["symlink_target"],
+                    symlink_broken=bool(r["symlink_broken"]),
+                    metadata=json.loads(r["metadata_json"]),
+                    drift_status=drift,
+                    link_id=link_id,
+                    link_source_path=link_src,
+                    last_scanned_at=r["last_scanned_at"],
+                )
+            )
+        return result
+
+    async def get_asset(self, asset_id: str) -> AssetInfo | None:
+        assets = await self.list_assets()
+        for asset in assets:
+            if asset.id == asset_id:
+                return asset
+        return None
+
+    async def upsert_link(self, link: AssetLinkInfo) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO asset_links (id, source_asset_id, source_path, target_repo_id, target_path, mode, copied_sha256, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(target_path) DO UPDATE SET
+              source_asset_id=excluded.source_asset_id,
+              source_path=excluded.source_path,
+              target_repo_id=excluded.target_repo_id,
+              mode=excluded.mode,
+              copied_sha256=excluded.copied_sha256,
+              created_at=excluded.created_at
+            """,
+            (
+                link.id,
+                link.source_asset_id,
+                link.source_path,
+                link.target_repo_id,
+                link.target_path,
+                link.mode,
+                link.copied_sha256,
+                link.created_at,
+            ),
+        )
+        await self.conn.commit()
+
+    async def list_links(self) -> list[AssetLinkInfo]:
+        cur = await self.conn.execute("SELECT * FROM asset_links ORDER BY created_at DESC")
+        rows = await cur.fetchall()
+        return [
+            AssetLinkInfo(
+                id=r["id"],
+                source_asset_id=r["source_asset_id"],
+                source_path=r["source_path"],
+                target_repo_id=r["target_repo_id"],
+                target_path=r["target_path"],
+                mode=r["mode"],
+                copied_sha256=r["copied_sha256"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    async def get_link(self, link_id: str) -> AssetLinkInfo | None:
+        cur = await self.conn.execute("SELECT * FROM asset_links WHERE id = ?", (link_id,))
+        r = await cur.fetchone()
+        if r is None:
+            return None
+        return AssetLinkInfo(
+            id=r["id"],
+            source_asset_id=r["source_asset_id"],
+            source_path=r["source_path"],
+            target_repo_id=r["target_repo_id"],
+            target_path=r["target_path"],
+            mode=r["mode"],
+            copied_sha256=r["copied_sha256"],
+            created_at=r["created_at"],
+        )
+
+    async def delete_link(self, link_id: str) -> None:
+        await self.conn.execute("DELETE FROM asset_links WHERE id = ?", (link_id,))
+        await self.conn.commit()
+
+    async def create_run(self, run: RunRecord) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO runs (
+              id, asset_id, asset_name, adapter, runner_cli, target_repo_id, target_path,
+              isolation_mode, worktree_path, worktree_branch, exec_mode, status,
+              command_argv_json, inputs_json, env_profile, exit_code, log_path,
+              artifact_dir, langfuse_url, started_at, finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run.id,
+                run.asset_id,
+                run.asset_name,
+                run.adapter,
+                run.runner_cli,
+                run.target_repo_id,
+                run.target_path,
+                run.isolation_mode,
+                run.worktree_path,
+                run.worktree_branch,
+                run.exec_mode,
+                run.status,
+                json.dumps(run.command_argv),
+                json.dumps(run.inputs),
+                run.env_profile,
+                run.exit_code,
+                run.log_path,
+                run.artifact_dir,
+                run.langfuse_url,
+                run.started_at,
+                run.finished_at,
+            ),
+        )
+        await self.conn.commit()
+
+    async def update_run(
+        self,
+        run_id: str,
+        *,
+        status: str | None = None,
+        exit_code: int | None = None,
+        finished_at: str | None = None,
+        worktree_path: str | None = None,
+        worktree_branch: str | None = None,
+        langfuse_url: str | None = None,
+    ) -> None:
+        updates: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            updates.append("status = ?")
+            params.append(status)
+        if exit_code is not None:
+            updates.append("exit_code = ?")
+            params.append(exit_code)
+        if finished_at is not None:
+            updates.append("finished_at = ?")
+            params.append(finished_at)
+        if worktree_path is not None:
+            updates.append("worktree_path = ?")
+            params.append(worktree_path)
+        if worktree_branch is not None:
+            updates.append("worktree_branch = ?")
+            params.append(worktree_branch)
+        if langfuse_url is not None:
+            updates.append("langfuse_url = ?")
+            params.append(langfuse_url)
+        if not updates:
+            return
+        params.append(run_id)
+        await self.conn.execute(f"UPDATE runs SET {', '.join(updates)} WHERE id = ?", params)
+        await self.conn.commit()
+
+    def _row_to_run(self, r: aiosqlite.Row) -> RunRecord:
+        return RunRecord(
+            id=r["id"],
+            asset_id=r["asset_id"],
+            asset_name=r["asset_name"],
+            adapter=r["adapter"],
+            runner_cli=r["runner_cli"],
+            target_repo_id=r["target_repo_id"],
+            target_path=r["target_path"],
+            isolation_mode=r["isolation_mode"],
+            worktree_path=r["worktree_path"],
+            worktree_branch=r["worktree_branch"],
+            exec_mode=r["exec_mode"],
+            status=r["status"],
+            command_argv=json.loads(r["command_argv_json"]),
+            inputs=json.loads(r["inputs_json"]),
+            env_profile=r["env_profile"],
+            exit_code=r["exit_code"],
+            log_path=r["log_path"],
+            artifact_dir=r["artifact_dir"],
+            langfuse_url=r["langfuse_url"],
+            started_at=r["started_at"],
+            finished_at=r["finished_at"],
+        )
+
+    async def list_runs(self, limit: int = 100) -> list[RunRecord]:
+        cur = await self.conn.execute("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", (limit,))
+        rows = await cur.fetchall()
+        return [self._row_to_run(r) for r in rows]
+
+    async def get_run(self, run_id: str) -> RunRecord | None:
+        cur = await self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,))
+        r = await cur.fetchone()
+        return self._row_to_run(r) if r is not None else None

@@ -1,0 +1,150 @@
+import type {
+  ArtifactItem,
+  AssetInfo,
+  AssetLinkInfo,
+  EnvProfileSummary,
+  ExecMode,
+  HealthStatus,
+  IsolationMode,
+  LinkMode,
+  RepoInfo,
+  RunRecord,
+  TargetConvention,
+  WorktreeDiffInfo,
+} from "./types";
+
+let csrfToken: string | null = null;
+
+async function ensureCsrfToken(): Promise<string> {
+  if (csrfToken) return csrfToken;
+  const res = await fetch("/api/session");
+  if (!res.ok) throw new Error("Failed to initialize session");
+  const data = (await res.json()) as { csrf_token: string };
+  csrfToken = data.csrf_token;
+  return csrfToken;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  const method = (init.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    const token = await ensureCsrfToken();
+    headers.set("X-Agent-Hub-Token", token);
+    if (!headers.has("Content-Type") && init.body) {
+      headers.set("Content-Type", "application/json");
+    }
+  }
+  const res = await fetch(path, { ...init, headers });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const err = (await res.json()) as { detail?: string };
+      if (err.detail) detail = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) {
+    return (await res.json()) as T;
+  }
+  return (await res.text()) as unknown as T;
+}
+
+export function wsUrl(path: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export const api = {
+  health: () => request<HealthStatus>("/api/health"),
+  scan: () => request<{ repos: number; assets: number }>("/api/scan", { method: "POST" }),
+  repos: () => request<RepoInfo[]>("/api/repos"),
+  repoDetail: (id: string) =>
+    request<{ repo: RepoInfo; assets: AssetInfo[]; runs: RunRecord[] }>(`/api/repos/${id}`),
+  bootstrapRepo: (payload: {
+    name: string;
+    root_path?: string;
+    template: "empty" | "python-uv" | "node-ts" | "go";
+    init_git: boolean;
+    description: string;
+    attach_asset_ids: string[];
+    attach_mode: LinkMode;
+    attach_convention: TargetConvention;
+    agents_md?: string;
+  }) =>
+    request<{ path: string; repo: RepoInfo | null }>("/api/repos/bootstrap", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  assets: (params?: { kind?: string; repo_id?: string; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.kind) sp.set("kind", params.kind);
+    if (params?.repo_id) sp.set("repo_id", params.repo_id);
+    if (params?.q) sp.set("q", params.q);
+    const qs = sp.toString();
+    return request<AssetInfo[]>(`/api/assets${qs ? `?${qs}` : ""}`);
+  },
+  assetDetail: (id: string) =>
+    request<{
+      asset: AssetInfo;
+      entry_path: string | null;
+      content: string | null;
+      links: AssetLinkInfo[];
+    }>(`/api/assets/${id}`),
+  saveAssetContent: (id: string, content: string) =>
+    request<{ saved_path: string; status: string }>(`/api/assets/${id}/content`, {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    }),
+  attachAsset: (
+    id: string,
+    payload: {
+      target_repo_ids: string[];
+      attach_global: boolean;
+      mode: LinkMode;
+      convention: TargetConvention;
+      overwrite: boolean;
+    }
+  ) =>
+    request<{ links: AssetLinkInfo[] }>(`/api/assets/${id}/attach`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncLink: (linkId: string) =>
+    request<AssetLinkInfo>(`/api/links/${linkId}/sync`, { method: "POST" }),
+  deleteLink: (linkId: string) =>
+    request<{ deleted: string }>(`/api/links/${linkId}`, { method: "DELETE" }),
+  envProfiles: () => request<EnvProfileSummary[]>("/api/env-profiles"),
+  runs: () => request<RunRecord[]>("/api/runs"),
+  runDetail: (id: string) =>
+    request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
+  startRun: (payload: {
+    asset_id?: string | null;
+    adapter: "cli-engine" | "coding-cli";
+    runner_cli?: string | null;
+    target_repo_id?: string | null;
+    target_path?: string | null;
+    prompt?: string;
+    inputs?: Record<string, unknown>;
+    ephemeral_asset_ids?: string[];
+    isolation_mode?: IsolationMode;
+    exec_mode?: ExecMode;
+    env_profile?: string | null;
+    load_target_dotenv?: boolean;
+  }) =>
+    request<RunRecord>("/api/runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cancelRun: (id: string) =>
+    request<{ cancelled: boolean }>(`/api/runs/${id}/cancel`, { method: "POST" }),
+  runDiff: (id: string) => request<WorktreeDiffInfo>(`/api/runs/${id}/diff`),
+  applyWorktree: (id: string) =>
+    request<{ applied: string[] }>(`/api/runs/${id}/worktree/apply`, { method: "POST" }),
+  discardWorktree: (id: string) =>
+    request<{ discarded: boolean }>(`/api/runs/${id}/worktree/discard`, { method: "POST" }),
+  readArtifact: (runId: string, relpath: string) =>
+    request<string>(`/api/runs/${runId}/artifacts/${encodeURI(relpath)}`),
+};

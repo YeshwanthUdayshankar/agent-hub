@@ -1,0 +1,417 @@
+import { useMemo, useState } from "react";
+import { X, Play, Terminal, GitBranch, Shield } from "lucide-react";
+import { api } from "../api";
+import type {
+  AssetInfo,
+  EngineInputSpec,
+  EnvProfileSummary,
+  ExecMode,
+  IsolationMode,
+  RepoInfo,
+  RunnerAdapterInfo,
+  RunRecord,
+} from "../types";
+
+interface Props {
+  initialAsset?: AssetInfo | null;
+  initialRepoId?: string | null;
+  repos: RepoInfo[];
+  assets: AssetInfo[];
+  runners: RunnerAdapterInfo[];
+  envProfiles: EnvProfileSummary[];
+  onClose: () => void;
+  onLaunched: (run: RunRecord) => void;
+}
+
+export function RunModal({
+  initialAsset,
+  initialRepoId,
+  repos,
+  assets,
+  runners,
+  envProfiles,
+  onClose,
+  onLaunched,
+}: Props) {
+  const runnableAssets = useMemo(
+    () => assets.filter((a) => a.kind === "cli-engine" || a.kind === "skill" || a.kind === "subagent"),
+    [assets]
+  );
+
+  const [selectedAssetId, setSelectedAssetId] = useState<string>(initialAsset?.id || "");
+  const selectedAsset = useMemo(
+    () => runnableAssets.find((a) => a.id === selectedAssetId) || null,
+    [runnableAssets, selectedAssetId]
+  );
+
+  const isCliEngine = selectedAsset?.kind === "cli-engine";
+  const engineMeta = isCliEngine ? (selectedAsset.metadata as Record<string, unknown>) : null;
+  const engineInputs = (engineMeta?.inputs || {}) as Record<string, EngineInputSpec>;
+  const engineExec = (engineMeta?.execution || {}) as {
+    mode?: ExecMode;
+    default_isolation?: IsolationMode;
+  };
+
+  const availableRunners = runners.filter((r) => r.available);
+  const [runnerCli, setRunnerCli] = useState<string>(availableRunners[0]?.id || runners[0]?.id || "agy");
+  const [targetRepoId, setTargetRepoId] = useState<string>(
+    initialRepoId || initialAsset?.repo_id || repos[0]?.id || ""
+  );
+  const [prompt, setPrompt] = useState("");
+  const [inputs, setInputs] = useState<Record<string, unknown>>(() => {
+    const init: Record<string, unknown> = {};
+    for (const [k, spec] of Object.entries(engineInputs)) {
+      if (spec.default !== undefined && spec.default !== null) init[k] = spec.default;
+    }
+    return init;
+  });
+  const [ephemeralIds, setEphemeralIds] = useState<string[]>([]);
+  const [isolation, setIsolation] = useState<IsolationMode>(
+    isCliEngine ? engineExec.default_isolation || "direct" : "worktree"
+  );
+  const [execMode, setExecMode] = useState<ExecMode>(
+    isCliEngine ? engineExec.mode || "stream" : "stream"
+  );
+  const [envProfile, setEnvProfile] = useState<string>("");
+  const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleAssetChange = (id: string) => {
+    setSelectedAssetId(id);
+    const next = runnableAssets.find((a) => a.id === id);
+    if (next?.kind === "cli-engine") {
+      const m = next.metadata as Record<string, unknown>;
+      const ex = (m.execution || {}) as { mode?: ExecMode; default_isolation?: IsolationMode };
+      setExecMode(ex.mode || "stream");
+      setIsolation(ex.default_isolation || "direct");
+      const nextInputs: Record<string, unknown> = {};
+      const specs = (m.inputs || {}) as Record<string, EngineInputSpec>;
+      for (const [k, s] of Object.entries(specs)) {
+        if (s.default !== undefined && s.default !== null) nextInputs[k] = s.default;
+      }
+      setInputs(nextInputs);
+    } else {
+      setExecMode("stream");
+      setIsolation("worktree");
+    }
+  };
+
+  const toggleEphemeral = (id: string) => {
+    setEphemeralIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleLaunch = async () => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const run = await api.startRun({
+        asset_id: selectedAssetId || null,
+        adapter: isCliEngine ? "cli-engine" : "coding-cli",
+        runner_cli: isCliEngine ? null : runnerCli,
+        target_repo_id: targetRepoId || null,
+        prompt,
+        inputs: isCliEngine ? inputs : {},
+        ephemeral_asset_ids: isCliEngine ? [] : ephemeralIds,
+        isolation_mode: isolation,
+        exec_mode: execMode,
+        env_profile: envProfile || null,
+        load_target_dotenv: loadTargetDotenv,
+      });
+      onLaunched(run);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const ephemeralCandidates = assets.filter(
+    (a) => (a.kind === "skill" || a.kind === "subagent") && a.id !== selectedAssetId
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+      <div className="w-full max-w-2xl rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <Play className="h-4 w-4 text-emerald-400" />
+            <div>
+              <h2 className="text-base font-semibold text-white">Run Agent / Skill / Engine</h2>
+              <p className="text-xs text-slate-400">
+                Execute any discovered engine, skill, or subagent against any local repository
+              </p>
+            </div>
+          </div>
+          <button onClick={onClose} className="text-slate-400 hover:text-white">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="space-y-4 p-5 max-h-[75vh] overflow-y-auto">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                Asset to Run (optional for freeform task)
+              </label>
+              <select
+                value={selectedAssetId}
+                onChange={(e) => handleAssetChange(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              >
+                <option value="">Freeform Coding Agent Task</option>
+                {runnableAssets.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    [{a.kind}] {a.name} ({a.repo_name || a.scope})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">Target Repository</label>
+              <select
+                value={targetRepoId}
+                onChange={(e) => setTargetRepoId(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              >
+                {repos.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} {r.git_branch ? `(${r.git_branch})` : "(no-git)"}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Adapter-specific section */}
+          {isCliEngine ? (
+            <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
+              <div className="text-xs font-semibold text-sky-300">
+                CLI Engine Parameters · {selectedAsset.name}
+              </div>
+              {Object.entries(engineInputs).map(([key, spec]) => (
+                <div key={key}>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    {spec.label || key}
+                    {spec.required && <span className="ml-1 text-rose-400">*</span>}
+                  </label>
+                  {spec.type === "enum" ? (
+                    <select
+                      value={String(inputs[key] ?? spec.default ?? "")}
+                      onChange={(e) => setInputs((p) => ({ ...p, [key]: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                    >
+                      {(spec.values || []).map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  ) : spec.type === "repo" ? (
+                    <select
+                      value={String(inputs[key] ?? "")}
+                      onChange={(e) => setInputs((p) => ({ ...p, [key]: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                    >
+                      <option value="">Use Target Repository selected above</option>
+                      {repos.map((r) => (
+                        <option key={r.id} value={r.path}>
+                          {r.name} ({r.path})
+                        </option>
+                      ))}
+                    </select>
+                  ) : spec.type === "boolean" ? (
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(inputs[key] ?? spec.default ?? false)}
+                        onChange={(e) => setInputs((p) => ({ ...p, [key]: e.target.checked }))}
+                      />
+                      <span>{spec.description || "Enabled"}</span>
+                    </label>
+                  ) : (
+                    <input
+                      type={spec.type === "integer" ? "number" : "text"}
+                      value={String(inputs[key] ?? "")}
+                      onChange={(e) => setInputs((p) => ({ ...p, [key]: e.target.value }))}
+                      placeholder={spec.description || String(spec.default ?? "")}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                    />
+                  )}
+                </div>
+              ))}
+              {Object.keys(engineInputs).length === 0 && (
+                <p className="text-xs text-slate-500">No extra parameters required for this engine.</p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Coding Agent CLI Runtime
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {runners.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      disabled={!r.available}
+                      onClick={() => setRunnerCli(r.id)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        runnerCli === r.id && r.available
+                          ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                          : r.available
+                          ? "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                          : "border-slate-800 bg-slate-950/40 text-slate-600 cursor-not-allowed"
+                      }`}
+                    >
+                      {r.id} {r.available ? "" : "(not installed)"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">Task Prompt</label>
+                <textarea
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="Describe what the agent should do in the target repository..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              {ephemeralCandidates.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Ephemeral Skills / Subagents (zero-mutation worktree overlay)
+                  </label>
+                  <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950 p-2">
+                    {ephemeralCandidates.map((a) => (
+                      <label
+                        key={a.id}
+                        className="flex items-center justify-between rounded px-2 py-1 text-xs hover:bg-slate-900 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={ephemeralIds.includes(a.id)}
+                            onChange={() => toggleEphemeral(a.id)}
+                          />
+                          {a.name}
+                          <span className="text-[10px] text-slate-500">({a.kind})</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500">{a.repo_name || a.scope}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Execution & Isolation Controls */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <GitBranch className="h-3.5 w-3.5 text-violet-400" /> Isolation Mode
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["worktree", "direct"] as IsolationMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setIsolation(m)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                      isolation === m
+                        ? "border-violet-500 bg-violet-500/15 text-violet-200"
+                        : "border-slate-800 bg-slate-950 text-slate-400"
+                    }`}
+                  >
+                    {m === "worktree" ? "Git Worktree" : "Direct Path"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                <Terminal className="h-3.5 w-3.5 text-emerald-400" /> Execution Viewer
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["stream", "pty"] as ExecMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setExecMode(m)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                      execMode === m
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                        : "border-slate-800 bg-slate-950 text-slate-400"
+                    }`}
+                  >
+                    {m === "stream" ? "Stream Logs" : "Interactive PTY"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Env & Secrets */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2.5">
+            <div className="flex items-center gap-2 text-xs text-slate-300">
+              <Shield className="h-3.5 w-3.5 text-amber-400" />
+              <span>Env Profile:</span>
+              <select
+                value={envProfile}
+                onChange={(e) => setEnvProfile(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+              >
+                <option value="">Shell env only</option>
+                {envProfiles.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name} ({p.keys.length} vars)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={loadTargetDotenv}
+                onChange={(e) => setLoadTargetDotenv(e.target.checked)}
+              />
+              <span>Load target repo .env (redacted in logs)</span>
+            </label>
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-red-900/60 bg-red-950/60 px-3 py-2 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+          <button
+            onClick={onClose}
+            className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleLaunch}
+            disabled={submitting}
+            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {submitting ? "Launching..." : "Launch Run"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

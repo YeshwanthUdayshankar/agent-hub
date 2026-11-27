@@ -1,0 +1,23 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Frontend
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Local runtime state & secrets
+.agent-hub/
+*.db
+*.sqlite*
+.env
+.env.*
+!.env.example
