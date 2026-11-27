@@ -222,9 +222,18 @@ def test_auto_detect_cli_engines_from_pyproject_and_package_json(tmp_path: Path)
         "#!/usr/bin/env python3\n"
         "import sys\n"
         "if len(sys.argv) >= 2 and sys.argv[1] == 'scan':\n"
-        "    print('Usage: sec-tool scan TARGET_REPO [--out DIR]')\n"
+        "    print('╭─ Arguments ──────────────────────────────╮')\n"
+        "    print('│ *  repo  <dir>  Target repo [required]   │')\n"
+        "    print('╰──────────────────────────────────────────╯')\n"
+        "    print('╭─ Options ────────────────────────────────╮')\n"
+        "    print('│ *  --probe  <path>  Probe spec [required]│')\n"
+        "    print('│    --out    <path>  Output dir           │')\n"
+        "    print('╰──────────────────────────────────────────╯')\n"
         "elif len(sys.argv) >= 2 and sys.argv[1] == 'review':\n"
         "    print('Interactive terminal UI for reviewing findings')\n"
+        "    print('╭─ Options ────────────────────────────────╮')\n"
+        "    print('│ *  --reviewer -r <str> Reviewer [required]│')\n"
+        "    print('╰──────────────────────────────────────────╯')\n"
         "else:\n"
         "    print('╭─ Commands ───────────────────────────╮')\n"
         "    print('│ scan    Scan a repository for bugs.  │')\n"
@@ -262,7 +271,12 @@ def test_auto_detect_cli_engines_from_pyproject_and_package_json(tmp_path: Path)
     scan_meta = engines["sec-tool scan"].metadata
     assert scan_meta["auto_detected"] is True
     assert "--out" in scan_meta["command"]
+    assert "--probe" in scan_meta["command"]
     assert "target_repo" in scan_meta["inputs"]
+    assert scan_meta["inputs"]["probe"]["required"] is True
+    assert scan_meta["inputs"]["probe"]["type"] == "path"
 
     review_meta = engines["sec-tool review"].metadata
     assert review_meta["execution"]["mode"] == "pty"
+    assert "--reviewer" in review_meta["command"]
+    assert review_meta["inputs"]["reviewer"]["required"] is True

@@ -52,6 +52,12 @@ REPO_ARG_SUBCOMMANDS = {
 }
 RICH_CMD_ROW_RE = re.compile(r"^[│|]\s+([a-z][a-z0-9_-]{1,30})\s{2,}(.+?)\s*[│|]?$")
 PLAIN_CMD_ROW_RE = re.compile(r"^\s{2,4}([a-z][a-z0-9_-]{1,30})\s{2,}(.+)$")
+OPTION_ROW_RE = re.compile(
+    r"^[│|\s]*(\*?)\s*(--[a-z][a-z0-9-]{1,40})(?:(?:\s+-[a-zA-Z])?(?:\s+(--no-[a-z0-9-]+))?)?(?:\s+(<[^>]+>|[A-Z][A-Z0-9_]+))?(?:\s+(.+?))?\s*[│|]?$"
+)
+ARG_ROW_RE = re.compile(
+    r"^[│|\s]*(\*?)\s+([a-zA-Z][a-zA-Z0-9_-]{0,30})\s+(<[^>]+>|[A-Z][A-Z0-9_]+)?(?:\s*(.+?))?\s*[│|]?$"
+)
 
 
 def utc_now_iso() -> str:
@@ -549,6 +555,132 @@ def _parse_help_subcommands(help_text: str) -> list[tuple[str, str]]:
     return subcommands
 
 
+def _parse_subcommand_help(
+    sub_name: str, sub_desc: str, sub_help: str
+) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """Parse subcommand --help to extract:
+    - takes_repo: whether a positional target repo path is expected
+    - extra_pos_args: any other required positional args
+    - required_options: list of required CLI options (--flag, type, description)
+    - output_flag: '--out' or '--output-dir' if supported
+    """
+    takes_repo = False
+    extra_pos_args: list[dict[str, Any]] = []
+    required_options: list[dict[str, Any]] = []
+    output_flag: str | None = None
+
+    section: str | None = None
+    last_opt: dict[str, Any] | None = None
+
+    for raw_line in sub_help.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        lower = stripped.lower()
+
+        if stripped.startswith("╭"):
+            if "arguments" in lower:
+                section = "arguments"
+            elif "options" in lower:
+                section = "options"
+            else:
+                section = None
+            last_opt = None
+            continue
+        if stripped.startswith("╰"):
+            section = None
+            last_opt = None
+            continue
+        if lower in ("arguments:", "positional arguments:"):
+            section = "arguments"
+            last_opt = None
+            continue
+        if lower in ("options:", "optional arguments:"):
+            section = "options"
+            last_opt = None
+            continue
+
+        if section == "arguments":
+            m = ARG_ROW_RE.match(line)
+            if not m:
+                continue
+            star, arg_name, type_hint, desc = (
+                m.group(1),
+                m.group(2).strip(),
+                (m.group(3) or "").strip(),
+                (m.group(4) or "").strip().rstrip("│|").strip(),
+            )
+            low_arg = arg_name.lower()
+            is_req = star == "*" or "[required]" in desc.lower()
+            if low_arg in ("repo", "target", "target_repo", "repo_path", "repository", "project") or "<dir>" in type_hint.lower():
+                takes_repo = True
+            elif is_req:
+                extra_pos_args.append(
+                    {
+                        "key": low_arg.replace("-", "_"),
+                        "label": arg_name,
+                        "type": "path" if any(t in type_hint.lower() for t in ("path", "file", "dir")) else "string",
+                        "description": desc.replace("[required]", "").strip(),
+                    }
+                )
+
+        elif section == "options":
+            m = OPTION_ROW_RE.match(line)
+            if m and m.group(2):
+                star = m.group(1)
+                flag = m.group(2)
+                type_hint = (m.group(4) or "").strip()
+                desc = (m.group(5) or "").strip().rstrip("│|").strip()
+
+                if flag in ("--out", "--output-dir") and output_flag is None:
+                    output_flag = flag
+
+                is_req = star == "*" or "[required]" in desc.lower()
+                opt_entry = {
+                    "flag": flag,
+                    "key": flag.lstrip("-").replace("-", "_"),
+                    "type": (
+                        "path"
+                        if any(t in type_hint.lower() for t in ("path", "file", "dir"))
+                        else "integer"
+                        if "int" in type_hint.lower()
+                        else "string"
+                    ),
+                    "description": desc.replace("[required]", "").strip(),
+                    "required": is_req,
+                }
+                if is_req and flag not in ("--help", "--out", "--output-dir"):
+                    required_options.append(opt_entry)
+                    last_opt = opt_entry
+                else:
+                    last_opt = None
+            elif last_opt is not None:
+                # Continuation line for wrapped option description
+                cont = stripped.strip("│|").strip()
+                if cont and "[required]" in cont.lower():
+                    cont = cont.replace("[required]", "").strip()
+                if cont and not cont.startswith("-"):
+                    last_opt["description"] = (last_opt["description"] + " " + cont).strip()
+
+    # Fallback heuristic for non-Rich argparse/Click help text
+    sub_help_low = sub_help.lower()
+    if not takes_repo and not extra_pos_args:
+        if (
+            sub_name in REPO_ARG_SUBCOMMANDS
+            or "target_repo" in sub_help_low
+            or "repo_path" in sub_help_low
+            or "{repo}" in sub_help_low
+            or "<repo>" in sub_help_low
+        ):
+            takes_repo = True
+    if output_flag is None:
+        if "--out " in sub_help or "--out\t" in sub_help or "[--out" in sub_help:
+            output_flag = "--out"
+        elif "--output-dir" in sub_help:
+            output_flag = "--output-dir"
+
+    return takes_repo, extra_pos_args, required_options, output_flag
+
+
 def _auto_detect_python_engines(
     repo_dir: Path,
     *,
@@ -607,16 +739,9 @@ def _auto_detect_python_engines(
         if subcommands:
             for sub_name, sub_desc in subcommands:
                 sub_help = _run_help_probe([*base_cmd, sub_name], repo_dir) if can_probe else ""
-                sub_help_low = sub_help.lower()
-                takes_repo = (
-                    sub_name in REPO_ARG_SUBCOMMANDS
-                    or "target_repo" in sub_help_low
-                    or "repo_path" in sub_help_low
-                    or "path to" in sub_help_low
-                    or "<repo>" in sub_help_low
-                    or "repository" in sub_desc.lower()
+                takes_repo, extra_pos_args, required_options, output_flag = _parse_subcommand_help(
+                    sub_name, sub_desc, sub_help
                 )
-                supports_out = "--out" in sub_help
                 is_interactive = any(
                     kw in (sub_desc + " " + sub_help).lower()
                     for kw in ("interactive", "terminal ui", "tui", "rich tui")
@@ -631,8 +756,24 @@ def _auto_detect_python_engines(
                         "label": "Target Repository",
                         "required": True,
                     }
-                if supports_out:
-                    cmd_argv.extend(["--out", "{{run.artifact_dir}}"])
+                for pos in extra_pos_args:
+                    cmd_argv.append(f"{{{{inputs.{pos['key']}}}}}")
+                    inputs[pos["key"]] = {
+                        "type": pos["type"],
+                        "label": pos["label"],
+                        "description": pos["description"],
+                        "required": True,
+                    }
+                for opt in required_options:
+                    cmd_argv.extend([opt["flag"], f"{{{{inputs.{opt['key']}}}}}"])
+                    inputs[opt["key"]] = {
+                        "type": opt["type"],
+                        "label": opt["flag"],
+                        "description": opt["description"],
+                        "required": True,
+                    }
+                if output_flag:
+                    cmd_argv.extend([output_flag, "{{run.artifact_dir}}"])
                 cmd_argv.append("{{inputs.extra_args}}")
                 inputs["extra_args"] = {
                     "type": "string",
@@ -657,7 +798,7 @@ def _auto_detect_python_engines(
                     },
                     env={"load_engine_dotenv": True, "load_target_dotenv": False},
                     inputs=inputs,
-                    artifacts=["**/*.md", "**/*.sarif", "**/*.patch", "**/*.json"] if supports_out else [],
+                    artifacts=["**/*.md", "**/*.sarif", "**/*.patch", "**/*.json"] if output_flag else [],
                     source_manifest=str(pyproject),
                 )
                 meta = eng_def.model_dump()
