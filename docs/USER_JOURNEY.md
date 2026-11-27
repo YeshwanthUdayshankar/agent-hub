@@ -159,3 +159,14 @@ When any CLI engine or coding agent exits non-zero or hits a runtime/tool error,
 
 ![Failed Run Error Diagnostics](screenshots/18-failed-run-diagnostics.png)
 
+---
+
+## Detailed Full-Screen Input & Output Walkthroughs
+
+For dedicated step-by-step walkthroughs with full, uncropped input modals and complete output screens, see:
+1. [Cross-Repo Multi-Turn Skill & Context Continuity](journeys/01-cross-repo-multi-turn-skill.md)
+2. [CLI Engine Parameters, Secret Redaction, Templates & Cron Schedules](journeys/02-cli-engine-templates-and-schedules.md)
+3. [Failed Run Diagnostics, Stderr Highlighting & Error Filtering](journeys/03-failed-run-error-diagnostics.md)
+4. [Cross-Repo Skill Sharing, Relationship Map & Interactive PTY](journeys/04-cross-repo-sharing-and-interactive-pty.md)
+
+

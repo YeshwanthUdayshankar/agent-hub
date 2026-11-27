@@ -193,6 +193,11 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 ## Documentation Index
 
 - **[docs/USER_JOURNEY.md](docs/USER_JOURNEY.md)** — Full visual walkthrough with screenshots of every UI flow.
+- **Dedicated Input & Output User Journeys (`docs/journeys/`):**
+  - [01 — Cross-Repo Multi-Turn Skill & Context Continuity](docs/journeys/01-cross-repo-multi-turn-skill.md)
+  - [02 — CLI Engine Parameters, Secret Redaction, Templates & Cron Schedules](docs/journeys/02-cli-engine-templates-and-schedules.md)
+  - [03 — Failed Run Diagnostics, Stderr Highlighting & Error Filtering](docs/journeys/03-failed-run-error-diagnostics.md)
+  - [04 — Cross-Repo Skill Sharing, Relationship Map & Interactive PTY](docs/journeys/04-cross-repo-sharing-and-interactive-pty.md)
 - **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — Complete functional, non-functional, security, and API specification.
 - **[docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md)** — `agent-hub.yaml` schema and template variable reference.
 
