@@ -77,6 +77,39 @@ export interface RunnerAdapterInfo {
   supports_stream: boolean;
 }
 
+export interface ServiceStatusInfo {
+  platform: string;
+  unit_path: string;
+  installed: boolean;
+  enabled: boolean;
+  active: boolean;
+  linger_enabled: boolean | null;
+}
+
+export interface ScheduleRecord {
+  id: string;
+  name: string;
+  cron_expr: string;
+  enabled: boolean;
+  asset_id: string | null;
+  adapter: "cli-engine" | "coding-cli";
+  runner_cli: string | null;
+  target_repo_id: string | null;
+  target_path: string | null;
+  prompt: string;
+  inputs: Record<string, unknown>;
+  ephemeral_asset_ids: string[];
+  isolation_mode: IsolationMode | null;
+  env_profile: string | null;
+  load_target_dotenv: boolean;
+  last_run_id: string | null;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  run_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface HealthStatus {
   status: string;
   version: string;
@@ -86,6 +119,8 @@ export interface HealthStatus {
   langfuse_url: string | null;
   langfuse_reachable: boolean;
   active_runs: number;
+  active_schedules: number;
+  service_status: ServiceStatusInfo | null;
 }
 
 export interface RunRecord {

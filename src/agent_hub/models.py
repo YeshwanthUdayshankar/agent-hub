@@ -191,6 +191,67 @@ class EnvProfileSummary(BaseModel):
     keys: list[str] = Field(default_factory=list)
 
 
+class ScheduleCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    cron_expr: str = Field(min_length=5, max_length=80)
+    enabled: bool = True
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str = ""
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    isolation_mode: IsolationMode | None = None
+    env_profile: str | None = None
+    load_target_dotenv: bool = False
+
+
+class ScheduleUpdateRequest(BaseModel):
+    name: str | None = None
+    cron_expr: str | None = None
+    enabled: bool | None = None
+    prompt: str | None = None
+    inputs: dict[str, Any] | None = None
+    isolation_mode: IsolationMode | None = None
+    env_profile: str | None = None
+    load_target_dotenv: bool | None = None
+
+
+class ScheduleRecord(BaseModel):
+    id: str
+    name: str
+    cron_expr: str
+    enabled: bool = True
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str = ""
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    isolation_mode: IsolationMode | None = None
+    env_profile: str | None = None
+    load_target_dotenv: bool = False
+    last_run_id: str | None = None
+    last_run_at: str | None = None
+    next_run_at: str | None = None
+    run_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class ServiceStatusInfo(BaseModel):
+    platform: str
+    unit_path: str
+    installed: bool = False
+    enabled: bool = False
+    active: bool = False
+    linger_enabled: bool | None = None
+
+
 class HealthStatus(BaseModel):
     status: str = "ok"
     version: str
@@ -200,3 +261,5 @@ class HealthStatus(BaseModel):
     langfuse_url: str | None = None
     langfuse_reachable: bool = False
     active_runs: int = 0
+    active_schedules: int = 0
+    service_status: ServiceStatusInfo | None = None

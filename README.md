@@ -29,6 +29,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Unified Execution Engine** | Runs both **Standalone CLI Engines** (typed UI forms generated from `agent-hub.yaml` or central registry YAML) and **Auto-detected Coding Agent CLIs** (`agy`, `gemini`, `claude`, `codex`, `opencode`) against any target repo. |
 | **Git Worktree Isolation** | Mutating runs execute in isolated Git worktrees (`agent-hub/<run-id>`) with a built-in unified diff viewer and 1-click **Apply to Target Repo** or **Discard Worktree**. |
 | **Hybrid Log Stream + `xterm.js` PTY** | Streams structured logs + generated artifacts (Markdown, SARIF, JSON, `.patch`) for headless runs, and opens an embedded interactive **PTY terminal (`xterm.js`)** for interactive coding sessions and HITL TUIs. |
+| **Cron Scheduler & OS Autostart** | Schedule any CLI engine, skill, or subagent on recurring 5-field cron schedules (`0 9 * * 1-5`, `*/15 * * * *`, `@daily`, `@weekly`) with Pause/Resume and **Run Now**, plus 1-command OS startup service installation (`systemd --user` on Linux / `launchd` on macOS). |
 | **Local-First Security & Telemetry** | Loopback-only (`127.0.0.1`), `Host`/`Origin`/CSRF checks, strict path confinement, discrete `argv` execution (zero `sh -c`), mode-`0600` `.env` profiles (keys-only in UI, never persisted in SQLite), automatic log secret redaction, and optional **Langfuse** trace deep-linking. |
 
 ---
@@ -95,7 +96,27 @@ uv run agent-hub serve --root /path/to/your/projects
 |---|---|
 | `agent-hub serve --root <dir>` | Start the web UI and API server on `127.0.0.1:8765`. Repeatable `--root`, plus `--registry-dir`, `--host`, `--port`, `--no-global`, `--no-watch`, `--config`. |
 | `agent-hub scan --root <dir> [--json]` | Run a one-shot discovery scan and print a summary or full JSON inventory. |
-| `agent-hub doctor --root <dir>` | Print config/data paths, auto-detected coding agent CLIs, and Langfuse reachability. |
+| `agent-hub doctor --root <dir>` | Print config/data paths, auto-detected coding agent CLIs, Langfuse reachability, and OS startup service status. |
+| `agent-hub service install --root <dir>` | Install and enable Agent Hub to start automatically on OS startup (`systemd --user` on Linux, `launchd` on macOS). |
+| `agent-hub service status \| uninstall \| print` | Inspect service status, remove the autostart unit, or print the generated unit file without installing. |
+
+### Running Automatically on OS Startup
+
+To keep Agent Hub (and its built-in cron scheduler) running automatically whenever your machine boots:
+
+```bash
+# Linux (systemd --user) or macOS (launchd LaunchAgent)
+uv run agent-hub service install --root /path/to/your/projects
+
+# Verify it is enabled and running
+uv run agent-hub service status
+
+# Linux: optional — start at boot even before desktop/SSH login
+sudo loginctl enable-linger "$USER"
+
+# Remove autostart service
+uv run agent-hub service uninstall
+```
 
 ### Configuration File (`~/.config/agent-hub/config.yaml`)
 
@@ -154,7 +175,7 @@ cd web && npm run build
 ```
 
 ### Automated End-to-End UI Tests (Headless Chrome via Playwright)
-Runs all 9 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, and settings) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
+Runs all 10 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, cron scheduler CRUD + Run Now, and settings + OS service status) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
 
 ```bash
 cd web

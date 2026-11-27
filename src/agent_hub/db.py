@@ -6,7 +6,7 @@ from typing import Any
 
 import aiosqlite
 
-from agent_hub.models import AssetInfo, AssetLinkInfo, RepoInfo, RunRecord
+from agent_hub.models import AssetInfo, AssetLinkInfo, RepoInfo, RunRecord, ScheduleRecord
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -75,9 +75,34 @@ CREATE TABLE IF NOT EXISTS runs (
   finished_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  cron_expr TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  asset_id TEXT,
+  adapter TEXT NOT NULL,
+  runner_cli TEXT,
+  target_repo_id TEXT,
+  target_path TEXT,
+  prompt TEXT NOT NULL DEFAULT '',
+  inputs_json TEXT NOT NULL DEFAULT '{}',
+  ephemeral_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+  isolation_mode TEXT,
+  env_profile TEXT,
+  load_target_dotenv INTEGER NOT NULL DEFAULT 0,
+  last_run_id TEXT,
+  last_run_at TEXT,
+  next_run_at TEXT,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_schedules_next ON schedules(enabled, next_run_at);
 """
 
 
@@ -443,3 +468,113 @@ class HubDatabase:
         cur = await self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,))
         r = await cur.fetchone()
         return self._row_to_run(r) if r is not None else None
+
+    def _row_to_schedule(self, r: aiosqlite.Row) -> ScheduleRecord:
+        return ScheduleRecord(
+            id=r["id"],
+            name=r["name"],
+            cron_expr=r["cron_expr"],
+            enabled=bool(r["enabled"]),
+            asset_id=r["asset_id"],
+            adapter=r["adapter"],
+            runner_cli=r["runner_cli"],
+            target_repo_id=r["target_repo_id"],
+            target_path=r["target_path"],
+            prompt=r["prompt"],
+            inputs=json.loads(r["inputs_json"]),
+            ephemeral_asset_ids=json.loads(r["ephemeral_asset_ids_json"]),
+            isolation_mode=r["isolation_mode"],
+            env_profile=r["env_profile"],
+            load_target_dotenv=bool(r["load_target_dotenv"]),
+            last_run_id=r["last_run_id"],
+            last_run_at=r["last_run_at"],
+            next_run_at=r["next_run_at"],
+            run_count=int(r["run_count"]),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def create_schedule(self, sched: ScheduleRecord) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO schedules (
+              id, name, cron_expr, enabled, asset_id, adapter, runner_cli,
+              target_repo_id, target_path, prompt, inputs_json, ephemeral_asset_ids_json,
+              isolation_mode, env_profile, load_target_dotenv, last_run_id, last_run_at,
+              next_run_at, run_count, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sched.id,
+                sched.name,
+                sched.cron_expr,
+                int(sched.enabled),
+                sched.asset_id,
+                sched.adapter,
+                sched.runner_cli,
+                sched.target_repo_id,
+                sched.target_path,
+                sched.prompt,
+                json.dumps(sched.inputs),
+                json.dumps(sched.ephemeral_asset_ids),
+                sched.isolation_mode,
+                sched.env_profile,
+                int(sched.load_target_dotenv),
+                sched.last_run_id,
+                sched.last_run_at,
+                sched.next_run_at,
+                sched.run_count,
+                sched.created_at,
+                sched.updated_at,
+            ),
+        )
+        await self.conn.commit()
+
+    async def list_schedules(self) -> list[ScheduleRecord]:
+        cur = await self.conn.execute("SELECT * FROM schedules ORDER BY created_at DESC")
+        rows = await cur.fetchall()
+        return [self._row_to_schedule(r) for r in rows]
+
+    async def get_schedule(self, schedule_id: str) -> ScheduleRecord | None:
+        cur = await self.conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,))
+        r = await cur.fetchone()
+        return self._row_to_schedule(r) if r is not None else None
+
+    async def update_schedule(self, schedule_id: str, **fields: Any) -> ScheduleRecord | None:
+        col_map = {
+            "name": "name",
+            "cron_expr": "cron_expr",
+            "enabled": "enabled",
+            "prompt": "prompt",
+            "inputs": "inputs_json",
+            "isolation_mode": "isolation_mode",
+            "env_profile": "env_profile",
+            "load_target_dotenv": "load_target_dotenv",
+            "last_run_id": "last_run_id",
+            "last_run_at": "last_run_at",
+            "next_run_at": "next_run_at",
+            "run_count": "run_count",
+            "updated_at": "updated_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for key, val in fields.items():
+            if key not in col_map:
+                continue
+            col = col_map[key]
+            if key == "inputs":
+                val = json.dumps(val)
+            elif key in ("enabled", "load_target_dotenv"):
+                val = int(bool(val))
+            updates.append(f"{col} = ?")
+            params.append(val)
+        if not updates:
+            return await self.get_schedule(schedule_id)
+        params.append(schedule_id)
+        await self.conn.execute(f"UPDATE schedules SET {', '.join(updates)} WHERE id = ?", params)
+        await self.conn.commit()
+        return await self.get_schedule(schedule_id)
+
+    async def delete_schedule(self, schedule_id: str) -> None:
+        await self.conn.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
+        await self.conn.commit()

@@ -9,6 +9,7 @@ import type {
   LinkMode,
   RepoInfo,
   RunRecord,
+  ScheduleRecord,
   TargetConvention,
   WorktreeDiffInfo,
 } from "./types";
@@ -117,6 +118,36 @@ export const api = {
   deleteLink: (linkId: string) =>
     request<{ deleted: string }>(`/api/links/${linkId}`, { method: "DELETE" }),
   envProfiles: () => request<EnvProfileSummary[]>("/api/env-profiles"),
+  schedules: () => request<ScheduleRecord[]>("/api/schedules"),
+  previewSchedule: (cron_expr: string) =>
+    request<{ valid: boolean; upcoming: string[] }>("/api/schedules/preview", {
+      method: "POST",
+      body: JSON.stringify({ cron_expr }),
+    }),
+  createSchedule: (payload: {
+    name: string;
+    cron_expr: string;
+    enabled: boolean;
+    asset_id?: string | null;
+    adapter: "cli-engine" | "coding-cli";
+    runner_cli?: string | null;
+    target_repo_id?: string | null;
+    prompt?: string;
+    inputs?: Record<string, unknown>;
+    isolation_mode?: IsolationMode;
+    env_profile?: string | null;
+    load_target_dotenv?: boolean;
+  }) =>
+    request<ScheduleRecord>("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  toggleSchedule: (id: string) =>
+    request<ScheduleRecord>(`/api/schedules/${id}/toggle`, { method: "POST" }),
+  runScheduleNow: (id: string) =>
+    request<RunRecord>(`/api/schedules/${id}/run-now`, { method: "POST" }),
+  deleteSchedule: (id: string) =>
+    request<{ deleted: string }>(`/api/schedules/${id}`, { method: "DELETE" }),
   runs: () => request<RunRecord[]>("/api/runs"),
   runDetail: (id: string) =>
     request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),

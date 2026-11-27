@@ -13,12 +13,24 @@ from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.env_redactor import check_langfuse_reachable
 from agent_hub.scanner import scan_workspace
 from agent_hub.server import create_app
+from agent_hub.service import (
+    get_service_status,
+    install_service,
+    render_service_unit,
+    uninstall_service,
+)
 
 app = typer.Typer(
     name="agent-hub",
     help="Local-first multi-repo control plane UI for AI agents, skills, and CLI engines.",
     no_args_is_help=True,
 )
+service_app = typer.Typer(
+    name="service",
+    help="Install, inspect, or remove the OS autostart user service (systemd / launchd).",
+    no_args_is_help=True,
+)
+app.add_typer(service_app, name="service")
 
 
 @app.command()
@@ -115,6 +127,87 @@ def doctor(
     typer.echo(
         f"\nLangfuse   : {cfg.langfuse_base_url} ({'reachable' if lf_ok else 'not reachable'})"
     )
+    svc = get_service_status()
+    typer.echo(
+        f"OS Service : {svc.platform} — installed={svc.installed}, enabled={svc.enabled}, active={svc.active}"
+    )
+
+
+@service_app.command("install")
+def service_install(
+    root: list[Path] = typer.Option(
+        [],
+        "--root",
+        "-r",
+        help="Workspace root directory to scan on boot (repeatable).",
+    ),
+    registry_dir: list[Path] = typer.Option([], "--registry-dir", help="Additional engine registry dir(s)."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
+    port: int = typer.Option(8765, "--port", "-p", help="HTTP port."),
+    no_global: bool = typer.Option(False, "--no-global", help="Skip global agent directories."),
+    no_watch: bool = typer.Option(False, "--no-watch", help="Disable live filesystem watcher."),
+    no_start: bool = typer.Option(False, "--no-start", help="Install & enable without starting immediately."),
+) -> None:
+    """Install and enable Agent Hub as an OS startup user service (systemd --user / launchd)."""
+    cfg = load_config(
+        roots=root if root else None,
+        host=host,
+        port=port,
+        include_global_dirs=False if no_global else None,
+        registry_dirs=registry_dir if registry_dir else None,
+    )
+    status, notes = install_service(
+        cfg, no_global=no_global, no_watch=no_watch, start_now=not no_start
+    )
+    typer.echo(f"Platform : {status.platform}")
+    typer.echo(f"Unit     : {status.unit_path}")
+    typer.echo(f"Installed: {status.installed} | Enabled: {status.enabled} | Active: {status.active}")
+    if status.linger_enabled is not None:
+        typer.echo(f"Boot linger (starts before login): {status.linger_enabled}")
+    for note in notes:
+        typer.echo(f"Note: {note}")
+
+
+@service_app.command("uninstall")
+def service_uninstall() -> None:
+    """Stop, disable, and remove the OS startup user service."""
+    status, notes = uninstall_service()
+    typer.echo(f"Removed {status.platform} service ({status.unit_path}).")
+    for note in notes:
+        typer.echo(f"Note: {note}")
+
+
+@service_app.command("status")
+def service_status() -> None:
+    """Show OS startup service installation and runtime status."""
+    status = get_service_status()
+    typer.echo(f"Platform : {status.platform}")
+    typer.echo(f"Unit     : {status.unit_path}")
+    typer.echo(f"Installed: {status.installed}")
+    typer.echo(f"Enabled  : {status.enabled}")
+    typer.echo(f"Active   : {status.active}")
+    if status.linger_enabled is not None:
+        typer.echo(f"Linger   : {status.linger_enabled}")
+
+
+@service_app.command("print")
+def service_print(
+    root: list[Path] = typer.Option([], "--root", "-r", help="Workspace root(s)."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind address."),
+    port: int = typer.Option(8765, "--port", "-p", help="HTTP port."),
+    no_global: bool = typer.Option(False, "--no-global", help="Skip global agent directories."),
+    no_watch: bool = typer.Option(False, "--no-watch", help="Disable live filesystem watcher."),
+) -> None:
+    """Print the generated systemd / launchd unit definition without installing it."""
+    cfg = load_config(
+        roots=root if root else None,
+        host=host,
+        port=port,
+        include_global_dirs=False if no_global else None,
+        ensure_dirs=False,
+    )
+    _, _, content = render_service_unit(cfg, no_global=no_global, no_watch=no_watch)
+    typer.echo(content)
 
 
 if __name__ == "__main__":

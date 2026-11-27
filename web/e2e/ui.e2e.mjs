@@ -362,19 +362,49 @@ engines:
     await snap("11-pty-terminal.png");
     console.log("✓ Flow 8: Interactive xterm.js PTY keyboard input & completion verified");
 
-    // 9. Settings & Runners + Rescan
+    // 9. Scheduled Actions (Create, Live Cron Preview, Pause/Resume, Run Now)
+    await page.locator("aside").getByRole("button", { name: /Schedules/i }).click();
+    await page.getByRole("button", { name: /New Schedule/i }).click();
+    await page.getByText("Create Scheduled Action").waitFor();
+    await page.getByPlaceholder("Nightly security scan").fill("Nightly Demo Scan");
+    await page.getByRole("button", { name: /Daily 09:00/i }).click();
+    await page.getByText(/Next runs:/i).waitFor();
+    const schedSelects = page.locator("select");
+    const schedEngineOpt = await schedSelects
+      .nth(0)
+      .locator("option", { hasText: "Demo Mutate Engine" })
+      .getAttribute("value");
+    await schedSelects.nth(0).selectOption(schedEngineOpt);
+    const schedRepoOpt = await schedSelects
+      .nth(1)
+      .locator("option", { hasText: "beta-app" })
+      .getAttribute("value");
+    await schedSelects.nth(1).selectOption(schedRepoOpt);
+    await snap("13-schedule-modal.png");
+    await page.getByRole("button", { name: "Create Schedule" }).click();
+    await page.getByText("Nightly Demo Scan").waitFor();
+    await snap("14-schedules-list.png");
+    await page.getByRole("button", { name: "Pause" }).click();
+    await page.getByRole("button", { name: "Resume" }).waitFor();
+    await page.getByRole("button", { name: "Resume" }).click();
+    await page.getByRole("button", { name: "Run Now" }).click();
+    await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
+    console.log("✓ Flow 9: Scheduled actions CRUD, cron preview, pause/resume, and Run Now verified");
+
+    // 10. Settings & Runners + OS Service Status + Rescan
     await page.locator("aside").getByRole("button", { name: /Runners & Config/i }).click();
     await page.getByText("Configured Workspace Roots").waitFor();
+    await page.getByText("OS Startup Autostart Service").waitFor();
     await page.getByText("e2e-secrets").waitFor();
     await page.getByText("Keys: DEMO_SECRET_KEY").waitFor();
     await snap("12-settings.png");
     await page.getByRole("button", { name: "Rescan" }).click();
-    console.log("✓ Flow 9: Settings, env profile keys-only display, and Rescan verified");
+    console.log("✓ Flow 10: Settings, OS autostart status, env profiles, and Rescan verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 9 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 10 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (serverStderr) console.error("Server stderr:\n", serverStderr);

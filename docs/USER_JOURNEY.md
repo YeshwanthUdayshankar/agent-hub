@@ -103,8 +103,22 @@ For interactive coding sessions or engines with Human-in-the-Loop (HITL) approva
 
 ---
 
-## 10. Runners, Roots, Env Profiles & Langfuse Configuration
+## 10. Scheduling Recurring Actions (Cron Scheduler)
 
-Open **Runners & Config** to audit configured workspace roots, global agent directories, named local `.env` profiles (showing **variable names only—never secret values**), and Langfuse observability connectivity.
+Open **Schedules** in the sidebar and click **New Schedule** to trigger any CLI engine, skill, or subagent automatically on a recurring cron schedule (standard 5-field cron expressions like `0 9 * * 1-5`, `*/15 * * * *`, or aliases like `@hourly`, `@daily`, `@weekly`).
+
+The modal validates the cron expression live and previews the **next 3 upcoming run times** before saving.
+
+![Create Scheduled Action Modal](screenshots/13-schedule-modal.png)
+
+Once saved, the **Schedules** page shows every schedule's cadence, status (`Active` / `Paused`), run count, next/last run timestamps, and 1-click **Run Now**, **Pause / Resume**, **Last Run**, and **Delete** controls. Scheduled runs execute automatically in headless `stream` mode (and in isolated Git worktrees when configured).
+
+![Scheduled Actions List](screenshots/14-schedules-list.png)
+
+---
+
+## 11. Runners, OS Startup Service, Env Profiles & Langfuse Configuration
+
+Open **Runners & Config** to audit configured workspace roots, global agent directories, **OS Startup Autostart Service** status (`systemd --user` on Linux / `launchd` on macOS), named local `.env` profiles (showing **variable names only—never secret values**), and Langfuse observability connectivity.
 
 ![Runners and Configuration](screenshots/12-settings.png)

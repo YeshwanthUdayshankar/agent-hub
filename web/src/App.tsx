@@ -18,6 +18,10 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Clock,
+  Pause,
+  Plus,
+  Power,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
 import type {
@@ -27,13 +31,24 @@ import type {
   HealthStatus,
   RepoInfo,
   RunRecord,
+  ScheduleRecord,
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
 import { BootstrapModal } from "./components/BootstrapModal";
 import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
+import { ScheduleModal } from "./components/ScheduleModal";
 
-type Section = "dashboard" | "repos" | "skills" | "subagents" | "engines" | "instructions" | "runs" | "settings";
+type Section =
+  | "dashboard"
+  | "repos"
+  | "skills"
+  | "subagents"
+  | "engines"
+  | "instructions"
+  | "schedules"
+  | "runs"
+  | "settings";
 
 export function App() {
   const [section, setSection] = useState<Section>("dashboard");
@@ -41,6 +56,7 @@ export function App() {
   const [repos, setRepos] = useState<RepoInfo[]>([]);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [query, setQuery] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -55,23 +71,26 @@ export function App() {
 
   const [attachAsset, setAttachAsset] = useState<AssetInfo | null>(null);
   const [showBootstrap, setShowBootstrap] = useState(false);
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [runModalCtx, setRunModalCtx] = useState<{
     asset?: AssetInfo | null;
     repoId?: string | null;
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, ep] = await Promise.all([
+    const [h, r, a, rn, sc, ep] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
       api.runs(),
+      api.schedules(),
       api.envProfiles(),
     ]);
     setHealth(h);
     setRepos(r);
     setAssets(a);
     setRuns(rn);
+    setSchedules(sc);
     setEnvProfiles(ep);
   }, []);
 
@@ -201,6 +220,7 @@ export function App() {
     { id: "subagents", label: "Subagents", icon: Bot, count: counts.subagent },
     { id: "engines", label: "CLI Engines", icon: Cpu, count: counts["cli-engine"] },
     { id: "instructions", label: "Instructions", icon: FileText, count: counts.instruction },
+    { id: "schedules", label: "Schedules", icon: Clock, count: schedules.filter((s) => s.enabled).length },
     { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
     { id: "settings", label: "Runners & Config", icon: Settings },
   ];
@@ -726,6 +746,112 @@ export function App() {
                 )}
               </div>
             </div>
+          ) : section === "schedules" ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-white">Scheduled Actions</h2>
+                  <p className="text-xs text-slate-400">
+                    Trigger CLI engines, skills, or subagents automatically on recurring cron schedules
+                  </p>
+                </div>
+                <button
+                  onClick={() => setShowScheduleModal(true)}
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New Schedule
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {schedules.map((s) => {
+                  const repo = repos.find((r) => r.id === s.target_repo_id);
+                  const asset = assets.find((a) => a.id === s.asset_id);
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-white">{s.name}</span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300">
+                            {s.cron_expr}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              s.enabled
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {s.enabled ? "Active" : "Paused"}
+                          </span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
+                            {s.isolation_mode || "default"}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          Action: <strong className="text-slate-200">{asset?.name || s.adapter}</strong> ·
+                          Target: <strong className="text-slate-200">{repo?.name || s.target_path || "—"}</strong> ·
+                          Runs: <strong className="text-slate-200">{s.run_count}</strong>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {s.next_run_at ? `Next: ${new Date(s.next_run_at).toLocaleString()}` : "Paused"}
+                          {s.last_run_at ? ` · Last: ${new Date(s.last_run_at).toLocaleString()}` : ""}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {s.last_run_id && (
+                          <button
+                            onClick={() => setSelectedRunId(s.last_run_id)}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                          >
+                            Last Run
+                          </button>
+                        )}
+                        <button
+                          onClick={async () => {
+                            const run = await api.runScheduleNow(s.id);
+                            await refreshAll();
+                            setSelectedRunId(run.id);
+                          }}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                        >
+                          <Play className="h-3 w-3" /> Run Now
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await api.toggleSchedule(s.id);
+                            await refreshAll();
+                          }}
+                          className="flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800"
+                        >
+                          {s.enabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                          {s.enabled ? "Pause" : "Resume"}
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await api.deleteSchedule(s.id);
+                            await refreshAll();
+                          }}
+                          className="rounded-lg border border-rose-900/70 p-1.5 text-rose-400 hover:bg-rose-950"
+                          title="Delete schedule"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {schedules.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center text-xs text-slate-500">
+                    No schedules yet. Click <strong>New Schedule</strong> to run an agent or CLI engine on a cron cadence.
+                  </div>
+                )}
+              </div>
+            </div>
           ) : section === "runs" ? (
             <div className="space-y-2">
               {runs.map((r) => (
@@ -816,6 +942,43 @@ export function App() {
 
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs">
                 <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 font-semibold text-white">
+                    <Power className="h-3.5 w-3.5 text-sky-400" /> OS Startup Autostart Service
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      health?.service_status?.enabled
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {health?.service_status?.enabled
+                      ? health.service_status.active
+                        ? "Enabled & Running"
+                        : "Enabled"
+                      : "Not Installed"}
+                  </span>
+                </div>
+                <div className="mt-2 space-y-1 font-mono text-[11px] text-slate-400">
+                  <div>Platform: {health?.service_status?.platform || "unknown"}</div>
+                  <div>Unit: {health?.service_status?.unit_path || "—"}</div>
+                  {health?.service_status?.linger_enabled !== null &&
+                    health?.service_status?.linger_enabled !== undefined && (
+                      <div>
+                        Boot linger (starts before login):{" "}
+                        {health.service_status.linger_enabled ? "enabled" : "disabled"}
+                      </div>
+                    )}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Manage via CLI:{" "}
+                  <code className="text-sky-300">uv run agent-hub service install --root &lt;dir&gt;</code>{" "}
+                  or <code className="text-sky-300">agent-hub service status</code>.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs">
+                <div className="flex items-center justify-between">
                   <span className="font-semibold text-white">Langfuse Integration</span>
                   <span className="flex items-center gap-1 text-slate-300">
                     {health?.langfuse_reachable ? (
@@ -859,6 +1022,17 @@ export function App() {
               setSelectedRepoId(repoId);
             }
           }}
+        />
+      )}
+
+      {showScheduleModal && (
+        <ScheduleModal
+          repos={repos}
+          assets={assets}
+          runners={health?.runners || []}
+          envProfiles={envProfiles}
+          onClose={() => setShowScheduleModal(false)}
+          onCreated={() => void refreshAll()}
         />
       )}
 

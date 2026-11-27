@@ -28,12 +28,16 @@ from agent_hub.models import (
     BootstrapRepoRequest,
     HealthStatus,
     RunRequest,
+    ScheduleCreateRequest,
+    ScheduleUpdateRequest,
     UpdateContentRequest,
 )
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.scanner import WorkspaceWatcher, scan_workspace
+from agent_hub.scheduler import CronSchedule, ScheduleRunner, compute_next_run_iso, local_now
+from agent_hub.service import get_service_status
 
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
 
@@ -60,6 +64,7 @@ def _find_web_dist() -> Path | None:
 def create_app(config: HubConfig) -> FastAPI:
     db = HubDatabase(config.db_path)
     orchestrator = RunOrchestrator(config, db)
+    scheduler = ScheduleRunner(db, orchestrator)
     csrf_token = secrets.token_urlsafe(24)
     event_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
     scan_lock = asyncio.Lock()
@@ -85,9 +90,11 @@ def create_app(config: HubConfig) -> FastAPI:
         loop = asyncio.get_running_loop()
         watcher = WorkspaceWatcher(config, loop, do_scan)
         watcher.start()
+        scheduler.start()
         try:
             yield
         finally:
+            await scheduler.stop()
             watcher.stop()
             await orchestrator.shutdown()
             await db.close()
@@ -100,6 +107,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.config = config
     app.state.db = db
     app.state.orchestrator = orchestrator
+    app.state.scheduler = scheduler
     app.state.csrf_token = csrf_token
     app.state.do_scan = do_scan
 
@@ -126,6 +134,9 @@ def create_app(config: HubConfig) -> FastAPI:
     async def get_health() -> HealthStatus:
         runners = detect_coding_clis(config)
         lf_ok = await check_langfuse_reachable(config.langfuse_base_url)
+        scheds = await db.list_schedules()
+        active_schedules = sum(1 for s in scheds if s.enabled)
+        svc = get_service_status()
         return HealthStatus(
             status="ok",
             version=__version__,
@@ -135,7 +146,13 @@ def create_app(config: HubConfig) -> FastAPI:
             langfuse_url=config.langfuse_base_url,
             langfuse_reachable=lf_ok,
             active_runs=orchestrator.active_count,
+            active_schedules=active_schedules,
+            service_status=svc,
         )
+
+    @app.get("/api/service/status")
+    async def api_service_status():
+        return get_service_status()
 
     @app.get("/api/session")
     async def get_session() -> dict[str, str]:
@@ -261,6 +278,87 @@ def create_app(config: HubConfig) -> FastAPI:
     @app.get("/api/env-profiles")
     async def get_env_profiles():
         return list_env_profiles(config)
+
+    # --- Schedules ---
+    @app.get("/api/schedules")
+    async def list_schedules():
+        return await db.list_schedules()
+
+    @app.post("/api/schedules/preview")
+    async def preview_schedule_cron(payload: dict[str, Any]):
+        expr = str(payload.get("cron_expr", "")).strip()
+        try:
+            cron = CronSchedule(expr)
+            upcoming: list[str] = []
+            cur = local_now()
+            for _ in range(3):
+                cur = cron.next_after(cur)
+                upcoming.append(cur.isoformat())
+            return {"valid": True, "upcoming": upcoming}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/schedules")
+    async def create_schedule(req: ScheduleCreateRequest):
+        if req.asset_id:
+            asset = await db.get_asset(req.asset_id)
+            if asset is None:
+                raise HTTPException(status_code=404, detail=f"Asset not found: {req.asset_id}")
+        if req.target_repo_id:
+            repo = await db.get_repo(req.target_repo_id)
+            if repo is None:
+                raise HTTPException(status_code=404, detail=f"Repository not found: {req.target_repo_id}")
+        try:
+            return await scheduler.create(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/schedules/{schedule_id}")
+    async def update_schedule(schedule_id: str, req: ScheduleUpdateRequest):
+        existing = await db.get_schedule(schedule_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        updates: dict[str, Any] = req.model_dump(exclude_unset=True)
+        new_cron = updates.get("cron_expr", existing.cron_expr)
+        new_enabled = updates.get("enabled", existing.enabled)
+        try:
+            updates["next_run_at"] = compute_next_run_iso(new_cron) if new_enabled else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updates["updated_at"] = local_now().isoformat()
+        return await db.update_schedule(schedule_id, **updates)
+
+    @app.post("/api/schedules/{schedule_id}/toggle")
+    async def toggle_schedule(schedule_id: str):
+        existing = await db.get_schedule(schedule_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        new_enabled = not existing.enabled
+        next_run = compute_next_run_iso(existing.cron_expr) if new_enabled else None
+        return await db.update_schedule(
+            schedule_id,
+            enabled=new_enabled,
+            next_run_at=next_run,
+            updated_at=local_now().isoformat(),
+        )
+
+    @app.post("/api/schedules/{schedule_id}/run-now")
+    async def run_schedule_now(schedule_id: str):
+        try:
+            run = await scheduler.trigger_now(schedule_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return run
+
+    @app.delete("/api/schedules/{schedule_id}")
+    async def delete_schedule(schedule_id: str):
+        existing = await db.get_schedule(schedule_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        await db.delete_schedule(schedule_id)
+        return {"deleted": schedule_id}
 
     # --- Runs ---
     @app.get("/api/runs")
