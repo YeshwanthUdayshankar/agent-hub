@@ -60,8 +60,8 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         id="agy",
         name="Antigravity CLI (agy)",
         binary="agy",
-        stream_args=["chat", "--prompt", "{{prompt}}"],
-        pty_args=["chat"],
+        stream_args=["-p", "{{prompt}}"],
+        pty_args=[],
     ),
     CliDriverSpec(
         id="gemini",
