@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -215,6 +216,11 @@ def build_cli_engine_plan(
 
     argv: list[str] = []
     for tok in engine.command:
+        if tok.strip() == "{{inputs.extra_args}}":
+            extra_str = str(validated_inputs.get("extra_args") or "").strip()
+            if extra_str:
+                argv.extend(shlex.split(extra_str))
+            continue
         rendered = _render_token(tok, context)
         if rendered != "":
             argv.append(rendered)

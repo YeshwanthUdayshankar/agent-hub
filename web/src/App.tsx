@@ -626,6 +626,11 @@ export function App() {
                     </div>
                     <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
+                      {Boolean(a.metadata?.auto_detected) && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                          Auto-detected CLI
+                        </span>
+                      )}
                       {a.symlink_target && (
                         <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
                           Symlinked

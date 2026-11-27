@@ -202,3 +202,67 @@ async def test_symlink_copy_drift_sync_and_bootstrap(tmp_path: Path) -> None:
             update_asset_content(cfg, skill, "---\nname: broken\nno closing fence")
     finally:
         await db.close()
+
+
+def test_auto_detect_cli_engines_from_pyproject_and_package_json(tmp_path: Path) -> None:
+    ws = tmp_path / "projects"
+
+    # Python CLI repo with installed .venv/bin script exposing Rich-style subcommands
+    py_repo = ws / "sec-tool"
+    _make_git_repo(py_repo)
+    (py_repo / "pyproject.toml").write_text(
+        '[project]\nname = "sec-tool"\ndescription = "Auto security tool"\n'
+        '[project.scripts]\nsec-tool = "sec_tool.cli:app"\nsec-mcp-server = "sec_tool.mcp:main"\n',
+        encoding="utf-8",
+    )
+    bin_dir = py_repo / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    cli_bin = bin_dir / "sec-tool"
+    cli_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'scan':\n"
+        "    print('Usage: sec-tool scan TARGET_REPO [--out DIR]')\n"
+        "elif len(sys.argv) >= 2 and sys.argv[1] == 'review':\n"
+        "    print('Interactive terminal UI for reviewing findings')\n"
+        "else:\n"
+        "    print('╭─ Commands ───────────────────────────╮')\n"
+        "    print('│ scan    Scan a repository for bugs.  │')\n"
+        "    print('│ review  Interactive terminal UI.     │')\n"
+        "    print('│ mcp     Start stdio MCP server.      │')\n"
+        "    print('╰──────────────────────────────────────╯')\n",
+        encoding="utf-8",
+    )
+    cli_bin.chmod(0o755)
+
+    # Node CLI repo with package.json "bin"
+    node_repo = ws / "node-auditor"
+    _make_git_repo(node_repo)
+    (node_repo / "cli.js").write_text("console.log('ok');\n", encoding="utf-8")
+    (node_repo / "package.json").write_text(
+        '{"name": "node-auditor", "description": "Node audit CLI", "bin": {"node-audit": "cli.js"}}\n',
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    _, assets = scan_workspace(cfg)
+    engines = {a.name: a for a in assets if a.kind == "cli-engine"}
+
+    assert "sec-tool scan" in engines
+    assert "sec-tool review" in engines
+    assert "node-audit" in engines
+    # MCP server scripts and mcp subcommands must be excluded
+    assert all("mcp" not in name.lower() for name in engines)
+
+    scan_meta = engines["sec-tool scan"].metadata
+    assert scan_meta["auto_detected"] is True
+    assert "--out" in scan_meta["command"]
+    assert "target_repo" in scan_meta["inputs"]
+
+    review_meta = engines["sec-tool review"].metadata
+    assert review_meta["execution"]["mode"] == "pty"

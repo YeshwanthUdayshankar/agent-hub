@@ -143,9 +143,10 @@ watch_filesystem: true
 
 ## Registering Standalone CLI Engines
 
-Standalone engines can be discovered in two ways (and both work together):
-1. **Repo-local:** add `agent-hub.yaml` to the root of an engine repo.
-2. **Central registry (non-invasive):** drop `*.yaml` manifests into `~/.config/agent-hub/engines/` without modifying existing repos.
+Standalone CLI engines are discovered automatically **and** can be customized with manifests (highest precedence wins):
+1. **Zero-config auto-detection (automatic on every scan):** Agent Hub inspects `pyproject.toml` (`[project.scripts]` / `[tool.poetry.scripts]`) and `package.json` (`"bin"`), probes `--help` safely to detect subcommands, auto-wires `--out {{run.artifact_dir}}` when supported, and automatically enables **Interactive PTY** mode for TUI subcommands.
+2. **Repo-local override:** add `agent-hub.yaml` to the root of an engine repo for custom typed dropdowns/inputs.
+3. **Central registry override (non-invasive):** drop `*.yaml` manifests into `~/.config/agent-hub/engines/` without modifying existing repos.
 
 See **[docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md)** and ready-to-adapt examples in **[examples/engines/](examples/engines/)**:
 - [generic-security-scanner.yaml](examples/engines/generic-security-scanner.yaml) — headless streaming security scanner with SARIF/Markdown/patch artifacts.

@@ -3,9 +3,13 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import hashlib
+import json
 import logging
 import os
+import re
+import shutil
 import subprocess
+import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +25,33 @@ from agent_hub.models import AssetInfo, AssetScope, EngineDefinition, RepoInfo
 logger = logging.getLogger(__name__)
 
 INSTRUCTION_FILENAMES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+SKIP_AUTO_CLI_NAMES = {"agent-hub"}
+SKIP_AUTO_SUBCOMMANDS = {
+    "mcp",
+    "ui",
+    "serve",
+    "server",
+    "install-completion",
+    "show-completion",
+    "help",
+}
+REPO_ARG_SUBCOMMANDS = {
+    "scan",
+    "remediate",
+    "profile",
+    "probe",
+    "triage",
+    "audit",
+    "check",
+    "analyze",
+    "analyse",
+    "fix",
+    "lint",
+    "verify-patch",
+    "sync-advisories",
+}
+RICH_CMD_ROW_RE = re.compile(r"^[│|]\s+([a-z][a-z0-9_-]{1,30})\s{2,}(.+?)\s*[│|]?$")
+PLAIN_CMD_ROW_RE = re.compile(r"^\s{2,4}([a-z][a-z0-9_-]{1,30})\s{2,}(.+)$")
 
 
 def utc_now_iso() -> str:
@@ -461,6 +492,322 @@ def _scan_container_for_skills_and_agents(
                     assets.append(asset)
 
 
+def _run_help_probe(cmd: list[str], cwd: Path) -> str:
+    env = dict(os.environ)
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    env["COLUMNS"] = "140"
+    try:
+        proc = subprocess.run(
+            [*cmd, "--help"],
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        return (proc.stdout or proc.stderr or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _parse_help_subcommands(help_text: str) -> list[tuple[str, str]]:
+    """Extract (subcommand, description) pairs from Typer/Rich, Click, or argparse --help text."""
+    subcommands: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    in_commands = False
+
+    for raw_line in help_text.splitlines():
+        line = raw_line.rstrip()
+        lower = line.lower()
+        if "commands" in lower and (
+            line.strip().startswith("╭")
+            or line.strip().endswith("commands:")
+            or line.strip().startswith("commands:")
+            or "─ commands ─" in lower
+        ):
+            in_commands = True
+            continue
+        if in_commands and (line.strip().startswith("╰") or (line.strip() and not line[0].isspace() and not line.strip().startswith(("│", "|")))):
+            if "options" in lower or line.strip().startswith("╰"):
+                in_commands = False
+                continue
+
+        if not in_commands:
+            continue
+
+        m = RICH_CMD_ROW_RE.match(line) or PLAIN_CMD_ROW_RE.match(line)
+        if not m:
+            continue
+        cmd_name = m.group(1).strip()
+        desc = m.group(2).strip().rstrip("│|").strip()
+        if cmd_name.startswith("-") or cmd_name in seen or cmd_name in SKIP_AUTO_SUBCOMMANDS:
+            continue
+        seen.add(cmd_name)
+        subcommands.append((cmd_name, desc))
+    return subcommands
+
+
+def _auto_detect_python_engines(
+    repo_dir: Path,
+    *,
+    repo_id: str,
+    repo_name: str,
+    now: str,
+) -> list[AssetInfo]:
+    pyproject = repo_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return []
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+
+    scripts: dict[str, str] = {}
+    proj = data.get("project", {})
+    if isinstance(proj, dict) and isinstance(proj.get("scripts"), dict):
+        scripts.update({str(k): str(v) for k, v in proj["scripts"].items()})
+    poetry = data.get("tool", {}).get("poetry", {}) if isinstance(data.get("tool"), dict) else {}
+    if isinstance(poetry, dict) and isinstance(poetry.get("scripts"), dict):
+        scripts.update({str(k): str(v) for k, v in poetry["scripts"].items()})
+
+    if not scripts:
+        return []
+
+    project_desc = str(proj.get("description") or "") if isinstance(proj, dict) else ""
+    results: list[AssetInfo] = []
+
+    for script_name, target in scripts.items():
+        if script_name in SKIP_AUTO_CLI_NAMES:
+            continue
+        low_name = script_name.lower()
+        low_target = target.lower()
+        if "mcp" in low_name or "mcp_server" in low_target or "mcp-server" in low_name:
+            continue
+
+        # Prefer installed repo virtualenv binary for fast offline execution
+        venv_bin = repo_dir / ".venv" / "bin" / script_name
+        alt_venv_bin = repo_dir / "venv" / "bin" / script_name
+        if venv_bin.is_file():
+            base_cmd = [str(venv_bin)]
+            can_probe = True
+        elif alt_venv_bin.is_file():
+            base_cmd = [str(alt_venv_bin)]
+            can_probe = True
+        elif shutil.which("uv"):
+            base_cmd = ["uv", "run", script_name]
+            can_probe = False
+        else:
+            continue
+
+        help_text = _run_help_probe(base_cmd, repo_dir) if can_probe else ""
+        subcommands = _parse_help_subcommands(help_text) if help_text else []
+
+        if subcommands:
+            for sub_name, sub_desc in subcommands:
+                sub_help = _run_help_probe([*base_cmd, sub_name], repo_dir) if can_probe else ""
+                sub_help_low = sub_help.lower()
+                takes_repo = (
+                    sub_name in REPO_ARG_SUBCOMMANDS
+                    or "target_repo" in sub_help_low
+                    or "repo_path" in sub_help_low
+                    or "path to" in sub_help_low
+                    or "<repo>" in sub_help_low
+                    or "repository" in sub_desc.lower()
+                )
+                supports_out = "--out" in sub_help
+                is_interactive = any(
+                    kw in (sub_desc + " " + sub_help).lower()
+                    for kw in ("interactive", "terminal ui", "tui", "rich tui")
+                )
+
+                cmd_argv = [*base_cmd, sub_name]
+                inputs: dict[str, Any] = {}
+                if takes_repo:
+                    cmd_argv.append("{{inputs.target_repo}}")
+                    inputs["target_repo"] = {
+                        "type": "repo",
+                        "label": "Target Repository",
+                        "required": True,
+                    }
+                if supports_out:
+                    cmd_argv.extend(["--out", "{{run.artifact_dir}}"])
+                cmd_argv.append("{{inputs.extra_args}}")
+                inputs["extra_args"] = {
+                    "type": "string",
+                    "label": "Extra CLI Arguments (optional)",
+                    "description": "Additional flags passed safely as argv tokens",
+                    "required": False,
+                    "default": "",
+                }
+
+                eng_id = f"auto-{script_name}-{sub_name}"
+                eng_def = EngineDefinition(
+                    id=eng_id,
+                    name=f"{script_name} {sub_name}",
+                    description=sub_desc or project_desc or f"Auto-detected CLI subcommand from {repo_name}",
+                    cwd=str(repo_dir.resolve()),
+                    command=cmd_argv,
+                    execution={
+                        "mode": "pty" if is_interactive else "stream",
+                        "default_isolation": "direct",
+                        "mutates_target": False,
+                        "timeout_seconds": 1800,
+                    },
+                    env={"load_engine_dotenv": True, "load_target_dotenv": False},
+                    inputs=inputs,
+                    artifacts=["**/*.md", "**/*.sarif", "**/*.patch", "**/*.json"] if supports_out else [],
+                    source_manifest=str(pyproject),
+                )
+                meta = eng_def.model_dump()
+                meta["auto_detected"] = True
+                results.append(
+                    AssetInfo(
+                        id=f"engine_{eng_def.id}",
+                        kind="cli-engine",
+                        name=eng_def.name,
+                        description=eng_def.description,
+                        repo_id=repo_id,
+                        repo_name=repo_name,
+                        scope="repo",
+                        path=str(pyproject),
+                        content_sha256=hash_file(pyproject),
+                        metadata=meta,
+                        last_scanned_at=now,
+                    )
+                )
+        else:
+            eng_id = f"auto-{script_name}"
+            eng_def = EngineDefinition(
+                id=eng_id,
+                name=script_name,
+                description=project_desc or f"Auto-detected Python CLI from {repo_name}",
+                cwd=str(repo_dir.resolve()),
+                command=[*base_cmd, "{{inputs.target_repo}}", "{{inputs.extra_args}}"],
+                execution={
+                    "mode": "stream",
+                    "default_isolation": "direct",
+                    "mutates_target": False,
+                    "timeout_seconds": 1800,
+                },
+                env={"load_engine_dotenv": True, "load_target_dotenv": False},
+                inputs={
+                    "target_repo": {
+                        "type": "repo",
+                        "label": "Target Repository",
+                        "required": False,
+                    },
+                    "extra_args": {
+                        "type": "string",
+                        "label": "CLI Arguments (optional)",
+                        "required": False,
+                        "default": "",
+                    },
+                },
+                source_manifest=str(pyproject),
+            )
+            meta = eng_def.model_dump()
+            meta["auto_detected"] = True
+            results.append(
+                AssetInfo(
+                    id=f"engine_{eng_def.id}",
+                    kind="cli-engine",
+                    name=eng_def.name,
+                    description=eng_def.description,
+                    repo_id=repo_id,
+                    repo_name=repo_name,
+                    scope="repo",
+                    path=str(pyproject),
+                    content_sha256=hash_file(pyproject),
+                    metadata=meta,
+                    last_scanned_at=now,
+                )
+            )
+    return results
+
+
+def _auto_detect_node_engines(
+    repo_dir: Path,
+    *,
+    repo_id: str,
+    repo_name: str,
+    now: str,
+) -> list[AssetInfo]:
+    pkg_json = repo_dir / "package.json"
+    if not pkg_json.is_file():
+        return []
+    try:
+        data = json.loads(pkg_json.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, dict) or not data.get("bin"):
+        return []
+
+    raw_bin = data["bin"]
+    bins: dict[str, str] = {}
+    if isinstance(raw_bin, str):
+        bins[str(data.get("name") or repo_name).split("/")[-1]] = raw_bin
+    elif isinstance(raw_bin, dict):
+        bins = {str(k): str(v) for k, v in raw_bin.items()}
+
+    desc = str(data.get("description") or "")
+    results: list[AssetInfo] = []
+    for bin_name, rel_script in bins.items():
+        if bin_name in SKIP_AUTO_CLI_NAMES or "mcp" in bin_name.lower():
+            continue
+        script_path = (repo_dir / rel_script).resolve()
+        if not script_path.is_file():
+            continue
+        eng_id = f"auto-node-{bin_name}"
+        eng_def = EngineDefinition(
+            id=eng_id,
+            name=bin_name,
+            description=desc or f"Auto-detected Node.js CLI from {repo_name}",
+            cwd=str(repo_dir.resolve()),
+            command=["node", str(script_path), "{{inputs.target_repo}}", "{{inputs.extra_args}}"],
+            execution={
+                "mode": "stream",
+                "default_isolation": "direct",
+                "mutates_target": False,
+                "timeout_seconds": 1800,
+            },
+            env={"load_engine_dotenv": True, "load_target_dotenv": False},
+            inputs={
+                "target_repo": {
+                    "type": "repo",
+                    "label": "Target Repository",
+                    "required": False,
+                },
+                "extra_args": {
+                    "type": "string",
+                    "label": "CLI Arguments (optional)",
+                    "required": False,
+                    "default": "",
+                },
+            },
+            source_manifest=str(pkg_json),
+        )
+        meta = eng_def.model_dump()
+        meta["auto_detected"] = True
+        results.append(
+            AssetInfo(
+                id=f"engine_{eng_def.id}",
+                kind="cli-engine",
+                name=eng_def.name,
+                description=eng_def.description,
+                repo_id=repo_id,
+                repo_name=repo_name,
+                scope="repo",
+                path=str(pkg_json),
+                content_sha256=hash_file(pkg_json),
+                metadata=meta,
+                last_scanned_at=now,
+            )
+        )
+    return results
+
+
 def scan_workspace(config: HubConfig) -> tuple[list[RepoInfo], list[AssetInfo]]:
     now = utc_now_iso()
     ignore_dirs = set(config.ignore_dirs)
@@ -623,6 +970,21 @@ def scan_workspace(config: HubConfig) -> tuple[list[RepoInfo], list[AssetInfo]]:
                     eng.repo_id = matched.id
                     eng.repo_name = matched.name
                 engines_by_id[eng.id] = eng
+
+    # Auto-detect CLI engines from pyproject.toml / package.json for repos without explicit manifests
+    explicit_repo_ids = {e.repo_id for e in engines_by_id.values() if e.repo_id}
+    for repo in repos:
+        if repo.id in explicit_repo_ids:
+            continue
+        repo_path = Path(repo.path)
+        for eng in _auto_detect_python_engines(
+            repo_path, repo_id=repo.id, repo_name=repo.name, now=now
+        ):
+            engines_by_id.setdefault(eng.id, eng)
+        for eng in _auto_detect_node_engines(
+            repo_path, repo_id=repo.id, repo_name=repo.name, now=now
+        ):
+            engines_by_id.setdefault(eng.id, eng)
 
     assets.extend(engines_by_id.values())
     return repos, assets
