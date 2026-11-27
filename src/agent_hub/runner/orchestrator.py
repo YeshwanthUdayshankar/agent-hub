@@ -4,9 +4,12 @@ import asyncio
 import fcntl
 import os
 import pty
+import shlex
 import signal
 import struct
 import termios
+import time
+import traceback
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,12 +18,13 @@ from typing import Any
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
 from agent_hub.models import ArtifactItem, AssetInfo, RunRecord, RunRequest
-from agent_hub.runner.adapters import build_cli_engine_plan, build_coding_cli_plan
+from agent_hub.runner.adapters import ExecutionPlan, build_cli_engine_plan, build_coding_cli_plan
 from agent_hub.runner.env_redactor import (
     SecretRedactor,
     build_langfuse_session_url,
     build_run_env,
 )
+from agent_hub.runner.stream_formatter import StreamOutputFormatter
 from agent_hub.runner.worktree import (
     apply_worktree_changes,
     create_worktree,
@@ -33,6 +37,47 @@ from agent_hub.runner.worktree import (
 from agent_hub.scanner import utc_now_iso
 
 
+def _describe_exit_code(code: int | None) -> str | None:
+    if code is None or code == 0:
+        return None
+    if code < 0:
+        sig_num = -code
+        try:
+            sig_name = signal.Signals(sig_num).name
+        except ValueError:
+            sig_name = f"SIG{sig_num}"
+        return f"Terminated by signal {sig_name} ({sig_num})"
+    hints = {
+        2: "CLI argument / usage error or syntax error (exit 2)",
+        124: "Run exceeded its configured timeout (exit 124)",
+        126: "Command found but not executable / permission denied (exit 126)",
+        127: "Command or executable not found on PATH (exit 127)",
+        130: "Interrupted by SIGINT (exit 130)",
+        137: "Killed by SIGKILL — possibly out-of-memory (OOM) or forced stop (exit 137)",
+        143: "Terminated by SIGTERM — cancelled or server restarted (exit 143)",
+    }
+    if code in hints:
+        return hints[code]
+    if 128 < code < 192:
+        sig_num = code - 128
+        try:
+            sig_name = signal.Signals(sig_num).name
+            return f"Exited due to signal {sig_name} (exit {code})"
+        except ValueError:
+            pass
+    return f"Process exited with non-zero status {code}"
+
+
+def _format_command_preview(argv: list[str]) -> str:
+    preview: list[str] = []
+    for tok in argv:
+        if len(tok) > 240:
+            preview.append(tok[:237] + "...")
+        else:
+            preview.append(tok)
+    return shlex.join(preview)
+
+
 @dataclass
 class ActiveRun:
     run_id: str
@@ -42,6 +87,9 @@ class ActiveRun:
     subscribers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
     task: asyncio.Task[None] | None = None
     cancelled: bool = False
+    cancel_reason: str | None = None
+    log_chars_written: int = 0
+    process_output_chars: int = 0
 
     def publish(self, event: dict[str, Any] | None) -> None:
         for q in list(self.subscribers):
@@ -49,6 +97,22 @@ class ActiveRun:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 pass
+
+    def emit_output(self, log_fh: Any, text: str, *, from_process: bool = False) -> None:
+        if not text:
+            return
+        log_fh.write(text)
+        log_fh.flush()
+        self.log_chars_written += len(text)
+        if from_process:
+            self.process_output_chars += len(text)
+        self.publish(
+            {
+                "type": "output",
+                "data": text,
+                "end_offset": self.log_chars_written,
+            }
+        )
 
 
 class RunOrchestrator:
@@ -194,31 +258,84 @@ class RunOrchestrator:
         active = ActiveRun(run_id=run_id, exec_mode=plan.exec_mode)
         self._active[run_id] = active
         active.task = asyncio.create_task(
-            self._execute(active, plan.command_argv, plan.cwd, env, redactor, log_path, plan.timeout_seconds)
+            self._execute(active, record, plan, env, redactor, log_path)
         )
         return record
+
+    def _build_startup_banner(
+        self,
+        record: RunRecord,
+        plan: ExecutionPlan,
+        redactor: SecretRedactor,
+    ) -> str:
+        nl = "\r\n" if plan.exec_mode == "pty" else "\n"
+        lines = [
+            f"[agent-hub] Run {record.id} starting at {record.started_at}",
+            (
+                f"[agent-hub] Asset: {record.asset_name} | Adapter: {record.adapter}"
+                f" | Runner: {record.runner_cli or 'n/a'} | Mode: {record.exec_mode}"
+                f" ({plan.stream_format}) | Isolation: {record.isolation_mode}"
+            ),
+            f"[agent-hub] Working dir: {plan.cwd}",
+            f"[agent-hub] Target path: {record.target_path}",
+        ]
+        if record.worktree_path:
+            lines.append(
+                f"[agent-hub] Worktree: {record.worktree_path} (branch: {record.worktree_branch or 'n/a'})"
+            )
+        lines.append(
+            f"[agent-hub] Env profile: {record.env_profile or 'default'}"
+            f" | Timeout: {plan.timeout_seconds}s | Artifacts: {record.artifact_dir}"
+        )
+        if record.inputs:
+            compact_inputs = ", ".join(
+                f"{k}={str(v)[:120] + ('...' if len(str(v)) > 120 else '')}"
+                for k, v in record.inputs.items()
+                if v not in ("", None, False)
+            )
+            if compact_inputs:
+                lines.append(f"[agent-hub] Inputs: {compact_inputs}")
+        lines.append(f"[agent-hub] Command: {_format_command_preview(plan.command_argv)}")
+        lines.append("-" * 72)
+        return redactor.redact(nl.join(lines) + nl)
 
     async def _execute(
         self,
         active: ActiveRun,
-        argv: list[str],
-        cwd: Path,
+        record: RunRecord,
+        plan: ExecutionPlan,
         env: dict[str, str],
         redactor: SecretRedactor,
         log_path: Path,
-        timeout_seconds: int,
     ) -> None:
         exit_code: int | None = None
         final_status = "failed"
+        started_mono = time.monotonic()
+        nl = "\r\n" if active.exec_mode == "pty" else "\n"
         try:
             async with self._semaphore:
                 await self.db.update_run(active.run_id, status="running")
                 active.publish({"type": "status", "status": "running"})
 
+                banner = self._build_startup_banner(record, plan, redactor)
+                with log_path.open("a", encoding="utf-8") as log_fh:
+                    active.emit_output(log_fh, banner)
+
                 if active.exec_mode == "pty":
-                    exit_code = await self._run_pty(active, argv, cwd, env, redactor, log_path, timeout_seconds)
+                    exit_code = await self._run_pty(
+                        active, plan.command_argv, plan.cwd, env, redactor, log_path, plan.timeout_seconds
+                    )
                 else:
-                    exit_code = await self._run_stream(active, argv, cwd, env, redactor, log_path, timeout_seconds)
+                    exit_code = await self._run_stream(
+                        active,
+                        plan.command_argv,
+                        plan.cwd,
+                        env,
+                        redactor,
+                        log_path,
+                        plan.timeout_seconds,
+                        stream_format=plan.stream_format,
+                    )
 
                 if active.cancelled:
                     final_status = "cancelled"
@@ -226,13 +343,48 @@ class RunOrchestrator:
                     final_status = "succeeded"
                 else:
                     final_status = "failed"
+        except asyncio.CancelledError:
+            active.cancelled = True
+            if not active.cancel_reason:
+                active.cancel_reason = "Run task was cancelled (server shutting down or restarting)"
+            await self._terminate_pg(active.pid)
+            final_status = "cancelled"
         except Exception as exc:
-            err_msg = redactor.redact(f"\n[agent-hub error] {exc}\n")
+            tb = traceback.format_exc().strip()
+            err_msg = redactor.redact(
+                f"{nl}[agent-hub error] Failed to execute run: {type(exc).__name__}: {exc}{nl}{tb}{nl}"
+            )
             with log_path.open("a", encoding="utf-8") as fh:
-                fh.write(err_msg)
-            active.publish({"type": "output", "data": err_msg})
+                active.emit_output(fh, err_msg)
             final_status = "cancelled" if active.cancelled else "failed"
         finally:
+            elapsed = time.monotonic() - started_mono
+            footer_lines = [
+                f"{nl}{'-' * 72}",
+                (
+                    f"[agent-hub] Run finished: status={final_status}"
+                    f" | exit_code={exit_code if exit_code is not None else 'n/a'}"
+                    f" | duration={elapsed:.2f}s"
+                ),
+            ]
+            if active.cancelled and active.cancel_reason:
+                footer_lines.append(f"[agent-hub] Cancellation reason: {active.cancel_reason}")
+            elif final_status == "failed":
+                hint = _describe_exit_code(exit_code)
+                if hint:
+                    footer_lines.append(f"[agent-hub error] {hint}")
+                if active.process_output_chars == 0:
+                    footer_lines.append(
+                        "[agent-hub error] Process exited without writing any output to stdout/stderr. "
+                        "Inspect the Command & Inputs tab and verify the binary, arguments, and environment."
+                    )
+            footer = redactor.redact(nl.join(footer_lines) + nl)
+            try:
+                with log_path.open("a", encoding="utf-8") as fh:
+                    active.emit_output(fh, footer)
+            except OSError:
+                pass
+
             await self.db.update_run(
                 active.run_id,
                 status=final_status,
@@ -252,11 +404,14 @@ class RunOrchestrator:
         redactor: SecretRedactor,
         log_path: Path,
         timeout_seconds: int,
+        *,
+        stream_format: str = "text",
     ) -> int:
         proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=str(cwd),
             env=env,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
@@ -264,25 +419,35 @@ class RunOrchestrator:
         active.pid = proc.pid
         assert proc.stdout is not None
 
+        formatter = StreamOutputFormatter() if stream_format == "stream-json" else None
+
         with log_path.open("a", encoding="utf-8") as log_fh:
+            active.emit_output(log_fh, f"[agent-hub] Process started (pid={proc.pid})\n")
+
             async def _pump() -> None:
                 while True:
                     chunk = await proc.stdout.read(4096)
                     if not chunk:
                         break
-                    text = redactor.redact(chunk.decode("utf-8", errors="replace"))
-                    log_fh.write(text)
-                    log_fh.flush()
-                    active.publish({"type": "output", "data": text})
+                    decoded = chunk.decode("utf-8", errors="replace")
+                    if formatter is not None:
+                        rendered = formatter.feed(decoded)
+                    else:
+                        rendered = decoded
+                    if rendered:
+                        active.emit_output(log_fh, redactor.redact(rendered), from_process=True)
+                if formatter is not None:
+                    rem = formatter.flush()
+                    if rem:
+                        active.emit_output(log_fh, redactor.redact(rem), from_process=True)
 
             try:
                 await asyncio.wait_for(_pump(), timeout=timeout_seconds)
                 return await proc.wait()
             except TimeoutError:
                 await self._terminate_pg(proc.pid)
-                msg = f"\n[agent-hub] Run timed out after {timeout_seconds}s\n"
-                log_fh.write(msg)
-                active.publish({"type": "output", "data": msg})
+                msg = f"\n[agent-hub error] Run timed out after {timeout_seconds}s and was terminated\n"
+                active.emit_output(log_fh, msg)
                 return 124
 
     async def _run_pty(
@@ -330,9 +495,7 @@ class RunOrchestrator:
                     eof_event.set()
                     return
                 text = redactor.redact(data.decode("utf-8", errors="replace"))
-                log_fh.write(text)
-                log_fh.flush()
-                active.publish({"type": "output", "data": text})
+                active.emit_output(log_fh, text, from_process=True)
             except OSError:
                 loop.remove_reader(master_fd)
                 eof_event.set()
@@ -348,6 +511,10 @@ class RunOrchestrator:
             return proc.returncode if proc.returncode is not None else 0
         except TimeoutError:
             await self._terminate_pg(proc.pid)
+            active.emit_output(
+                log_fh,
+                f"\r\n[agent-hub error] PTY run timed out after {timeout_seconds}s and was terminated\r\n",
+            )
             return 124
         finally:
             try:
@@ -400,17 +567,20 @@ class RunOrchestrator:
         except ProcessLookupError:
             pass
 
-    async def cancel_run(self, run_id: str) -> bool:
+    async def cancel_run(self, run_id: str, reason: str = "Cancelled by user") -> bool:
         active = self._active.get(run_id)
         if active is None:
             return False
         active.cancelled = True
+        active.cancel_reason = reason
         await self._terminate_pg(active.pid)
         return True
 
     async def shutdown(self) -> None:
         for run_id in list(self._active.keys()):
-            await self.cancel_run(run_id)
+            await self.cancel_run(
+                run_id, reason="Agent Hub server stopped or restarted while run was active"
+            )
 
     def list_artifacts(self, run: RunRecord) -> list[ArtifactItem]:
         adir = Path(run.artifact_dir)

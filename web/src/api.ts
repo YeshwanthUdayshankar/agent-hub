@@ -179,6 +179,7 @@ export const api = {
   runs: () => request<RunRecord[]>("/api/runs"),
   runDetail: (id: string) =>
     request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
+  runLog: (id: string) => request<string>(`/api/runs/${id}/log`),
   startRun: (payload: {
     asset_id?: string | null;
     adapter: "cli-engine" | "coding-cli";

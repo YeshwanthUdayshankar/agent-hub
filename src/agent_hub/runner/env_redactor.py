@@ -131,6 +131,9 @@ def build_run_env(
 
     env["AGENT_HUB_RUN_ID"] = run_id
     env["AGENT_HUB_SESSION_ID"] = f"agent-hub-{run_id}"
+    # Ensure Python CLI engines flush stdout/stderr immediately when piped
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     if config.langfuse_base_url and "LANGFUSE_BASE_URL" not in env:
         env["LANGFUSE_BASE_URL"] = config.langfuse_base_url
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Square,
@@ -11,6 +11,12 @@ import {
   RefreshCw,
   Download,
   Archive,
+  AlertTriangle,
+  Copy,
+  Search,
+  Filter,
+  ArrowDownToLine,
+  Clock,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { ArtifactItem, RunRecord, WorktreeDiffInfo } from "../types";
@@ -23,6 +29,101 @@ interface Props {
   onUpdated: () => void;
 }
 
+type LineKind =
+  | "error"
+  | "tool_start"
+  | "tool_ok"
+  | "meta"
+  | "session"
+  | "thinking"
+  | "tool_out"
+  | "normal";
+
+const ERROR_LINE_RE =
+  /(^\[error\]|^\[agent-hub error\]|^\[tool\s+[^\]]*✗\]|\berror:|\bfatal:|\bexception:|traceback \(most recent call last\)|permission denied|command not found|\binterrupted\b|errno \d+)/i;
+
+function classifyLogLine(line: string): LineKind {
+  const trimmed = line.trimStart();
+  if (
+    trimmed.startsWith("[agent-hub error]") ||
+    trimmed.startsWith("[error]") ||
+    (trimmed.startsWith("[tool ") && trimmed.includes("✗]"))
+  ) {
+    return "error";
+  }
+  if (trimmed.startsWith("[agent-hub]") || /^-{20,}$/.test(trimmed)) {
+    return "meta";
+  }
+  if (trimmed.startsWith("[tool ") && trimmed.includes("▶]")) {
+    return "tool_start";
+  }
+  if (trimmed.startsWith("[tool ") && trimmed.includes("✓]")) {
+    return "tool_ok";
+  }
+  if (
+    trimmed.startsWith("[session]") ||
+    trimmed.startsWith("[result]") ||
+    trimmed.startsWith("[usage") ||
+    trimmed.startsWith("[step ")
+  ) {
+    return "session";
+  }
+  if (trimmed.startsWith("[thinking]")) {
+    return "thinking";
+  }
+  if (line.startsWith("  │ ")) {
+    return ERROR_LINE_RE.test(line) ? "error" : "tool_out";
+  }
+  if (ERROR_LINE_RE.test(trimmed)) {
+    return "error";
+  }
+  return "normal";
+}
+
+function lineClassName(kind: LineKind): string {
+  switch (kind) {
+    case "error":
+      return "bg-rose-950/60 text-rose-200 border-l-2 border-rose-500 pl-2 -ml-2";
+    case "tool_start":
+      return "text-amber-300 font-semibold";
+    case "tool_ok":
+      return "text-emerald-300 font-medium";
+    case "meta":
+      return "text-sky-400/90";
+    case "session":
+      return "text-violet-300";
+    case "thinking":
+      return "text-slate-400 italic";
+    case "tool_out":
+      return "text-slate-300/90";
+    default:
+      return "text-slate-200";
+  }
+}
+
+function describeExitCode(code: number | null): string | null {
+  if (code === null || code === 0) return null;
+  if (code === 2) return "CLI usage or argument error (exit 2)";
+  if (code === 124) return "Timed out (exit 124)";
+  if (code === 126) return "Permission denied / not executable (exit 126)";
+  if (code === 127) return "Command not found (exit 127)";
+  if (code === 130) return "Interrupted by SIGINT (exit 130)";
+  if (code === 137) return "Killed by SIGKILL / OOM (exit 137)";
+  if (code === 143) return "Terminated by SIGTERM (exit 143)";
+  return `Non-zero exit code ${code}`;
+}
+
+function formatDuration(startedAt: string, finishedAt: string | null, nowMs: number): string {
+  const start = Date.parse(startedAt);
+  if (Number.isNaN(start)) return "";
+  const end = finishedAt ? Date.parse(finishedAt) : nowMs;
+  const secs = Math.max(0, (end - start) / 1000);
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = Math.floor(secs % 60);
+  return `${mins}m ${rem}s`;
+}
+
 export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: Props) {
   const [run, setRun] = useState<RunRecord | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
@@ -30,11 +131,27 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
   const [artifactContent, setArtifactContent] = useState<string>("");
   const [diffInfo, setDiffInfo] = useState<WorktreeDiffInfo | null>(null);
   const [logText, setLogText] = useState<string>("");
+  const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "closed" | "error">("idle");
   const [tab, setTab] = useState<"output" | "diff" | "artifacts" | "command">("output");
+  const [ptyViewMode, setPtyViewMode] = useState<"terminal" | "raw">("terminal");
+  const [logFilter, setLogFilter] = useState<string>("");
+  const [errorsOnly, setErrorsOnly] = useState<boolean>(false);
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
+  const [copiedLog, setCopiedLog] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [notice, setNotice] = useState<string | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const onUpdatedRef = useRef(onUpdated);
   onUpdatedRef.current = onUpdated;
+
+  const fetchLogSnapshot = useCallback(async () => {
+    try {
+      const txt = await api.runLog(runId);
+      setLogText(txt);
+    } catch {
+      // ignore
+    }
+  }, [runId]);
 
   const refreshDetail = useCallback(async () => {
     try {
@@ -47,20 +164,45 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
       } else {
         setDiffInfo(null);
       }
+      if (detail.run.status !== "running" && detail.run.status !== "queued") {
+        void fetchLogSnapshot();
+      }
     } catch {
       // ignore
     }
-  }, [runId]);
+  }, [runId, fetchLogSnapshot]);
 
   useEffect(() => {
     void refreshDetail();
-  }, [refreshDetail]);
+    void fetchLogSnapshot();
+  }, [refreshDetail, fetchLogSnapshot]);
 
-  // Connect structured log WebSocket when exec_mode === "stream"
+  const isRunning = run?.status === "running" || run?.status === "queued";
+
+  // Tick live duration clock while running
+  useEffect(() => {
+    if (!isRunning) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning]);
+
+  // Connect structured log WebSocket when exec_mode === "stream" and run is active
   useEffect(() => {
     if (!run || run.exec_mode !== "stream") return;
-    setLogText("");
+    if (run.status !== "running" && run.status !== "queued") {
+      setStreamState("closed");
+      void fetchLogSnapshot();
+      return;
+    }
+
+    setStreamState("connecting");
     const ws = new WebSocket(wsUrl(`/api/runs/${runId}/stream`));
+    let exitedCleanly = false;
+
+    ws.onopen = () => {
+      setStreamState("live");
+    };
+
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data) as {
@@ -69,26 +211,82 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
           status?: RunRecord["status"];
           exit_code?: number | null;
         };
-        if (msg.type === "replay" && msg.data) {
+        if (msg.type === "replay" && typeof msg.data === "string") {
           setLogText(msg.data);
         } else if (msg.type === "output" && msg.data) {
           setLogText((prev) => prev + msg.data);
         } else if (msg.type === "status" && msg.status) {
           setRun((prev) => (prev ? { ...prev, status: msg.status! } : prev));
         } else if (msg.type === "exit") {
+          exitedCleanly = true;
+          setStreamState("closed");
           void refreshDetail();
+          void fetchLogSnapshot();
           onUpdatedRef.current();
         }
       } catch {
         // ignore
       }
     };
+
+    ws.onerror = () => {
+      setStreamState("error");
+      void fetchLogSnapshot();
+    };
+
+    ws.onclose = () => {
+      if (!exitedCleanly) {
+        setStreamState("closed");
+        void fetchLogSnapshot();
+        void refreshDetail();
+      }
+    };
+
     return () => ws.close();
-  }, [run?.id, run?.exec_mode, runId, refreshDetail]);
+  }, [run?.id, run?.exec_mode, run?.status, runId, refreshDetail, fetchLogSnapshot]);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (autoScroll) {
+      logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [logText, autoScroll]);
+
+  const parsedLines = useMemo(() => {
+    if (!logText) return [] as Array<{ num: number; text: string; kind: LineKind }>;
+    const raw = logText.replace(/\r\n/g, "\n").split("\n");
+    if (raw.length > 0 && raw[raw.length - 1] === "") {
+      raw.pop();
+    }
+    return raw.map((text, idx) => ({
+      num: idx + 1,
+      text,
+      kind: classifyLogLine(text),
+    }));
   }, [logText]);
+
+  const errorLines = useMemo(
+    () => parsedLines.filter((l) => l.kind === "error"),
+    [parsedLines]
+  );
+
+  const visibleLines = useMemo(() => {
+    const q = logFilter.trim().toLowerCase();
+    return parsedLines.filter((l) => {
+      if (errorsOnly && l.kind !== "error") return false;
+      if (q && !l.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [parsedLines, errorsOnly, logFilter]);
+
+  const handleCopyLog = async () => {
+    try {
+      await navigator.clipboard.writeText(logText);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleOpenArtifact = async (relpath: string) => {
     setSelectedArtifact(relpath);
@@ -103,6 +301,7 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
   const handleCancel = async () => {
     await api.cancelRun(runId);
     void refreshDetail();
+    void fetchLogSnapshot();
     onUpdated();
   };
 
@@ -124,7 +323,10 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
     return <div className="p-6 text-sm text-slate-400">Loading run...</div>;
   }
 
-  const isRunning = run.status === "running" || run.status === "queued";
+  const durationText = formatDuration(run.started_at, run.finished_at, nowMs);
+  const exitHint = describeExitCode(run.exit_code);
+  const recentErrors = errorLines.slice(-3);
+
   const statusColor =
     run.status === "succeeded"
       ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
@@ -145,7 +347,7 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
             <ArrowLeft className="h-4 w-4" />
           </button>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold text-white">{run.asset_name}</h2>
               <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusColor}`}>
                 {run.status}
@@ -156,6 +358,17 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
               <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-violet-300">
                 {run.isolation_mode}
               </span>
+              {run.runner_cli && (
+                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300">
+                  {run.runner_cli}
+                </span>
+              )}
+              {durationText && (
+                <span className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                  <Clock className="h-3 w-3 text-slate-400" />
+                  {durationText}
+                </span>
+              )}
             </div>
             <p className="mt-0.5 font-mono text-xs text-slate-400">
               {run.id} · Target: {run.target_path}
@@ -202,9 +415,12 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
             </a>
           )}
           <button
-            onClick={() => void refreshDetail()}
+            onClick={() => {
+              void refreshDetail();
+              void fetchLogSnapshot();
+            }}
             className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
-            title="Refresh run details"
+            title="Refresh run details & log"
           >
             <RefreshCw className="h-4 w-4" />
           </button>
@@ -222,6 +438,75 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
       {notice && (
         <div className="rounded-lg border border-emerald-800 bg-emerald-950/50 px-4 py-2 text-xs text-emerald-200">
           {notice}
+        </div>
+      )}
+
+      {/* Failure / Cancellation diagnostic banner */}
+      {(run.status === "failed" || run.status === "cancelled") && (
+        <div
+          className={`rounded-xl border p-4 text-xs ${
+            run.status === "failed"
+              ? "border-rose-500/40 bg-rose-950/35 text-rose-100"
+              : "border-amber-500/40 bg-amber-950/35 text-amber-100"
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <AlertTriangle
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  run.status === "failed" ? "text-rose-400" : "text-amber-400"
+                }`}
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="font-semibold">
+                  {run.status === "failed" ? "Run Failed" : "Run Cancelled"}
+                  {run.exit_code !== null && ` (exit code ${run.exit_code})`}
+                  {exitHint ? ` — ${exitHint}` : ""}
+                </div>
+                {recentErrors.length > 0 ? (
+                  <div className="mt-1.5 space-y-1 rounded-lg border border-rose-500/20 bg-slate-950/70 p-2.5 font-mono text-[11px] text-rose-200">
+                    {recentErrors.map((errLine) => (
+                      <div key={errLine.num} className="truncate" title={errLine.text}>
+                        <span className="mr-2 text-slate-500">L{errLine.num}</span>
+                        {errLine.text}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-300">
+                    No explicit error lines were captured in stdout/stderr. Check the full output below or inspect the resolved command and inputs.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {errorLines.length > 0 && (
+                <button
+                  onClick={() => {
+                    setTab("output");
+                    setPtyViewMode("raw");
+                    setErrorsOnly((v) => !v);
+                  }}
+                  className="rounded-lg border border-rose-400/40 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-medium text-rose-100 hover:bg-rose-500/30"
+                >
+                  {errorsOnly ? "Show Full Output" : `Filter Errors (${errorLines.length})`}
+                </button>
+              )}
+              <button
+                onClick={() => setTab("command")}
+                className="rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+              >
+                Command & Inputs
+              </button>
+              <a
+                href={`/api/runs/${runId}/log?download=1`}
+                download={`${runId}.log`}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+              >
+                <Download className="h-3 w-3" /> Log
+              </a>
+            </div>
+          </div>
         </div>
       )}
 
@@ -252,21 +537,166 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
       </div>
 
       {tab === "output" && (
-        <div>
-          {run.exec_mode === "pty" ? (
+        <div className="space-y-2">
+          {run.exec_mode === "pty" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setPtyViewMode("terminal")}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                    ptyViewMode === "terminal"
+                      ? "bg-sky-500/20 text-sky-200 border border-sky-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Interactive Terminal
+                </button>
+                <button
+                  onClick={() => {
+                    setPtyViewMode("raw");
+                    void fetchLogSnapshot();
+                  }}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                    ptyViewMode === "raw"
+                      ? "bg-sky-500/20 text-sky-200 border border-sky-500/40"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Raw Log ({parsedLines.length} lines)
+                </button>
+              </div>
+              <a
+                href={`/api/runs/${runId}/log?download=1`}
+                download={`${runId}.log`}
+                className="flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+              >
+                <Download className="h-3 w-3" /> Download Log
+              </a>
+            </div>
+          )}
+
+          {run.exec_mode === "pty" && ptyViewMode === "terminal" ? (
             <PtyTerminal
               runId={run.id}
               onExit={() => {
                 void refreshDetail();
+                void fetchLogSnapshot();
                 onUpdated();
               }}
             />
           ) : (
-            <div className="h-[480px] overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-200">
-              <pre className="whitespace-pre-wrap break-words">
-                {logText || (isRunning ? "Waiting for output..." : "(No output recorded)")}
-              </pre>
-              <div ref={logEndRef} />
+            <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
+              {/* Live Output diagnostic toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isRunning ? (
+                    <span className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                      {streamState === "live" ? "Streaming live" : "Connecting..."}
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-slate-300">
+                      {run.status === "succeeded"
+                        ? "Completed"
+                        : run.status === "failed"
+                        ? `Failed (exit ${run.exit_code ?? "?"})`
+                        : "Cancelled"}
+                    </span>
+                  )}
+                  <span className="font-mono text-slate-400">
+                    {visibleLines.length === parsedLines.length
+                      ? `${parsedLines.length} lines`
+                      : `${visibleLines.length} / ${parsedLines.length} lines`}
+                  </span>
+                  {errorLines.length > 0 && (
+                    <button
+                      onClick={() => setErrorsOnly((v) => !v)}
+                      className={`flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium transition ${
+                        errorsOnly
+                          ? "border-rose-400 bg-rose-500/30 text-rose-100"
+                          : "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                      }`}
+                    >
+                      <Filter className="h-3 w-3" />
+                      {errorLines.length} error{errorLines.length === 1 ? "" : "s"}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
+                    <input
+                      value={logFilter}
+                      onChange={(e) => setLogFilter(e.target.value)}
+                      placeholder="Filter output..."
+                      className="w-40 rounded-md border border-slate-700 bg-slate-950 py-1 pl-6 pr-2 text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    onClick={() => setAutoScroll((v) => !v)}
+                    className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] ${
+                      autoScroll
+                        ? "border-sky-500/40 bg-sky-500/15 text-sky-200"
+                        : "border-slate-700 text-slate-400 hover:text-slate-200"
+                    }`}
+                    title="Auto-scroll to latest output"
+                  >
+                    <ArrowDownToLine className="h-3 w-3" /> Follow
+                  </button>
+                  <button
+                    onClick={() => void handleCopyLog()}
+                    disabled={!logText}
+                    className="flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                    title="Copy full log to clipboard"
+                  >
+                    {copiedLog ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" /> Copy
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={`/api/runs/${runId}/log?download=1`}
+                    download={`${runId}.log`}
+                    className="flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                    title="Download full run log"
+                  >
+                    <Download className="h-3 w-3" /> .log
+                  </a>
+                </div>
+              </div>
+
+              {/* Log viewport */}
+              <div className="h-[520px] overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-200">
+                <pre className="whitespace-pre-wrap break-words">
+                  {visibleLines.length > 0 ? (
+                    visibleLines.map((line) => (
+                      <div key={line.num} className={`flex gap-3 ${lineClassName(line.kind)}`}>
+                        <span className="w-8 shrink-0 select-none text-right text-[10px] text-slate-600">
+                          {line.num}
+                        </span>
+                        <span className="min-w-0 flex-1">{line.text || " "}</span>
+                      </div>
+                    ))
+                  ) : logText ? (
+                    <span className="text-slate-500">
+                      No log lines match the current filter.
+                    </span>
+                  ) : isRunning ? (
+                    <span className="text-slate-400">
+                      Waiting for output... (streaming startup metadata, tool calls, stdout, and stderr)
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">(No output recorded)</span>
+                  )}
+                </pre>
+                <div ref={logEndRef} />
+              </div>
             </div>
           )}
         </div>

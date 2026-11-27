@@ -37,6 +37,7 @@ class ExecutionPlan:
     load_target_dotenv: bool = False
     engine_cwd: Path | None = None
     timeout_seconds: int = 1800
+    stream_format: str = "text"
     resolved_inputs: dict[str, Any] = field(default_factory=dict)
 
 
@@ -55,6 +56,7 @@ class CliDriverSpec:
     pty_args: list[str]
     auto_approve_args: list[str] = field(default_factory=list)
     version_args: list[str] = field(default_factory=lambda: ["--version"])
+    stream_format: str = "text"
 
 
 DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
@@ -62,25 +64,28 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         id="agy",
         name="Antigravity CLI (agy)",
         binary="agy",
-        stream_args=["-p", "{{prompt}}"],
+        stream_args=["--output-format", "stream-json", "-p", "{{prompt}}"],
         pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
+        stream_format="stream-json",
     ),
     CliDriverSpec(
         id="gemini",
         name="Gemini CLI",
         binary="gemini",
-        stream_args=["-p", "{{prompt}}"],
+        stream_args=["-o", "stream-json", "-p", "{{prompt}}"],
         pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--yolo"],
+        stream_format="stream-json",
     ),
     CliDriverSpec(
         id="claude",
         name="Claude Code",
         binary="claude",
-        stream_args=["-p", "{{prompt}}"],
+        stream_args=["--verbose", "--output-format", "stream-json", "-p", "{{prompt}}"],
         pty_args=["{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
+        stream_format="stream-json",
     ),
     CliDriverSpec(
         id="codex",
@@ -117,6 +122,7 @@ def load_cli_drivers(config: HubConfig) -> list[CliDriverSpec]:
                         pty_args=[str(a) for a in item.get("pty_args", [])],
                         auto_approve_args=[str(a) for a in item.get("auto_approve_args", [])],
                         version_args=[str(a) for a in item.get("version_args", ["--version"])],
+                        stream_format=str(item.get("stream_format", "text")),
                     )
         except (OSError, yaml.YAMLError):
             pass
@@ -331,6 +337,7 @@ def build_coding_cli_plan(
         isolation_mode=isolation_mode,
         load_engine_dotenv=False,
         load_target_dotenv=req.load_target_dotenv,
+        stream_format=drv.stream_format if exec_mode == "stream" else "text",
         resolved_inputs={
             "prompt": req.prompt,
             "runner_cli": drv.id,

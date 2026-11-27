@@ -340,3 +340,104 @@ engines:
         assert cur is not None and cur.status == "succeeded"
         log_text = Path(cur.log_path).read_text(encoding="utf-8")
         assert "DECISION=yes" in log_text
+
+
+def test_stream_output_formatter_formats_agy_claude_gemini_and_preserves_plain_errors() -> None:
+    from agent_hub.runner.stream_formatter import StreamOutputFormatter
+
+    fmt = StreamOutputFormatter()
+    chunks = [
+        '{"event":"init","conversation_id":"conv-1","init":{"cwd":"/repo","permission_mode":"always-proceed","tools":["a","b"]}}\n',
+        '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}\n',
+        '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"pytest"}}}}\n',
+        '{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","duration_seconds":0.42,"tool_info":{"error":"exit status 1","output":"FAILED test_a.py"}}}\n',
+        '{"event":"result","result":{"status":"FAILED","duration_seconds":1.25,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}\n',
+        "error: interrupted\n",
+    ]
+    out = "".join(fmt.feed(c) for c in chunks) + fmt.flush()
+    assert "[session] conversation=conv-1" in out
+    assert "[tool #2 ▶] run_command" in out
+    assert "[tool #2 ✗] run_command (ERROR, 0.42s)" in out
+    assert "[error] exit status 1" in out
+    assert "FAILED test_a.py" in out
+    assert "[result] status=FAILED" in out
+    assert "error: interrupted" in out
+
+
+@pytest.mark.asyncio
+async def test_failed_run_records_diagnostics_stderr_and_downloadable_log(tmp_path: Path) -> None:
+    ws = tmp_path / "projects"
+    repo = ws / "fail-engine"
+    _make_git_repo(repo)
+
+    (repo / "boom.py").write_text(
+        'import sys\nprint("step 1 starting")\nprint("FatalError: missing config file", file=sys.stderr)\nsys.exit(2)\n',
+        encoding="utf-8",
+    )
+    (repo / "agent-hub.yaml").write_text(
+        f"""
+schema_version: 1
+engines:
+  - id: fail-demo
+    name: Failing Demo Engine
+    cwd: "{{{{engine_repo}}}}"
+    command: ["{sys.executable}", "boom.py"]
+    execution:
+      mode: stream
+      default_isolation: direct
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            token = (await client.get("/api/session")).json()["csrf_token"]
+            headers = {"Origin": "http://127.0.0.1:8765", "X-Agent-Hub-Token": token}
+            repos = (await client.get("/api/repos")).json()
+            eng = (await client.get("/api/assets?kind=cli-engine")).json()[0]
+
+            run_resp = await client.post(
+                "/api/runs",
+                headers=headers,
+                json={
+                    "asset_id": eng["id"],
+                    "adapter": "cli-engine",
+                    "target_repo_id": repos[0]["id"],
+                    "isolation_mode": "direct",
+                    "exec_mode": "stream",
+                },
+            )
+            assert run_resp.status_code == 200
+            run_id = run_resp.json()["id"]
+
+            for _ in range(50):
+                detail = (await client.get(f"/api/runs/{run_id}")).json()
+                if detail["run"]["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["run"]["status"] == "failed"
+            assert detail["run"]["exit_code"] == 2
+
+            log_resp = await client.get(f"/api/runs/{run_id}/log")
+            assert log_resp.status_code == 200
+            log_text = log_resp.text
+            assert "[agent-hub] Run " in log_text
+            assert "[agent-hub] Process started (pid=" in log_text
+            assert "step 1 starting" in log_text
+            assert "FatalError: missing config file" in log_text
+            assert "[agent-hub] Run finished: status=failed | exit_code=2" in log_text
+            assert "[agent-hub error] CLI argument / usage error or syntax error (exit 2)" in log_text
+
+            dl_resp = await client.get(f"/api/runs/{run_id}/log?download=1")
+            assert dl_resp.status_code == 200
+            assert f'filename="{run_id}.log"' in dl_resp.headers.get("content-disposition", "")
+            assert "FatalError: missing config file" in dl_resp.text

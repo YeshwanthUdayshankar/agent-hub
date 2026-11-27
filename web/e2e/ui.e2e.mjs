@@ -312,9 +312,10 @@ engines:
     await page.getByRole("button", { name: "Launch Run" }).click();
 
     // Wait for run completion in RunDetailView
-    await page.getByText("succeeded").waitFor({ timeout: 15000 });
+    await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
     const logContent = await page.locator("pre").first().innerText();
     assert.match(logContent, /Starting demo scan/);
+    assert.match(logContent, /\[agent-hub\] Run finished: status=succeeded/);
     assert.match(logContent, /\[REDACTED\]/);
     assert.doesNotMatch(logContent, /topsecret_ui_value_98765/);
     await snap("08-run-output.png");

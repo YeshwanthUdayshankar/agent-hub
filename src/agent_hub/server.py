@@ -490,11 +490,23 @@ def create_app(config: HubConfig) -> FastAPI:
         return {"run": run, "artifacts": artifacts}
 
     @app.get("/api/runs/{run_id}/log")
-    async def get_run_log(run_id: str):
+    async def get_run_log(run_id: str, download: bool = Query(default=False)):
         run = await db.get_run(run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         lp = Path(run.log_path)
+        if download:
+            if lp.is_file():
+                return FileResponse(
+                    path=str(lp),
+                    filename=f"{run_id}.log",
+                    media_type="text/plain; charset=utf-8",
+                    content_disposition_type="attachment",
+                )
+            return PlainTextResponse(
+                "",
+                headers={"Content-Disposition": f'attachment; filename="{run_id}.log"'},
+            )
         content = lp.read_text(encoding="utf-8", errors="replace") if lp.is_file() else ""
         return PlainTextResponse(content)
 
@@ -623,9 +635,11 @@ def create_app(config: HubConfig) -> FastAPI:
             active.subscribers.add(q)
 
         try:
+            replay_len = 0
             lp = Path(run.log_path)
             if lp.is_file():
                 existing = lp.read_text(encoding="utf-8", errors="replace")
+                replay_len = len(existing)
                 if existing:
                     await websocket.send_json({"type": "replay", "data": existing})
 
@@ -644,6 +658,16 @@ def create_app(config: HubConfig) -> FastAPI:
                 event = await q.get()
                 if event is None:
                     break
+                if event.get("type") == "output" and isinstance(event.get("end_offset"), int):
+                    end_offset = event["end_offset"]
+                    data = str(event.get("data") or "")
+                    start_offset = end_offset - len(data)
+                    if end_offset <= replay_len:
+                        continue
+                    if start_offset < replay_len:
+                        data = data[replay_len - start_offset :]
+                        event = {**event, "data": data}
+                    replay_len = end_offset
                 await websocket.send_json(event)
         except WebSocketDisconnect:
             pass
@@ -669,9 +693,11 @@ def create_app(config: HubConfig) -> FastAPI:
             active.subscribers.add(q)
 
         async def _sender() -> None:
+            replay_len = 0
             lp = Path(run.log_path)
             if lp.is_file():
                 existing = lp.read_text(encoding="utf-8", errors="replace")
+                replay_len = len(existing)
                 if existing:
                     await websocket.send_json({"type": "output", "data": existing})
             if active is None:
@@ -688,6 +714,16 @@ def create_app(config: HubConfig) -> FastAPI:
                 event = await q.get()
                 if event is None:
                     break
+                if event.get("type") == "output" and isinstance(event.get("end_offset"), int):
+                    end_offset = event["end_offset"]
+                    data = str(event.get("data") or "")
+                    start_offset = end_offset - len(data)
+                    if end_offset <= replay_len:
+                        continue
+                    if start_offset < replay_len:
+                        data = data[replay_len - start_offset :]
+                        event = {**event, "data": data}
+                    replay_len = end_offset
                 await websocket.send_json(event)
 
         async def _receiver() -> None:
