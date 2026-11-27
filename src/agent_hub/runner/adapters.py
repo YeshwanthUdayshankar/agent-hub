@@ -63,7 +63,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         name="Antigravity CLI (agy)",
         binary="agy",
         stream_args=["-p", "{{prompt}}"],
-        pty_args=[],
+        pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
     ),
     CliDriverSpec(
@@ -71,7 +71,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         name="Gemini CLI",
         binary="gemini",
         stream_args=["-p", "{{prompt}}"],
-        pty_args=[],
+        pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--yolo"],
     ),
     CliDriverSpec(
@@ -79,7 +79,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         name="Claude Code",
         binary="claude",
         stream_args=["-p", "{{prompt}}"],
-        pty_args=[],
+        pty_args=["{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
     ),
     CliDriverSpec(
@@ -313,8 +313,13 @@ def build_coding_cli_plan(
     prompt = _compose_coding_prompt(asset, ephemeral_assets, req.prompt)
 
     template_args = drv.pty_args if exec_mode == "pty" else drv.stream_args
+    # In PTY mode with an empty prompt, omit prompt flags so CLI opens a clean interactive REPL
+    if exec_mode == "pty" and not prompt.strip():
+        rendered_args: list[str] = []
+    else:
+        rendered_args = [_render_token(tok, {"prompt": prompt}) for tok in template_args]
     prefix_args = list(drv.auto_approve_args) if req.auto_approve else []
-    argv = [exe] + prefix_args + [_render_token(tok, {"prompt": prompt}) for tok in template_args]
+    argv = [exe] + prefix_args + rendered_args
 
     return ExecutionPlan(
         asset_name=asset.name if asset else f"Coding Task ({drv.id})",

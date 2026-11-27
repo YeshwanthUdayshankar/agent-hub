@@ -89,6 +89,24 @@ def test_coding_cli_auto_approve_flags(tmp_path: Path, monkeypatch: pytest.Monke
     )
     assert "--yolo" in plan_gem.command_argv
 
+    plan_pty = adapters.build_coding_cli_plan(
+        cfg,
+        None,
+        [],
+        RunRequest(adapter="coding-cli", runner_cli="agy", prompt="audit repo", exec_mode="pty"),
+        work_dir=tmp_path,
+    )
+    assert "-i" in plan_pty.command_argv and any("audit repo" in a for a in plan_pty.command_argv)
+
+    plan_pty_empty = adapters.build_coding_cli_plan(
+        cfg,
+        None,
+        [],
+        RunRequest(adapter="coding-cli", runner_cli="agy", prompt="", exec_mode="pty"),
+        work_dir=tmp_path,
+    )
+    assert plan_pty_empty.command_argv == ["/usr/bin/agy"]
+
 
 @pytest.mark.asyncio
 async def test_cli_engine_stream_artifacts_redaction_and_worktree_flow(tmp_path: Path) -> None:
