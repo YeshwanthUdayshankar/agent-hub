@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import secrets
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from agent_hub import __version__
@@ -433,17 +435,50 @@ def create_app(config: HubConfig) -> FastAPI:
             raise HTTPException(status_code=404, detail="Run not found")
         return orchestrator.list_artifacts(run)
 
+    @app.get("/api/runs/{run_id}/artifacts-zip")
+    async def download_all_run_artifacts(run_id: str):
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        adir = Path(run.artifact_dir).resolve()
+        if not adir.is_dir():
+            raise HTTPException(status_code=404, detail="No artifacts found for this run")
+        files = [p for p in sorted(adir.rglob("*")) if p.is_file()]
+        if not files:
+            raise HTTPException(status_code=404, detail="No artifacts found for this run")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fpath in files:
+                zf.write(fpath, arcname=fpath.relative_to(adir).as_posix())
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{run_id}-artifacts.zip"',
+            },
+        )
+
     @app.get("/api/runs/{run_id}/artifacts/{relpath:path}")
-    async def read_run_artifact(run_id: str, relpath: str):
+    async def read_run_artifact(
+        run_id: str,
+        relpath: str,
+        download: bool = Query(default=False),
+    ):
         run = await db.get_run(run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         try:
-            _, text = orchestrator.read_artifact(run, relpath)
+            fpath, text = orchestrator.read_artifact(run, relpath)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if download:
+            return FileResponse(
+                path=str(fpath),
+                filename=fpath.name,
+                content_disposition_type="attachment",
+            )
         return PlainTextResponse(text)
 
     # --- WebSockets ---

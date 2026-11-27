@@ -233,9 +233,23 @@ engines:
             assert "topsecret_xyz_12345" not in log_text
             assert "[REDACTED]" in log_text
 
-            # Verify artifact read + traversal blocked
+            # Verify artifact read, single-file download, zip bundle download, and traversal blocked
             art = await client.get(f"/api/runs/{run_id}/artifacts/report.md")
             assert art.status_code == 200 and "# Report" in art.text
+            art_dl = await client.get(f"/api/runs/{run_id}/artifacts/report.md?download=1")
+            assert art_dl.status_code == 200
+            assert "attachment" in art_dl.headers.get("content-disposition", "")
+            assert "# Report" in art_dl.text
+
+            import io
+            import zipfile
+
+            zip_resp = await client.get(f"/api/runs/{run_id}/artifacts-zip")
+            assert zip_resp.status_code == 200
+            assert zip_resp.headers.get("content-type") == "application/zip"
+            with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
+                assert "report.md" in zf.namelist()
+
             bad_art = await client.get(f"/api/runs/{run_id}/artifacts/../../hub.db")
             assert bad_art.status_code in (403, 404)
 

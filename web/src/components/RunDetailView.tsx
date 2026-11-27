@@ -9,6 +9,8 @@ import {
   Check,
   Trash2,
   RefreshCw,
+  Download,
+  Archive,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { ArtifactItem, RunRecord, WorktreeDiffInfo } from "../types";
@@ -305,32 +307,71 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
       {tab === "artifacts" && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="space-y-1 rounded-xl border border-slate-800 bg-slate-900/50 p-3">
-            <div className="mb-2 text-xs font-semibold text-slate-300">Generated Files</div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">Generated Files</span>
+              {artifacts.length > 0 && (
+                <a
+                  href={`/api/runs/${runId}/artifacts-zip`}
+                  download={`${runId}-artifacts.zip`}
+                  className="flex items-center gap-1 rounded-md border border-sky-600/60 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                >
+                  <Archive className="h-3 w-3" /> Download All (.zip)
+                </a>
+              )}
+            </div>
             {artifacts.map((art) => (
-              <button
+              <div
                 key={art.relpath}
-                onClick={() => void handleOpenArtifact(art.relpath)}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
+                className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 text-xs ${
                   selectedArtifact === art.relpath
                     ? "bg-sky-500/15 text-sky-200"
                     : "text-slate-300 hover:bg-slate-800"
                 }`}
               >
-                <span className="truncate font-mono">{art.relpath}</span>
-                <span className="ml-2 shrink-0 text-[10px] text-slate-500">
-                  {(art.size_bytes / 1024).toFixed(1)} KB
-                </span>
-              </button>
+                <button
+                  onClick={() => void handleOpenArtifact(art.relpath)}
+                  className="flex min-w-0 flex-1 items-center justify-between text-left"
+                >
+                  <span className="truncate font-mono">{art.relpath}</span>
+                  <span className="ml-2 shrink-0 text-[10px] text-slate-500">
+                    {(art.size_bytes / 1024).toFixed(1)} KB
+                  </span>
+                </button>
+                <a
+                  href={`/api/runs/${runId}/artifacts/${encodeURI(art.relpath)}?download=1`}
+                  download={art.relpath.split("/").pop()}
+                  title={`Download ${art.relpath}`}
+                  className="ml-1 shrink-0 rounded p-1 text-slate-400 hover:bg-slate-700/60 hover:text-white"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </a>
+              </div>
             ))}
             {artifacts.length === 0 && (
               <p className="text-xs text-slate-500">No artifacts saved in this run&apos;s artifact directory.</p>
             )}
           </div>
-          <div className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-200 max-h-[440px] overflow-auto">
+          <div className="lg:col-span-2 flex flex-col rounded-xl border border-slate-800 bg-slate-950 max-h-[440px] overflow-hidden">
             {selectedArtifact ? (
-              <pre className="whitespace-pre-wrap break-words">{artifactContent}</pre>
+              <>
+                <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/60 px-4 py-2 text-xs">
+                  <span className="truncate font-mono text-slate-300">{selectedArtifact}</span>
+                  <a
+                    href={`/api/runs/${runId}/artifacts/${encodeURI(selectedArtifact)}?download=1`}
+                    download={selectedArtifact.split("/").pop()}
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                  >
+                    <Download className="h-3 w-3" /> Download
+                  </a>
+                </div>
+                <pre className="flex-1 overflow-auto p-4 font-mono text-xs text-slate-200 whitespace-pre-wrap break-words">
+                  {artifactContent}
+                </pre>
+              </>
             ) : (
-              <p className="text-slate-500">Select an artifact on the left to inspect its contents.</p>
+              <p className="p-4 font-mono text-xs text-slate-500">
+                Select an artifact on the left to inspect or download its contents.
+              </p>
             )}
           </div>
         </div>
