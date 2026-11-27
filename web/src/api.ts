@@ -163,17 +163,8 @@ export const api = {
     name: string;
     cron_expr: string;
     enabled: boolean;
-    template_id?: string | null;
-    asset_id?: string | null;
-    adapter: "cli-engine" | "coding-cli";
-    runner_cli?: string | null;
+    template_id: string;
     target_repo_id?: string | null;
-    prompt?: string;
-    inputs?: Record<string, unknown>;
-    isolation_mode?: IsolationMode;
-    env_profile?: string | null;
-    load_target_dotenv?: boolean;
-    auto_approve?: boolean;
   }) =>
     request<ScheduleRecord>("/api/schedules", {
       method: "POST",

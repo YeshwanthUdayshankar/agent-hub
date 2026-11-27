@@ -196,19 +196,9 @@ class ScheduleCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     cron_expr: str = Field(min_length=5, max_length=80)
     enabled: bool = True
-    template_id: str | None = None
-    asset_id: str | None = None
-    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
-    runner_cli: str | None = None
+    template_id: str = Field(min_length=1)
     target_repo_id: str | None = None
     target_path: str | None = None
-    prompt: str = ""
-    inputs: dict[str, Any] = Field(default_factory=dict)
-    ephemeral_asset_ids: list[str] = Field(default_factory=list)
-    isolation_mode: IsolationMode | None = None
-    env_profile: str | None = None
-    load_target_dotenv: bool = False
-    auto_approve: bool = False
 
 
 class ScheduleUpdateRequest(BaseModel):

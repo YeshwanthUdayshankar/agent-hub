@@ -121,7 +121,29 @@ engines:
             repos = (await client.get("/api/repos")).json()
             assets = (await client.get("/api/assets?kind=cli-engine")).json()
 
-            # Create schedule
+            # Creating a schedule without template_id must fail validation
+            missing_tpl = await client.post(
+                "/api/schedules",
+                headers=headers,
+                json={"name": "No Template", "cron_expr": "@hourly"},
+            )
+            assert missing_tpl.status_code == 422
+
+            # Create template first, then create schedule bound to it
+            tpl = (
+                await client.post(
+                    "/api/templates",
+                    headers=headers,
+                    json={
+                        "name": "Ping Template",
+                        "asset_id": assets[0]["id"],
+                        "adapter": "cli-engine",
+                        "target_repo_id": repos[0]["id"],
+                        "isolation_mode": "direct",
+                    },
+                )
+            ).json()
+
             create_resp = await client.post(
                 "/api/schedules",
                 headers=headers,
@@ -129,16 +151,18 @@ engines:
                     "name": "Hourly Ping",
                     "cron_expr": "@hourly",
                     "enabled": True,
-                    "asset_id": assets[0]["id"],
-                    "adapter": "cli-engine",
-                    "target_repo_id": repos[0]["id"],
-                    "isolation_mode": "direct",
+                    "template_id": tpl["id"],
                 },
             )
             assert create_resp.status_code == 200
             sched = create_resp.json()
             sched_id = sched["id"]
             assert sched["enabled"] is True and sched["next_run_at"] is not None
+            assert sched["template_id"] == tpl["id"]
+
+            # Cannot delete template while schedule still references it
+            blocked_del = await client.delete(f"/api/templates/{tpl['id']}", headers=headers)
+            assert blocked_del.status_code == 409
 
             # Simulate time advancing past next_run_at and trigger tick_once
             due_future = datetime.fromisoformat(sched["next_run_at"]) + timedelta(seconds=10)
@@ -278,5 +302,6 @@ engines:
                 await asyncio.sleep(0.05)
             assert "FLAG=preset-beta" in Path((await app.state.db.get_run(run2["id"])).log_path).read_text(encoding="utf-8")
 
-            # 5. Delete template
+            # Delete schedule first, then template deletion succeeds
+            assert (await client.delete(f"/api/schedules/{sched['id']}", headers=headers)).status_code == 200
             assert (await client.delete(f"/api/templates/{tpl['id']}", headers=headers)).status_code == 200

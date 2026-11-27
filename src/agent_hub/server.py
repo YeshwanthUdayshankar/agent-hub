@@ -347,6 +347,12 @@ def create_app(config: HubConfig) -> FastAPI:
         existing = await db.get_template(template_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="Template not found")
+        dependent = [s.name for s in await db.list_schedules() if s.template_id == template_id]
+        if dependent:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot delete template while referenced by schedule(s): {', '.join(dependent)}",
+            )
         await db.delete_template(template_id)
         return {"deleted": template_id}
 
@@ -400,16 +406,14 @@ def create_app(config: HubConfig) -> FastAPI:
 
     @app.post("/api/schedules")
     async def create_schedule(req: ScheduleCreateRequest):
-        if req.asset_id:
-            asset = await db.get_asset(req.asset_id)
-            if asset is None:
-                raise HTTPException(status_code=404, detail=f"Asset not found: {req.asset_id}")
         if req.target_repo_id:
             repo = await db.get_repo(req.target_repo_id)
             if repo is None:
                 raise HTTPException(status_code=404, detail=f"Repository not found: {req.target_repo_id}")
         try:
             return await scheduler.create(req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

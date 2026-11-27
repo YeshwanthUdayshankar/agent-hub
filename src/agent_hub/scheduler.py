@@ -195,25 +195,27 @@ class ScheduleRunner:
     async def create(self, req: ScheduleCreateRequest) -> ScheduleRecord:
         next_iso = compute_next_run_iso(req.cron_expr)
         now_iso = local_now().isoformat()
-        tpl = await self.db.get_template(req.template_id) if req.template_id else None
+        tpl = await self.db.get_template(req.template_id)
+        if tpl is None:
+            raise FileNotFoundError(f"Template not found: {req.template_id}")
         rec = ScheduleRecord(
             id=f"sch_{uuid.uuid4().hex[:10]}",
             name=req.name.strip(),
             cron_expr=req.cron_expr.strip(),
             enabled=req.enabled,
-            template_id=tpl.id if tpl else req.template_id,
-            asset_id=req.asset_id if req.asset_id is not None else (tpl.asset_id if tpl else None),
-            adapter=req.adapter if req.asset_id is not None or not tpl else tpl.adapter,
-            runner_cli=req.runner_cli if req.runner_cli is not None else (tpl.runner_cli if tpl else None),
-            target_repo_id=req.target_repo_id if req.target_repo_id is not None else (tpl.target_repo_id if tpl else None),
-            target_path=req.target_path if req.target_path is not None else (tpl.target_path if tpl else None),
-            prompt=req.prompt if req.prompt else (tpl.prompt if tpl else ""),
-            inputs=req.inputs if req.inputs else (dict(tpl.inputs) if tpl else {}),
-            ephemeral_asset_ids=req.ephemeral_asset_ids if req.ephemeral_asset_ids else (list(tpl.ephemeral_asset_ids) if tpl else []),
-            isolation_mode=req.isolation_mode if req.isolation_mode is not None else (tpl.isolation_mode if tpl else None),
-            env_profile=req.env_profile if req.env_profile is not None else (tpl.env_profile if tpl else None),
-            load_target_dotenv=req.load_target_dotenv or (tpl.load_target_dotenv if tpl else False),
-            auto_approve=req.auto_approve or (tpl.auto_approve if tpl else False),
+            template_id=tpl.id,
+            asset_id=tpl.asset_id,
+            adapter=tpl.adapter,
+            runner_cli=tpl.runner_cli,
+            target_repo_id=req.target_repo_id or tpl.target_repo_id,
+            target_path=req.target_path or tpl.target_path,
+            prompt=tpl.prompt,
+            inputs=dict(tpl.inputs),
+            ephemeral_asset_ids=list(tpl.ephemeral_asset_ids),
+            isolation_mode=tpl.isolation_mode,
+            env_profile=tpl.env_profile,
+            load_target_dotenv=tpl.load_target_dotenv,
+            auto_approve=tpl.auto_approve,
             next_run_at=next_iso if req.enabled else None,
             created_at=now_iso,
             updated_at=now_iso,
@@ -222,41 +224,28 @@ class ScheduleRunner:
         return rec
 
     async def trigger_schedule(self, schedule: ScheduleRecord) -> RunRecord:
-        # If linked to a template, pull latest template definition while respecting schedule-level target overrides
-        tpl = await self.db.get_template(schedule.template_id) if schedule.template_id else None
-        if tpl is not None:
-            merged_inputs = {**tpl.inputs, **schedule.inputs} if schedule.inputs else dict(tpl.inputs)
-            run_req = RunRequest(
-                asset_id=tpl.asset_id,
-                adapter=tpl.adapter,
-                runner_cli=tpl.runner_cli,
-                target_repo_id=schedule.target_repo_id or tpl.target_repo_id,
-                target_path=schedule.target_path or tpl.target_path,
-                prompt=schedule.prompt or tpl.prompt,
-                inputs=merged_inputs,
-                ephemeral_asset_ids=list(tpl.ephemeral_asset_ids),
-                isolation_mode=schedule.isolation_mode or tpl.isolation_mode,
-                exec_mode="stream",
-                env_profile=schedule.env_profile or tpl.env_profile,
-                load_target_dotenv=schedule.load_target_dotenv or tpl.load_target_dotenv,
-                auto_approve=schedule.auto_approve or tpl.auto_approve,
+        if not schedule.template_id:
+            raise ValueError(f"Schedule '{schedule.name}' must reference a saved template")
+        tpl = await self.db.get_template(schedule.template_id)
+        if tpl is None:
+            raise FileNotFoundError(
+                f"Template '{schedule.template_id}' linked to schedule '{schedule.name}' no longer exists"
             )
-        else:
-            run_req = RunRequest(
-                asset_id=schedule.asset_id,
-                adapter=schedule.adapter,
-                runner_cli=schedule.runner_cli,
-                target_repo_id=schedule.target_repo_id,
-                target_path=schedule.target_path,
-                prompt=schedule.prompt,
-                inputs=schedule.inputs,
-                ephemeral_asset_ids=schedule.ephemeral_asset_ids,
-                isolation_mode=schedule.isolation_mode,
-                exec_mode="stream",
-                env_profile=schedule.env_profile,
-                load_target_dotenv=schedule.load_target_dotenv,
-                auto_approve=schedule.auto_approve,
-            )
+        run_req = RunRequest(
+            asset_id=tpl.asset_id,
+            adapter=tpl.adapter,
+            runner_cli=tpl.runner_cli,
+            target_repo_id=schedule.target_repo_id or tpl.target_repo_id,
+            target_path=schedule.target_path or tpl.target_path,
+            prompt=tpl.prompt,
+            inputs=dict(tpl.inputs),
+            ephemeral_asset_ids=list(tpl.ephemeral_asset_ids),
+            isolation_mode=tpl.isolation_mode,
+            exec_mode="stream",
+            env_profile=tpl.env_profile,
+            load_target_dotenv=tpl.load_target_dotenv,
+            auto_approve=tpl.auto_approve,
+        )
         run = await self.orchestrator.start_run(run_req)
         now = local_now()
         next_iso = compute_next_run_iso(schedule.cron_expr, after=now) if schedule.enabled else None

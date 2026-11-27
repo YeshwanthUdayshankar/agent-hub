@@ -44,6 +44,7 @@ import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
 import { ScheduleModal } from "./components/ScheduleModal";
 import { TemplateModal } from "./components/TemplateModal";
+import { groupCatalogAssets } from "./utils/assetGrouping";
 
 type Section =
   | "dashboard"
@@ -69,6 +70,8 @@ export function App() {
   const [allLinks, setAllLinks] = useState<AssetLinkInfo[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [query, setQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
+  const [groupDuplicates, setGroupDuplicates] = useState(true);
   const [scanning, setScanning] = useState(false);
 
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
@@ -180,15 +183,18 @@ export function App() {
     }
   };
 
+  const assetGroups = useMemo(() => groupCatalogAssets(assets, allLinks), [assets, allLinks]);
+  const canonicalAssets = useMemo(() => assetGroups.map((g) => g.canonical), [assetGroups]);
+
   const counts = useMemo(() => {
     const byKind: Record<string, number> = { skill: 0, subagent: 0, "cli-engine": 0, instruction: 0 };
-    for (const a of assets) byKind[a.kind] = (byKind[a.kind] || 0) + 1;
+    for (const a of canonicalAssets) byKind[a.kind] = (byKind[a.kind] || 0) + 1;
     return byKind;
-  }, [assets]);
+  }, [canonicalAssets]);
 
   const activeRunsCount = runs.filter((r) => r.status === "running" || r.status === "queued").length;
 
-  const filteredAssets = useMemo(() => {
+  const filteredCatalogItems = useMemo(() => {
     const kindMap: Partial<Record<Section, string>> = {
       skills: "skill",
       subagents: "subagent",
@@ -196,20 +202,40 @@ export function App() {
       instructions: "instruction",
     };
     const wantKind = kindMap[section];
-    return assets.filter((a) => {
+    const isGroupableTab = section === "skills" || section === "subagents";
+    const sourceGroups =
+      isGroupableTab && groupDuplicates
+        ? assetGroups
+        : assets.map((a) => ({ canonical: a, installations: [] as AssetInfo[], scopes: [a.scope] }));
+
+    return sourceGroups.filter((g) => {
+      const a = g.canonical;
       if (wantKind && a.kind !== wantKind) return false;
+      if (isGroupableTab && scopeFilter !== "all") {
+        if (!g.scopes.includes(scopeFilter)) return false;
+      }
       if (query.trim()) {
         const q = query.toLowerCase();
         return (
           a.name.toLowerCase().includes(q) ||
           a.description.toLowerCase().includes(q) ||
           (a.repo_name || "").toLowerCase().includes(q) ||
-          a.path.toLowerCase().includes(q)
+          a.path.toLowerCase().includes(q) ||
+          g.installations.some((inst) => (inst.repo_name || inst.path).toLowerCase().includes(q))
         );
       }
       return true;
     });
-  }, [assets, section, query]);
+  }, [assetGroups, assets, section, query, scopeFilter, groupDuplicates]);
+
+  const selectedGroup = useMemo(() => {
+    if (!selectedAssetId) return null;
+    return (
+      assetGroups.find(
+        (g) => g.canonical.id === selectedAssetId || g.installations.some((i) => i.id === selectedAssetId)
+      ) || null
+    );
+  }, [assetGroups, selectedAssetId]);
 
   const filteredRepos = useMemo(() => {
     if (!query.trim()) return repos;
@@ -503,72 +529,132 @@ export function App() {
                   </button>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-                  <h3 className="mb-3 text-sm font-semibold text-white">
-                    Assets in {selectedRepo.name}
-                  </h3>
-                  <div className="space-y-2">
-                    {assets
-                      .filter((a) => a.repo_id === selectedRepo.id)
-                      .map((a) => (
-                        <div
-                          key={a.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs"
-                        >
+                {(() => {
+                  const repoAssets = assets.filter((a) => a.repo_id === selectedRepo.id);
+                  const definedLocal = repoAssets.filter((a) => !a.symlink_target && !a.link_source_path);
+                  const attachedLocal = repoAssets.filter((a) => Boolean(a.symlink_target || a.link_source_path));
+                  const inheritedGlobal = canonicalAssets.filter(
+                    (a) =>
+                      (a.scope === "global" || a.scope === "workspace") &&
+                      (a.kind === "skill" || a.kind === "subagent") &&
+                      !repoAssets.some((ra) => ra.name === a.name && ra.kind === a.kind)
+                  );
+
+                  const renderRow = (a: AssetInfo, readonlyInherited = false) => (
+                    <div
+                      key={a.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-100">{a.name}</span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {a.kind}
+                          </span>
+                          {readonlyInherited && (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                              {a.scope}
+                            </span>
+                          )}
+                          {a.symlink_target && (
+                            <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                              symlink
+                            </span>
+                          )}
+                          {a.link_source_path && !a.symlink_target && (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                              copied
+                            </span>
+                          )}
+                          {a.drift_status === "source_updated" && (
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                              source updated
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-400">{a.description}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {a.link_id && a.drift_status === "source_updated" && (
+                          <button
+                            onClick={() => void handleSyncLink(a.link_id!)}
+                            className="rounded border border-amber-600 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-950"
+                          >
+                            Pull Update
+                          </button>
+                        )}
+                        {!readonlyInherited && (a.kind === "skill" || a.kind === "subagent") && (
+                          <button
+                            onClick={() => setAttachAsset(a)}
+                            className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                          >
+                            Share
+                          </button>
+                        )}
+                        {a.kind !== "instruction" && (
+                          <button
+                            onClick={() => setRunModalCtx({ asset: a, repoId: selectedRepo.id })}
+                            className="rounded bg-emerald-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                          >
+                            Run
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+
+                  return (
+                    <>
+                      <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+                        <h3 className="mb-3 text-sm font-semibold text-white">
+                          Assets in {selectedRepo.name}
+                        </h3>
+                        <div className="space-y-4">
                           <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-slate-100">{a.name}</span>
-                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                                {a.kind}
-                              </span>
-                              {a.symlink_target && (
-                                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                                  symlink
-                                </span>
-                              )}
-                              {a.drift_status === "source_updated" && (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                                  source updated
-                                </span>
+                            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                              Defined in this repo ({definedLocal.length})
+                            </div>
+                            <div className="space-y-2">
+                              {definedLocal.map((a) => renderRow(a))}
+                              {definedLocal.length === 0 && (
+                                <p className="text-xs text-slate-500">
+                                  No canonical assets defined locally in this repository.
+                                </p>
                               )}
                             </div>
-                            <p className="mt-0.5 text-[11px] text-slate-400">{a.description}</p>
                           </div>
-                          <div className="flex items-center gap-1.5">
-                            {a.link_id && a.drift_status === "source_updated" && (
-                              <button
-                                onClick={() => void handleSyncLink(a.link_id!)}
-                                className="rounded border border-amber-600 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-950"
-                              >
-                                Pull Update
-                              </button>
-                            )}
-                            {(a.kind === "skill" || a.kind === "subagent") && (
-                              <button
-                                onClick={() => setAttachAsset(a)}
-                                className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
-                              >
-                                Share
-                              </button>
-                            )}
-                            {a.kind !== "instruction" && (
-                              <button
-                                onClick={() => setRunModalCtx({ asset: a, repoId: selectedRepo.id })}
-                                className="rounded bg-emerald-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
-                              >
-                                Run
-                              </button>
-                            )}
+
+                          {attachedLocal.length > 0 && (
+                            <div>
+                              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-sky-400">
+                                Attached from other repos ({attachedLocal.length})
+                              </div>
+                              <div className="space-y-2">
+                                {attachedLocal.map((a) => renderRow(a))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {inheritedGlobal.length > 0 && (
+                        <div className="rounded-xl border border-slate-800/80 bg-slate-900/25 p-4">
+                          <div className="mb-2 flex items-center justify-between">
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+                              Inherited from Workspace &amp; Global ({inheritedGlobal.length})
+                            </h3>
+                            <span className="text-[11px] text-slate-500">
+                              Available automatically to coding agents in this repo
+                            </span>
+                          </div>
+                          <div className="space-y-2">
+                            {inheritedGlobal.map((a) => renderRow(a, true))}
                           </div>
                         </div>
-                      ))}
-                    {assets.filter((a) => a.repo_id === selectedRepo.id).length === 0 && (
-                      <p className="text-xs text-slate-500">
-                        No agents, skills, or instructions in this repo yet. Attach skills from the Skills tab!
-                      </p>
-                    )}
-                  </div>
-                </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -619,51 +705,103 @@ export function App() {
               </div>
             )
           ) : isCatalogSection ? (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="space-y-3">
+              {(section === "skills" || section === "subagents") && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                    {(["all", "repo", "workspace", "global"] as const).map((sc) => (
+                      <button
+                        key={sc}
+                        onClick={() => setScopeFilter(sc)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition ${
+                          scopeFilter === sc
+                            ? "bg-sky-500/20 text-sky-200"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {sc === "all" ? "All Scopes" : sc}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                    <button
+                      onClick={() => setGroupDuplicates(true)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      Grouped (Canonical)
+                    </button>
+                    <button
+                      onClick={() => setGroupDuplicates(false)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        !groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      All Instances ({assets.filter((a) => a.kind === (section === "skills" ? "skill" : "subagent")).length})
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               {/* Asset List */}
               <div className="space-y-2 lg:col-span-5">
-                {filteredAssets.map((a) => (
-                  <button
-                    key={a.id}
-                    onClick={() => setSelectedAssetId(a.id)}
-                    className={`w-full rounded-xl border p-3.5 text-left transition ${
-                      selectedAssetId === a.id
-                        ? "border-sky-500 bg-sky-500/10"
-                        : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-white">{a.name}</span>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                        {a.repo_name || a.scope}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {Boolean(a.metadata?.auto_detected) && (
-                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                          Auto-detected CLI
+                {filteredCatalogItems.map((group) => {
+                  const a = group.canonical;
+                  return (
+                    <button
+                      key={a.id}
+                      onClick={() => setSelectedAssetId(a.id)}
+                      className={`w-full rounded-xl border p-3.5 text-left transition ${
+                        selectedAssetId === a.id
+                          ? "border-sky-500 bg-sky-500/10"
+                          : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">{a.name}</span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                          {a.repo_name || a.scope}
                         </span>
-                      )}
-                      {a.symlink_target && (
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          Symlinked
-                        </span>
-                      )}
-                      {a.drift_status === "source_updated" && (
-                        <span className="flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
-                          <AlertTriangle className="h-3 w-3" /> Source Updated
-                        </span>
-                      )}
-                      {a.drift_status === "broken_symlink" && (
-                        <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
-                          Broken Symlink
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-                {filteredAssets.length === 0 && (
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {Boolean(a.metadata?.auto_detected) && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            Auto-detected CLI
+                          </span>
+                        )}
+                        {a.scope === "global" && (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] text-violet-300">
+                            Global
+                          </span>
+                        )}
+                        {group.installations.length > 0 && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                            +{group.installations.length} install{group.installations.length > 1 ? "s" : ""}
+                          </span>
+                        )}
+                        {a.symlink_target && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                            Symlinked
+                          </span>
+                        )}
+                        {a.drift_status === "source_updated" && (
+                          <span className="flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                            <AlertTriangle className="h-3 w-3" /> Source Updated
+                          </span>
+                        )}
+                        {a.drift_status === "broken_symlink" && (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+                            Broken Symlink
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+                {filteredCatalogItems.length === 0 && (
                   <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-xs text-slate-500">
                     No matching items found.
                   </div>
@@ -680,6 +818,9 @@ export function App() {
                           <h2 className="text-base font-bold text-white">{selectedAsset.name}</h2>
                           <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                             {selectedAsset.kind}
+                          </span>
+                          <span className="rounded bg-slate-800/80 px-2 py-0.5 text-[10px] uppercase text-slate-400">
+                            {selectedAsset.scope}
                           </span>
                         </div>
                         <p className="mt-1 font-mono text-[11px] text-slate-400 break-all">
@@ -706,43 +847,64 @@ export function App() {
                       </div>
                     </div>
 
-                    {/* Linked installations */}
-                    {assetLinks.length > 0 && (
-                      <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                        <div className="mb-2 text-xs font-semibold text-slate-300">
-                          Attached Installations ({assetLinks.length})
-                        </div>
-                        <div className="space-y-1.5">
-                          {assetLinks.map((lnk) => (
-                            <div
-                              key={lnk.id}
-                              className="flex items-center justify-between gap-2 text-[11px] text-slate-300"
-                            >
-                              <span className="truncate font-mono">
-                                [{lnk.mode}] {lnk.target_path}
-                              </span>
-                              <div className="flex shrink-0 gap-1.5">
-                                {lnk.mode === "copy" && (
+                    {/* Unified Linked & Mirrored Installations */}
+                    {(() => {
+                      const trackedPaths = new Set(assetLinks.map((l) => l.target_path));
+                      const extraMirrors = (selectedGroup?.installations || []).filter(
+                        (inst) => inst.path !== selectedAsset.path && !trackedPaths.has(inst.path)
+                      );
+                      const totalInstalls = assetLinks.length + extraMirrors.length;
+                      if (totalInstalls === 0) return null;
+                      return (
+                        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                          <div className="mb-2 text-xs font-semibold text-slate-300">
+                            Attached Installations ({totalInstalls})
+                          </div>
+                          <div className="space-y-1.5">
+                            {assetLinks.map((lnk) => (
+                              <div
+                                key={lnk.id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-slate-300"
+                              >
+                                <span className="truncate font-mono">
+                                  [{lnk.mode}] {lnk.target_path}
+                                </span>
+                                <div className="flex shrink-0 gap-1.5">
+                                  {lnk.mode === "copy" && (
+                                    <button
+                                      onClick={() => void handleSyncLink(lnk.id)}
+                                      className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800"
+                                    >
+                                      Sync
+                                    </button>
+                                  )}
                                   <button
-                                    onClick={() => void handleSyncLink(lnk.id)}
-                                    className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800"
+                                    onClick={() => void handleDeleteLink(lnk.id)}
+                                    className="rounded border border-rose-900 p-1 text-rose-400 hover:bg-rose-950"
+                                    title="Remove link/copy"
                                   >
-                                    Sync
+                                    <Trash2 className="h-3 w-3" />
                                   </button>
-                                )}
-                                <button
-                                  onClick={() => void handleDeleteLink(lnk.id)}
-                                  className="rounded border border-rose-900 p-1 text-rose-400 hover:bg-rose-950"
-                                  title="Remove link/copy"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            ))}
+                            {extraMirrors.map((inst) => (
+                              <div
+                                key={inst.id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-slate-300"
+                              >
+                                <span className="truncate font-mono">
+                                  [{inst.symlink_target ? "symlink" : inst.scope}] {inst.path}
+                                </span>
+                                <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                                  {inst.repo_name || inst.scope}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Source Content Viewer / Editor */}
                     <div>
@@ -795,6 +957,7 @@ export function App() {
                     Select an item on the left to inspect, edit, attach, or run it.
                   </div>
                 )}
+              </div>
               </div>
             </div>
           ) : section === "templates" ? (
@@ -1181,7 +1344,7 @@ export function App() {
       {showBootstrap && (
         <BootstrapModal
           roots={health?.roots || []}
-          assets={assets}
+          assets={canonicalAssets}
           onClose={() => setShowBootstrap(false)}
           onCreated={(repoId) => {
             void refreshAll();
@@ -1197,7 +1360,7 @@ export function App() {
         <TemplateModal
           editingTemplate={templateModalCtx.editing}
           repos={repos}
-          assets={assets}
+          assets={canonicalAssets}
           runners={health?.runners || []}
           envProfiles={envProfiles}
           onClose={() => setTemplateModalCtx(null)}
@@ -1210,10 +1373,9 @@ export function App() {
           initialTemplate={scheduleModalCtx.template}
           templates={templates}
           repos={repos}
-          assets={assets}
-          runners={health?.runners || []}
-          envProfiles={envProfiles}
+          assets={canonicalAssets}
           onClose={() => setScheduleModalCtx(null)}
+          onCreateTemplateFirst={() => setTemplateModalCtx({})}
           onCreated={() => {
             void refreshAll();
             setSection("schedules");
@@ -1226,7 +1388,7 @@ export function App() {
           initialAsset={runModalCtx.asset}
           initialRepoId={runModalCtx.repoId}
           repos={repos}
-          assets={assets}
+          assets={canonicalAssets}
           templates={templates}
           runners={health?.runners || []}
           envProfiles={envProfiles}
