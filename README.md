@@ -24,6 +24,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | Area | What Agent Hub Does |
 |---|---|
 | **Multi-Format Discovery** | Scans any number of configured workspace roots plus global agent folders (`~/.agents`, `~/.claude`, `~/.gemini`). Auto-indexes Git repos, `SKILL.md` skills, Markdown subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, and CLI engine manifests while skipping `.git`, `.venv`, `node_modules`, build artifacts, and configurable ignore globs. |
+| **Interactive Relationship Map** | Visual 3-column SVG dependency graph connecting **Schedules & Coding CLIs** → **Skills, Subagents & CLI Engines** → **Repositories**, showing ownership, symlink/copy sharing, scheduled runs, and click-to-trace inspection. |
 | **Cross-Repo Sharing & Drift Sync** | Attach any skill or subagent from Repo A to Repo B (or globally) via **Symlink** (live sync), **Copy / Pin** (portable snapshot with SHA-256 drift detection and 1-click **Sync**), or **Ephemeral run-time attach** (zero repo mutation). |
 | **New Repo Bootstrapping** | Guided wizard to initialize a new repository (`python-uv`, `node-ts`, `go`, `empty`) with `git init`, `AGENTS.md`, and pre-wired skills/subagents. |
 | **Unified Execution Engine** | Runs both **Standalone CLI Engines** (typed UI forms generated from `agent-hub.yaml` or central registry YAML) and **Auto-detected Coding Agent CLIs** (`agy`, `gemini`, `claude`, `codex`, `opencode`) against any target repo. |
@@ -175,7 +176,7 @@ cd web && npm run build
 ```
 
 ### Automated End-to-End UI Tests (Headless Chrome via Playwright)
-Runs all 10 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, cron scheduler CRUD + Run Now, and settings + OS service status) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
+Runs all 11 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, cron scheduler CRUD + Run Now, interactive relationship map, and settings + OS service status) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
 
 ```bash
 cd web

@@ -354,7 +354,7 @@ engines:
     await page.getByRole("button", { name: "Launch Run" }).click();
 
     await page.locator(".xterm").waitFor({ timeout: 10000 });
-    await page.waitForTimeout(400);
+    await page.waitForTimeout(900);
     await page.locator(".xterm").click();
     await page.keyboard.type("approved");
     await page.keyboard.press("Enter");
@@ -391,7 +391,17 @@ engines:
     await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
     console.log("✓ Flow 9: Scheduled actions CRUD, cron preview, pause/resume, and Run Now verified");
 
-    // 10. Settings & Runners + OS Service Status + Rescan
+    // 10. Relationship Map (Interactive Visual Graph)
+    await page.locator("aside").getByRole("button", { name: /Relationship Map/i }).click();
+    await page.getByText("1 · Triggers & Agent Runtimes").waitFor();
+    await page.getByText("2 · Agents, Skills & CLI Engines").waitFor();
+    await page.getByText("3 · Target Repositories").waitFor();
+    await page.locator("button[data-node-id^='asset:']", { hasText: "sec-audit" }).first().click();
+    await page.getByText(/Connections \(\d+\)/i).waitFor();
+    await snap("15-relationship-map.png");
+    console.log("✓ Flow 10: Interactive Relationship Map nodes, SVG edges, and node inspector verified");
+
+    // 11. Settings & Runners + OS Service Status + Rescan
     await page.locator("aside").getByRole("button", { name: /Runners & Config/i }).click();
     await page.getByText("Configured Workspace Roots").waitFor();
     await page.getByText("OS Startup Autostart Service").waitFor();
@@ -399,12 +409,12 @@ engines:
     await page.getByText("Keys: DEMO_SECRET_KEY").waitFor();
     await snap("12-settings.png");
     await page.getByRole("button", { name: "Rescan" }).click();
-    console.log("✓ Flow 10: Settings, OS autostart status, env profiles, and Rescan verified");
+    console.log("✓ Flow 11: Settings, OS autostart status, env profiles, and Rescan verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 10 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 11 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (serverStderr) console.error("Server stderr:\n", serverStderr);

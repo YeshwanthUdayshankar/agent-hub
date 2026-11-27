@@ -117,7 +117,20 @@ Once saved, the **Schedules** page shows every schedule's cadence, status (`Acti
 
 ---
 
-## 11. Runners, OS Startup Service, Env Profiles & Langfuse Configuration
+## 11. Interactive Relationship Map (Agents, Skills, Engines & Repos)
+
+Open **Relationship Map** in the sidebar to see a visual 3-column dependency graph connecting:
+1. **Triggers & Agent Runtimes** (Cron Schedules + auto-detected Coding Agent CLIs like `agy`, `gemini`, `claude`)
+2. **Agents, Skills & CLI Engines** (`SKILL.md` skills, `.claude/agents` subagents, `agent-hub.yaml` CLI engines, and `AGENTS.md` instructions)
+3. **Target Repositories**
+
+Hover or click any node to highlight its full connected path (dimming unrelated links) and inspect its connections, with 1-click jump links to **Inspect Definition**, **Attach to Repos**, **Run...**, or **Open Repository**.
+
+![Interactive Relationship Map](screenshots/15-relationship-map.png)
+
+---
+
+## 12. Runners, OS Startup Service, Env Profiles & Langfuse Configuration
 
 Open **Runners & Config** to audit configured workspace roots, global agent directories, **OS Startup Autostart Service** status (`systemd --user` on Linux / `launchd` on macOS), named local `.env` profiles (showing **variable names only—never secret values**), and Langfuse observability connectivity.
 

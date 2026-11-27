@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Network,
   Pause,
   Plus,
   Power,
@@ -35,12 +36,14 @@ import type {
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
 import { BootstrapModal } from "./components/BootstrapModal";
+import { RelationshipMap } from "./components/RelationshipMap";
 import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
 import { ScheduleModal } from "./components/ScheduleModal";
 
 type Section =
   | "dashboard"
+  | "graph"
   | "repos"
   | "skills"
   | "subagents"
@@ -57,6 +60,7 @@ export function App() {
   const [assets, setAssets] = useState<AssetInfo[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
+  const [allLinks, setAllLinks] = useState<AssetLinkInfo[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [query, setQuery] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -78,12 +82,13 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, sc, ep] = await Promise.all([
+    const [h, r, a, rn, sc, lnk, ep] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
       api.runs(),
       api.schedules(),
+      api.links(),
       api.envProfiles(),
     ]);
     setHealth(h);
@@ -91,6 +96,7 @@ export function App() {
     setAssets(a);
     setRuns(rn);
     setSchedules(sc);
+    setAllLinks(lnk);
     setEnvProfiles(ep);
   }, []);
 
@@ -215,6 +221,7 @@ export function App() {
 
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
+    { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
     { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
     { id: "subagents", label: "Subagents", icon: Bot, count: counts.subagent },
@@ -435,6 +442,31 @@ export function App() {
                 </div>
               </div>
             </div>
+          ) : section === "graph" ? (
+            <RelationshipMap
+              repos={repos}
+              assets={assets}
+              links={allLinks}
+              schedules={schedules}
+              runs={runs}
+              runners={health?.runners || []}
+              onOpenRepo={(repoId) => {
+                setSelectedRepoId(repoId);
+                setSection("repos");
+              }}
+              onOpenAsset={(asset) => {
+                setSelectedAssetId(asset.id);
+                const sectionMap: Record<AssetInfo["kind"], Section> = {
+                  skill: "skills",
+                  subagent: "subagents",
+                  "cli-engine": "engines",
+                  instruction: "instructions",
+                };
+                setSection(sectionMap[asset.kind]);
+              }}
+              onRunAsset={(asset) => setRunModalCtx({ asset })}
+              onAttachAsset={(asset) => setAttachAsset(asset)}
+            />
           ) : section === "repos" ? (
             selectedRepo ? (
               <div className="space-y-4">

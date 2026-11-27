@@ -113,6 +113,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  links: () => request<AssetLinkInfo[]>("/api/links"),
   syncLink: (linkId: string) =>
     request<AssetLinkInfo>(`/api/links/${linkId}/sync`, { method: "POST" }),
   deleteLink: (linkId: string) =>
