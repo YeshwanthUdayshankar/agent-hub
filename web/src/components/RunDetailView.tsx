@@ -160,7 +160,31 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
             <p className="mt-0.5 font-mono text-xs text-slate-400">
               {run.id} · Target: {run.target_path}
               {run.exit_code !== null && ` · Exit ${run.exit_code}`}
+              {run.env_profile && ` · Env: ${run.env_profile}`}
             </p>
+            {(() => {
+              const entries = Object.entries(run.inputs || {}).filter(
+                ([, v]) => v !== "" && v !== null && v !== undefined && v !== false
+              );
+              if (entries.length === 0) return null;
+              return (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {entries.map(([k, v]) => {
+                    const str = String(v);
+                    const display = str.length > 90 ? `${str.slice(0, 87)}...` : str;
+                    return (
+                      <span
+                        key={k}
+                        title={`${k}=${str}`}
+                        className="max-w-md truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
+                      >
+                        <span className="text-sky-400">{k}</span>={display}
+                      </span>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         </div>
 
