@@ -66,10 +66,10 @@ def create_app(config: HubConfig) -> FastAPI:
     orchestrator = RunOrchestrator(config, db)
     scheduler = ScheduleRunner(db, orchestrator)
     csrf_token = secrets.token_urlsafe(24)
-    event_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+    event_subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()
     scan_lock = asyncio.Lock()
 
-    async def broadcast_event(payload: dict[str, Any]) -> None:
+    async def broadcast_event(payload: dict[str, Any] | None) -> None:
         for q in list(event_subscribers):
             try:
                 q.put_nowait(payload)
@@ -94,6 +94,7 @@ def create_app(config: HubConfig) -> FastAPI:
         try:
             yield
         finally:
+            await broadcast_event(None)
             await scheduler.stop()
             watcher.stop()
             await orchestrator.shutdown()
@@ -453,11 +454,14 @@ def create_app(config: HubConfig) -> FastAPI:
             await websocket.close(code=1008)
             return
         await websocket.accept()
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
         event_subscribers.add(q)
         try:
             while True:
                 msg = await q.get()
+                if msg is None:
+                    await websocket.close(code=1001)
+                    break
                 await websocket.send_json(msg)
         except WebSocketDisconnect:
             pass

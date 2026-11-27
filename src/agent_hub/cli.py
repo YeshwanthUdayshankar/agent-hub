@@ -70,7 +70,13 @@ def serve(
     typer.echo(f"Agent Hub v{__version__} listening on http://{cfg.host}:{cfg.port}")
     typer.echo(f"Scanning roots: {', '.join(str(r) for r in cfg.roots)}")
     fastapi_app = create_app(cfg)
-    uvicorn.run(fastapi_app, host=cfg.host, port=cfg.port, log_level="info")
+    uvicorn.run(
+        fastapi_app,
+        host=cfg.host,
+        port=cfg.port,
+        log_level="info",
+        timeout_graceful_shutdown=3,
+    )
 
 
 @app.command()

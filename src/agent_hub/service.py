@@ -80,7 +80,8 @@ def render_systemd_unit(
         f"Environment=AGENT_HUB_DATA_DIR={config.data_dir}\n"
         f"ExecStart={exec_start}\n"
         "Restart=on-failure\n"
-        "RestartSec=5\n\n"
+        "RestartSec=5\n"
+        "TimeoutStopSec=5\n\n"
         "[Install]\n"
         "WantedBy=default.target\n"
     )
