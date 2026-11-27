@@ -543,9 +543,9 @@ export function App() {
                   const renderRow = (a: AssetInfo, readonlyInherited = false) => (
                     <div
                       key={a.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs"
+                      className="flex items-center justify-between gap-4 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs"
                     >
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-slate-100">{a.name}</span>
                           <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
@@ -574,7 +574,7 @@ export function App() {
                         </div>
                         <p className="mt-0.5 text-[11px] text-slate-400">{a.description}</p>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {a.link_id && a.drift_status === "source_updated" && (
                           <button
                             onClick={() => void handleSyncLink(a.link_id!)}
@@ -988,9 +988,9 @@ export function App() {
                   return (
                     <div
                       key={t.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
+                      className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
                     >
-                      <div className="space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <Bookmark className="h-3.5 w-3.5 text-amber-400" />
                           <span className="text-sm font-semibold text-white">{t.name}</span>
@@ -1025,7 +1025,7 @@ export function App() {
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           onClick={async () => {
                             const run = await api.runTemplate(t.id);
@@ -1096,9 +1096,9 @@ export function App() {
                   return (
                     <div
                       key={s.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
+                      className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
                     >
-                      <div className="space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-white">{s.name}</span>
                           <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300">
@@ -1133,7 +1133,7 @@ export function App() {
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {s.last_run_id && (
                           <button
                             onClick={() => setSelectedRunId(s.last_run_id)}
