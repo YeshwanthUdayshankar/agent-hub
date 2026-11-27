@@ -211,6 +211,7 @@ class ScheduleRunner:
             isolation_mode=req.isolation_mode,
             env_profile=req.env_profile,
             load_target_dotenv=req.load_target_dotenv,
+            auto_approve=req.auto_approve,
             next_run_at=next_iso if req.enabled else None,
             created_at=now_iso,
             updated_at=now_iso,
@@ -232,6 +233,7 @@ class ScheduleRunner:
             exec_mode="stream",
             env_profile=schedule.env_profile,
             load_target_dotenv=schedule.load_target_dotenv,
+            auto_approve=schedule.auto_approve,
         )
         run = await self.orchestrator.start_run(run_req)
         now = local_now()

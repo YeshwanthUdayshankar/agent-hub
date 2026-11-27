@@ -52,6 +52,7 @@ class CliDriverSpec:
     binary: str
     stream_args: list[str]
     pty_args: list[str]
+    auto_approve_args: list[str] = field(default_factory=list)
     version_args: list[str] = field(default_factory=lambda: ["--version"])
 
 
@@ -62,6 +63,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         binary="agy",
         stream_args=["-p", "{{prompt}}"],
         pty_args=[],
+        auto_approve_args=["--dangerously-skip-permissions"],
     ),
     CliDriverSpec(
         id="gemini",
@@ -69,6 +71,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         binary="gemini",
         stream_args=["-p", "{{prompt}}"],
         pty_args=[],
+        auto_approve_args=["--yolo"],
     ),
     CliDriverSpec(
         id="claude",
@@ -76,6 +79,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         binary="claude",
         stream_args=["-p", "{{prompt}}"],
         pty_args=[],
+        auto_approve_args=["--dangerously-skip-permissions"],
     ),
     CliDriverSpec(
         id="codex",
@@ -83,6 +87,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         binary="codex",
         stream_args=["exec", "{{prompt}}"],
         pty_args=[],
+        auto_approve_args=["--full-auto"],
     ),
     CliDriverSpec(
         id="opencode",
@@ -109,6 +114,7 @@ def load_cli_drivers(config: HubConfig) -> list[CliDriverSpec]:
                         binary=str(item["binary"]),
                         stream_args=[str(a) for a in item.get("stream_args", ["{{prompt}}"])],
                         pty_args=[str(a) for a in item.get("pty_args", [])],
+                        auto_approve_args=[str(a) for a in item.get("auto_approve_args", [])],
                         version_args=[str(a) for a in item.get("version_args", ["--version"])],
                     )
         except (OSError, yaml.YAMLError):
@@ -301,7 +307,8 @@ def build_coding_cli_plan(
     prompt = _compose_coding_prompt(asset, ephemeral_assets, req.prompt)
 
     template_args = drv.pty_args if exec_mode == "pty" else drv.stream_args
-    argv = [exe] + [_render_token(tok, {"prompt": prompt}) for tok in template_args]
+    prefix_args = list(drv.auto_approve_args) if req.auto_approve else []
+    argv = [exe] + prefix_args + [_render_token(tok, {"prompt": prompt}) for tok in template_args]
 
     return ExecutionPlan(
         asset_name=asset.name if asset else f"Coding Task ({drv.id})",
@@ -313,5 +320,9 @@ def build_coding_cli_plan(
         isolation_mode=isolation_mode,
         load_engine_dotenv=False,
         load_target_dotenv=req.load_target_dotenv,
-        resolved_inputs={"prompt": req.prompt, "runner_cli": drv.id},
+        resolved_inputs={
+            "prompt": req.prompt,
+            "runner_cli": drv.id,
+            "auto_approve": req.auto_approve,
+        },
     )

@@ -102,6 +102,7 @@ export interface ScheduleRecord {
   isolation_mode: IsolationMode | null;
   env_profile: string | null;
   load_target_dotenv: boolean;
+  auto_approve: boolean;
   last_run_id: string | null;
   last_run_at: string | null;
   next_run_at: string | null;

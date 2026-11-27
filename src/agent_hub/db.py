@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   isolation_mode TEXT,
   env_profile TEXT,
   load_target_dotenv INTEGER NOT NULL DEFAULT 0,
+  auto_approve INTEGER NOT NULL DEFAULT 0,
   last_run_id TEXT,
   last_run_at TEXT,
   next_run_at TEXT,
@@ -116,6 +117,13 @@ class HubDatabase:
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
         await self._conn.executescript(SCHEMA_SQL)
+        # Lightweight forward-compatible column migrations
+        cur = await self._conn.execute("PRAGMA table_info(schedules)")
+        cols = {r["name"] for r in await cur.fetchall()}
+        if "auto_approve" not in cols:
+            await self._conn.execute(
+                "ALTER TABLE schedules ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0"
+            )
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -486,6 +494,7 @@ class HubDatabase:
             isolation_mode=r["isolation_mode"],
             env_profile=r["env_profile"],
             load_target_dotenv=bool(r["load_target_dotenv"]),
+            auto_approve=bool(r["auto_approve"]),
             last_run_id=r["last_run_id"],
             last_run_at=r["last_run_at"],
             next_run_at=r["next_run_at"],
@@ -500,9 +509,9 @@ class HubDatabase:
             INSERT INTO schedules (
               id, name, cron_expr, enabled, asset_id, adapter, runner_cli,
               target_repo_id, target_path, prompt, inputs_json, ephemeral_asset_ids_json,
-              isolation_mode, env_profile, load_target_dotenv, last_run_id, last_run_at,
+              isolation_mode, env_profile, load_target_dotenv, auto_approve, last_run_id, last_run_at,
               next_run_at, run_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sched.id,
@@ -520,6 +529,7 @@ class HubDatabase:
                 sched.isolation_mode,
                 sched.env_profile,
                 int(sched.load_target_dotenv),
+                int(sched.auto_approve),
                 sched.last_run_id,
                 sched.last_run_at,
                 sched.next_run_at,
@@ -550,6 +560,7 @@ class HubDatabase:
             "isolation_mode": "isolation_mode",
             "env_profile": "env_profile",
             "load_target_dotenv": "load_target_dotenv",
+            "auto_approve": "auto_approve",
             "last_run_id": "last_run_id",
             "last_run_at": "last_run_at",
             "next_run_at": "next_run_at",
@@ -564,7 +575,7 @@ class HubDatabase:
             col = col_map[key]
             if key == "inputs":
                 val = json.dumps(val)
-            elif key in ("enabled", "load_target_dotenv"):
+            elif key in ("enabled", "load_target_dotenv", "auto_approve"):
                 val = int(bool(val))
             updates.append(f"{col} = ?")
             params.append(val)

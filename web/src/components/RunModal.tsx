@@ -74,6 +74,7 @@ export function RunModal({
   );
   const [envProfile, setEnvProfile] = useState<string>("");
   const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
+  const [autoApprove, setAutoApprove] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -117,6 +118,7 @@ export function RunModal({
         exec_mode: execMode,
         env_profile: envProfile || null,
         load_target_dotenv: loadTargetDotenv,
+        auto_approve: isCliEngine ? false : autoApprove,
       });
       onLaunched(run);
       onClose();
@@ -387,6 +389,26 @@ export function RunModal({
               <span>Load target repo .env (redacted in logs)</span>
             </label>
           </div>
+
+          {!isCliEngine && (
+            <label className="flex items-start gap-2 rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-2.5 text-xs text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={autoApprove}
+                onChange={(e) => setAutoApprove(e.target.checked)}
+              />
+              <div>
+                <div className="font-medium">
+                  Auto-approve tool permissions (headless mode)
+                </div>
+                <div className="text-[11px] text-amber-300/75">
+                  Passes <code className="font-mono">--dangerously-skip-permissions</code> (agy/claude) or{" "}
+                  <code className="font-mono">--yolo</code> (gemini) so headless runs can execute shell commands and file edits without blocking on prompts. Recommended with <strong>Git Worktree</strong> isolation.
+                </div>
+              </div>
+            </label>
+          )}
 
           {error && (
             <div className="rounded-lg border border-red-900/60 bg-red-950/60 px-3 py-2 text-xs text-red-300">

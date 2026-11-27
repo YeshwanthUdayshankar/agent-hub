@@ -54,6 +54,42 @@ def test_secret_redactor_scrubs_env_and_token_patterns(tmp_path: Path) -> None:
     assert r2.redact("short") == "short"
 
 
+def test_coding_cli_auto_approve_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_hub.models import RunRequest
+    from agent_hub.runner import adapters
+
+    cfg = load_config(
+        roots=[tmp_path],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    monkeypatch.setattr(adapters.shutil, "which", lambda b: f"/usr/bin/{b}")
+
+    plan_safe = adapters.build_coding_cli_plan(
+        cfg, None, [], RunRequest(adapter="coding-cli", runner_cli="agy", prompt="hi"), work_dir=tmp_path
+    )
+    assert "--dangerously-skip-permissions" not in plan_safe.command_argv
+
+    plan_agy = adapters.build_coding_cli_plan(
+        cfg,
+        None,
+        [],
+        RunRequest(adapter="coding-cli", runner_cli="agy", prompt="hi", auto_approve=True),
+        work_dir=tmp_path,
+    )
+    assert "--dangerously-skip-permissions" in plan_agy.command_argv
+
+    plan_gem = adapters.build_coding_cli_plan(
+        cfg,
+        None,
+        [],
+        RunRequest(adapter="coding-cli", runner_cli="gemini", prompt="hi", auto_approve=True),
+        work_dir=tmp_path,
+    )
+    assert "--yolo" in plan_gem.command_argv
+
+
 @pytest.mark.asyncio
 async def test_cli_engine_stream_artifacts_redaction_and_worktree_flow(tmp_path: Path) -> None:
     ws = tmp_path / "projects"

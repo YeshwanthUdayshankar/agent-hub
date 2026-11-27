@@ -138,6 +138,7 @@ export const api = {
     isolation_mode?: IsolationMode;
     env_profile?: string | null;
     load_target_dotenv?: boolean;
+    auto_approve?: boolean;
   }) =>
     request<ScheduleRecord>("/api/schedules", {
       method: "POST",
@@ -165,6 +166,7 @@ export const api = {
     exec_mode?: ExecMode;
     env_profile?: string | null;
     load_target_dotenv?: boolean;
+    auto_approve?: boolean;
   }) =>
     request<RunRecord>("/api/runs", {
       method: "POST",

@@ -144,6 +144,7 @@ class RunRequest(BaseModel):
     env_profile: str | None = None
     load_target_dotenv: bool = False
     load_engine_dotenv: bool | None = None
+    auto_approve: bool = False
 
 
 class RunRecord(BaseModel):
@@ -206,6 +207,7 @@ class ScheduleCreateRequest(BaseModel):
     isolation_mode: IsolationMode | None = None
     env_profile: str | None = None
     load_target_dotenv: bool = False
+    auto_approve: bool = False
 
 
 class ScheduleUpdateRequest(BaseModel):
@@ -217,6 +219,7 @@ class ScheduleUpdateRequest(BaseModel):
     isolation_mode: IsolationMode | None = None
     env_profile: str | None = None
     load_target_dotenv: bool | None = None
+    auto_approve: bool | None = None
 
 
 class ScheduleRecord(BaseModel):
@@ -235,6 +238,7 @@ class ScheduleRecord(BaseModel):
     isolation_mode: IsolationMode | None = None
     env_profile: str | None = None
     load_target_dotenv: bool = False
+    auto_approve: bool = False
     last_run_id: str | None = None
     last_run_at: str | None = None
     next_run_at: str | None = None

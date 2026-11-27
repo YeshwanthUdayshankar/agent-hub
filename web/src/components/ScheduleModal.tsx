@@ -72,6 +72,7 @@ export function ScheduleModal({
   );
   const [envProfile, setEnvProfile] = useState("");
   const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
+  const [autoApprove, setAutoApprove] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -141,6 +142,7 @@ export function ScheduleModal({
         isolation_mode: isolation,
         env_profile: envProfile || null,
         load_target_dotenv: loadTargetDotenv,
+        auto_approve: isCliEngine ? false : autoApprove,
       });
       onCreated(created);
       onClose();
@@ -364,6 +366,23 @@ export function ScheduleModal({
               <span>Target .env</span>
             </label>
           </div>
+
+          {!isCliEngine && (
+            <label className="flex items-start gap-2 rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-2 text-xs text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={autoApprove}
+                onChange={(e) => setAutoApprove(e.target.checked)}
+              />
+              <div>
+                <div className="font-medium">Auto-approve tool permissions for unattended runs</div>
+                <div className="text-[11px] text-amber-300/75">
+                  Required for headless scheduled runs that invoke shell commands or edit files (use with Git Worktree isolation).
+                </div>
+              </div>
+            </label>
+          )}
 
           {error && (
             <div className="rounded-lg border border-red-900/60 bg-red-950/60 px-3 py-2 text-xs text-red-300">
