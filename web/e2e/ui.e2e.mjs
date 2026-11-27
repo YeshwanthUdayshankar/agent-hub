@@ -59,9 +59,15 @@ async function waitForHealth(url, timeoutMs = 15000) {
 async function main() {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hub-ui-e2e-"));
   const wsRoot = path.join(tmpBase, "projects");
+  const wsRoot2 = path.join(tmpBase, "extra-projects");
   const dataDir = path.join(tmpBase, "data");
   const cfgDir = path.join(tmpBase, "config");
   fs.mkdirSync(wsRoot, { recursive: true });
+  fs.mkdirSync(wsRoot2, { recursive: true });
+  makeGitRepo(path.join(wsRoot2, "delta-second-root"), {
+    "README.md": "# Delta Second Root\n\nRepo discovered from a second monitored workspace folder.\n",
+    "pyproject.toml": '[project]\nname = "delta-second-root"\nversion = "0.1.0"\n',
+  });
   fs.mkdirSync(path.join(cfgDir, "env-profiles"), { recursive: true });
   fs.writeFileSync(
     path.join(cfgDir, "env-profiles", "e2e-secrets.env"),
@@ -571,10 +577,23 @@ engines:
     await snap("18-failed-run-diagnostics.png");
     console.log("✓ Flow 13: Failed run diagnostic banner, stderr error surfacing & error filter verified");
 
+    // 14. Manage Multiple Monitored Folders via WorkspaceSetupModal
+    await page.locator("aside").getByRole("button", { name: /Runners & Config/i }).click();
+    await page.getByRole("button", { name: /Manage Folders/i }).click();
+    await page.getByText("Manage Monitored Folders").waitFor();
+    await page.getByPlaceholder("/path/to/your/projects or ~/work").fill(wsRoot2);
+    await page.getByRole("button", { name: "Add Folder" }).click();
+    await page.getByText("Monitored Folders (2)").waitFor();
+    await page.getByRole("button", { name: /Save & Scan Folders/i }).click();
+    await page.getByText(wsRoot2).first().waitFor({ timeout: 10000 });
+    await page.locator("aside").getByRole("button", { name: /Repositories/i }).click();
+    await page.getByText("delta-second-root").first().waitFor({ timeout: 10000 });
+    console.log("✓ Flow 14: Multi-folder workspace setup, live persistence & rescan verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 13 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 14 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (serverStderr) console.error("Server stderr:\n", serverStderr);

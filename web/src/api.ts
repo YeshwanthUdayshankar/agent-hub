@@ -2,6 +2,7 @@ import type {
   ArtifactItem,
   AssetInfo,
   AssetLinkInfo,
+  DirectoryBrowseResponse,
   EnvProfileSummary,
   ExecMode,
   HealthStatus,
@@ -13,6 +14,7 @@ import type {
   ScheduleRecord,
   TargetConvention,
   TemplateRecord,
+  WorkspaceConfigInfo,
   WorktreeDiffInfo,
 } from "./types";
 
@@ -62,6 +64,25 @@ export function wsUrl(path: string): string {
 
 export const api = {
   health: () => request<HealthStatus>("/api/health"),
+  workspaceConfig: () => request<WorkspaceConfigInfo>("/api/workspace/config"),
+  browseDirectories: (dirPath?: string) => {
+    const qs = dirPath ? `?path=${encodeURIComponent(dirPath)}` : "";
+    return request<DirectoryBrowseResponse>(`/api/workspace/browse${qs}`);
+  },
+  updateWorkspaceRoots: (payload: {
+    roots: string[];
+    include_global_dirs?: boolean;
+    complete_onboarding?: boolean;
+  }) =>
+    request<{ workspace: WorkspaceConfigInfo; scan: { repos: number; assets: number } }>(
+      "/api/workspace/roots",
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  dismissOnboarding: () =>
+    request<WorkspaceConfigInfo>("/api/workspace/onboarding/dismiss", { method: "POST" }),
   scan: () => request<{ repos: number; assets: number }>("/api/scan", { method: "POST" }),
   repos: () => request<RepoInfo[]>("/api/repos"),
   repoDetail: (id: string) =>

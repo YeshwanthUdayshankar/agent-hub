@@ -346,6 +346,42 @@ class ServiceStatusInfo(BaseModel):
     linger_enabled: bool | None = None
 
 
+class WorkspaceRootDetail(BaseModel):
+    path: str
+    exists: bool = True
+    repo_count: int = 0
+
+
+class WorkspaceConfigInfo(BaseModel):
+    roots: list[str] = Field(default_factory=list)
+    root_details: list[WorkspaceRootDetail] = Field(default_factory=list)
+    include_global_dirs: bool = True
+    global_dirs: list[str] = Field(default_factory=list)
+    config_path: str
+    needs_onboarding: bool = False
+    onboarding_completed: bool = True
+    suggested_dirs: list[str] = Field(default_factory=list)
+
+
+class WorkspaceRootsUpdateRequest(BaseModel):
+    roots: list[str] = Field(default_factory=list)
+    include_global_dirs: bool | None = None
+    complete_onboarding: bool = True
+
+
+class DirectoryBrowseItem(BaseModel):
+    name: str
+    path: str
+    is_git: bool = False
+    already_monitored: bool = False
+
+
+class DirectoryBrowseResponse(BaseModel):
+    current_path: str
+    parent_path: str | None = None
+    entries: list[DirectoryBrowseItem] = Field(default_factory=list)
+
+
 class HealthStatus(BaseModel):
     status: str = "ok"
     version: str
@@ -356,4 +392,5 @@ class HealthStatus(BaseModel):
     langfuse_reachable: bool = False
     active_runs: int = 0
     active_schedules: int = 0
+    needs_onboarding: bool = False
     service_status: ServiceStatusInfo | None = None

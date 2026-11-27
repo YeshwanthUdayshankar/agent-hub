@@ -684,3 +684,82 @@ coding_clis:
             after_rec = (await client.get(f"/api/runs/{run_id}")).json()["run"]
             assert after_rec["status"] == "cancelled"
             assert "server stopped or restarted" in (await client.get(f"/api/runs/{run_id}/log")).text.lower()
+
+
+@pytest.mark.asyncio
+async def test_first_time_onboarding_and_multi_folder_workspace_management(tmp_path: Path) -> None:
+    ws1 = tmp_path / "workspace-one"
+    ws2 = tmp_path / "workspace-two"
+    _make_git_repo(ws1 / "repo-alpha")
+    _make_git_repo(ws2 / "repo-beta")
+    skill_dir = ws2 / "repo-beta" / "skills" / "multi-root-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: multi-root-skill\ndescription: Skill inside second monitored root\n---\n\n# Multi Root\n",
+        encoding="utf-8",
+    )
+
+    # First-time startup with no explicit roots and no config.yaml -> needs_onboarding=True
+    cfg = load_config(
+        roots=None,
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    assert cfg.needs_onboarding is True
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            health = (await client.get("/api/health")).json()
+            assert health["needs_onboarding"] is True
+
+            ws_info = (await client.get("/api/workspace/config")).json()
+            assert ws_info["needs_onboarding"] is True
+
+            # Browse local directories under tmp_path
+            browsed = (await client.get(f"/api/workspace/browse?path={tmp_path}")).json()
+            names = [e["name"] for e in browsed["entries"]]
+            assert "workspace-one" in names and "workspace-two" in names
+
+            token = (await client.get("/api/session")).json()["csrf_token"]
+            headers = {"Origin": "http://127.0.0.1:8765", "X-Agent-Hub-Token": token}
+
+            # Reject missing directory cleanly
+            bad = await client.put(
+                "/api/workspace/roots",
+                headers=headers,
+                json={"roots": [str(tmp_path / "does-not-exist")]},
+            )
+            assert bad.status_code == 400
+
+            # Save MULTIPLE monitored folders and verify live rescan across both roots
+            upd = await client.put(
+                "/api/workspace/roots",
+                headers=headers,
+                json={"roots": [str(ws1), str(ws2)], "include_global_dirs": False},
+            )
+            assert upd.status_code == 200, upd.text
+            body = upd.json()
+            assert body["workspace"]["needs_onboarding"] is False
+            assert len(body["workspace"]["roots"]) == 2
+            assert body["scan"]["repos"] == 2
+
+            repos = (await client.get("/api/repos")).json()
+            repo_names = {r["name"] for r in repos}
+            assert repo_names == {"repo-alpha", "repo-beta"}
+
+            skills = (await client.get("/api/assets?kind=skill")).json()
+            assert any(s["name"] == "multi-root-skill" for s in skills)
+
+            # Verify persistence across restarts via config.yaml
+            reloaded = load_config(
+                roots=[ws1],
+                data_dir=tmp_path / "data",
+                config_dir=tmp_path / "cfg",
+                prefer_saved_roots=True,
+                ensure_dirs=False,
+            )
+            assert reloaded.needs_onboarding is False
+            assert {str(r) for r in reloaded.roots} == {str(ws1.resolve()), str(ws2.resolve())}

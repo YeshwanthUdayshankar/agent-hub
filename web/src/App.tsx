@@ -44,6 +44,7 @@ import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
 import { ScheduleModal } from "./components/ScheduleModal";
 import { TemplateModal } from "./components/TemplateModal";
+import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
 import { groupCatalogAssets } from "./utils/assetGrouping";
 
 type Section =
@@ -87,6 +88,8 @@ export function App() {
 
   const [attachAsset, setAttachAsset] = useState<AssetInfo | null>(null);
   const [showBootstrap, setShowBootstrap] = useState(false);
+  const [workspaceModal, setWorkspaceModal] = useState<{ isFirstTime: boolean } | null>(null);
+  const [onboardingPrompted, setOnboardingPrompted] = useState(false);
   const [scheduleModalCtx, setScheduleModalCtx] = useState<{
     template?: TemplateRecord | null;
   } | null>(null);
@@ -127,6 +130,14 @@ export function App() {
     };
     return () => ws.close();
   }, [refreshAll]);
+
+  // Automatically guide first-time users to choose folders to monitor
+  useEffect(() => {
+    if (health?.needs_onboarding && !onboardingPrompted) {
+      setOnboardingPrompted(true);
+      setWorkspaceModal({ isFirstTime: true });
+    }
+  }, [health?.needs_onboarding, onboardingPrompted]);
 
   const refreshSelectedAsset = useCallback(async (id: string) => {
     try {
@@ -426,6 +437,27 @@ export function App() {
             />
           ) : section === "dashboard" ? (
             <div className="space-y-6">
+              {(health?.needs_onboarding || repos.length === 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-sky-500/40 bg-sky-950/25 p-5">
+                  <div className="space-y-1 max-w-2xl">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Sparkles className="h-4 w-4 text-sky-400" />
+                      Welcome to Agent Hub — Add Folders to Monitor
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Add one or more local workspace folders (for example <code className="font-mono text-sky-300">~/projects</code>,{" "}
+                      <code className="font-mono text-sky-300">~/work</code>, or a shared skills directory). Agent Hub will automatically
+                      discover Git repositories, <code className="font-mono">SKILL.md</code> skills, subagents, instructions, and CLI engines across all of them.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setWorkspaceModal({ isFirstTime: Boolean(health?.needs_onboarding) })}
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                  >
+                    <FolderPlus className="h-4 w-4" /> Add Monitored Folders
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 {[
                   { label: "Repositories", value: repos.length, icon: FolderGit2, color: "text-sky-400", target: "repos" as Section },
@@ -1348,10 +1380,25 @@ export function App() {
             /* Settings / Runners view */
             <div className="space-y-4 max-w-3xl">
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-                <h3 className="mb-2 text-sm font-semibold text-white">Configured Workspace Roots</h3>
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">Configured Workspace Roots</h3>
+                    <p className="text-[11px] text-slate-400">
+                      Monitor multiple local folders simultaneously — changes persist to config.yaml and rescan live.
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setWorkspaceModal({ isFirstTime: false })}
+                    className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" /> Manage Folders
+                  </button>
+                </div>
                 <ul className="space-y-1 font-mono text-xs text-slate-300">
                   {(health?.roots || []).map((r) => (
-                    <li key={r}>{r}</li>
+                    <li key={r} className="rounded bg-slate-950/70 px-2.5 py-1.5 border border-slate-800/80">
+                      {r}
+                    </li>
                   ))}
                 </ul>
                 {health?.global_dirs && health.global_dirs.length > 0 && (
@@ -1470,6 +1517,15 @@ export function App() {
               setSelectedRepoId(repoId);
             }
           }}
+        />
+      )}
+
+      {workspaceModal && (
+        <WorkspaceSetupModal
+          isFirstTime={workspaceModal.isFirstTime}
+          initialRoots={health?.roots || []}
+          onClose={() => setWorkspaceModal(null)}
+          onSaved={() => void refreshAll()}
         />
       )}
 

@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 
 from agent_hub import __version__
-from agent_hub.config import HubConfig
+from agent_hub.config import HubConfig, save_config, suggest_workspace_dirs
 from agent_hub.db import HubDatabase
 from agent_hub.linker import (
     SecurityError,
@@ -29,6 +29,8 @@ from agent_hub.linker import (
 from agent_hub.models import (
     AttachAssetRequest,
     BootstrapRepoRequest,
+    DirectoryBrowseItem,
+    DirectoryBrowseResponse,
     HealthStatus,
     RunInputRequest,
     RunRequest,
@@ -39,6 +41,9 @@ from agent_hub.models import (
     TemplateRunRequest,
     TemplateUpdateRequest,
     UpdateContentRequest,
+    WorkspaceConfigInfo,
+    WorkspaceRootDetail,
+    WorkspaceRootsUpdateRequest,
 )
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
@@ -92,21 +97,32 @@ def create_app(config: HubConfig) -> FastAPI:
         await broadcast_event({"type": "catalog_updated", "repos": len(repos), "assets": len(assets)})
         return {"repos": len(repos), "assets": len(assets)}
 
+    watcher_ref: dict[str, WorkspaceWatcher | None] = {"instance": None}
+
+    async def restart_watcher() -> None:
+        old = watcher_ref["instance"]
+        if old is not None:
+            old.stop()
+            watcher_ref["instance"] = None
+        loop = asyncio.get_running_loop()
+        new_w = WorkspaceWatcher(config, loop, do_scan)
+        new_w.start()
+        watcher_ref["instance"] = new_w
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await db.connect()
         await orchestrator.reconcile_orphaned_runs()
         await do_scan()
-        loop = asyncio.get_running_loop()
-        watcher = WorkspaceWatcher(config, loop, do_scan)
-        watcher.start()
+        await restart_watcher()
         scheduler.start()
         try:
             yield
         finally:
             await broadcast_event(None)
             await scheduler.stop()
-            watcher.stop()
+            if watcher_ref["instance"] is not None:
+                watcher_ref["instance"].stop()
             await orchestrator.shutdown()
             await db.close()
 
@@ -158,8 +174,115 @@ def create_app(config: HubConfig) -> FastAPI:
             langfuse_reachable=lf_ok,
             active_runs=orchestrator.active_count,
             active_schedules=active_schedules,
+            needs_onboarding=config.needs_onboarding,
             service_status=svc,
         )
+
+    async def _build_workspace_config_info() -> WorkspaceConfigInfo:
+        repos = await db.list_repos()
+        details: list[WorkspaceRootDetail] = []
+        for root in config.roots:
+            resolved = root.expanduser().resolve()
+            cnt = 0
+            for repo in repos:
+                rp = Path(repo.path).resolve()
+                if rp == resolved or resolved in rp.parents:
+                    cnt += 1
+            details.append(
+                WorkspaceRootDetail(
+                    path=str(resolved),
+                    exists=resolved.is_dir(),
+                    repo_count=cnt,
+                )
+            )
+        return WorkspaceConfigInfo(
+            roots=[str(r.expanduser().resolve()) for r in config.roots],
+            root_details=details,
+            include_global_dirs=config.include_global_dirs,
+            global_dirs=[str(g) for g in config.global_dirs],
+            config_path=str(config.effective_config_path),
+            needs_onboarding=config.needs_onboarding,
+            onboarding_completed=config.onboarding_completed,
+            suggested_dirs=suggest_workspace_dirs(config.roots),
+        )
+
+    @app.get("/api/workspace/config", response_model=WorkspaceConfigInfo)
+    async def get_workspace_config() -> WorkspaceConfigInfo:
+        return await _build_workspace_config_info()
+
+    @app.get("/api/workspace/browse", response_model=DirectoryBrowseResponse)
+    async def browse_workspace_dirs(path: str | None = Query(default=None)) -> DirectoryBrowseResponse:
+        target = Path(path).expanduser().resolve() if path else Path.home().resolve()
+        if not target.exists() or not target.is_dir():
+            raise HTTPException(status_code=400, detail=f"Directory does not exist: {target}")
+        monitored = {r.expanduser().resolve() for r in config.roots}
+        entries: list[DirectoryBrowseItem] = []
+        try:
+            children = sorted(target.iterdir(), key=lambda p: p.name.lower())
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=f"Permission denied reading {target}") from exc
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            try:
+                if not child.is_dir():
+                    continue
+                resolved_child = child.resolve()
+            except OSError:
+                continue
+            entries.append(
+                DirectoryBrowseItem(
+                    name=child.name,
+                    path=str(resolved_child),
+                    is_git=(resolved_child / ".git").exists(),
+                    already_monitored=resolved_child in monitored,
+                )
+            )
+            if len(entries) >= 200:
+                break
+        parent = str(target.parent) if target.parent != target else None
+        return DirectoryBrowseResponse(
+            current_path=str(target),
+            parent_path=parent,
+            entries=entries,
+        )
+
+    @app.put("/api/workspace/roots")
+    async def update_workspace_roots(req: WorkspaceRootsUpdateRequest):
+        cleaned: list[Path] = []
+        seen: set[Path] = set()
+        for raw_p in req.roots:
+            txt = raw_p.strip()
+            if not txt:
+                continue
+            resolved = Path(txt).expanduser().resolve()
+            if not resolved.exists() or not resolved.is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Folder does not exist or is not a directory: {raw_p}",
+                )
+            if resolved not in seen:
+                seen.add(resolved)
+                cleaned.append(resolved)
+
+        config.roots = cleaned
+        if req.include_global_dirs is not None:
+            config.include_global_dirs = req.include_global_dirs
+        if req.complete_onboarding:
+            config.onboarding_completed = True
+        config.roots_managed_in_ui = True
+        save_config(config)
+
+        scan_counts = await do_scan()
+        await restart_watcher()
+        info = await _build_workspace_config_info()
+        return {"workspace": info.model_dump(), "scan": scan_counts}
+
+    @app.post("/api/workspace/onboarding/dismiss")
+    async def dismiss_onboarding():
+        config.onboarding_completed = True
+        save_config(config)
+        return await _build_workspace_config_info()
 
     @app.get("/api/service/status")
     async def api_service_status():

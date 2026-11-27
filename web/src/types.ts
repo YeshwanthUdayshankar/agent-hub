@@ -139,6 +139,36 @@ export interface TemplateRecord {
   updated_at: string;
 }
 
+export interface WorkspaceRootDetail {
+  path: string;
+  exists: boolean;
+  repo_count: number;
+}
+
+export interface WorkspaceConfigInfo {
+  roots: string[];
+  root_details: WorkspaceRootDetail[];
+  include_global_dirs: boolean;
+  global_dirs: string[];
+  config_path: string;
+  needs_onboarding: boolean;
+  onboarding_completed: boolean;
+  suggested_dirs: string[];
+}
+
+export interface DirectoryBrowseItem {
+  name: string;
+  path: string;
+  is_git: boolean;
+  already_monitored: boolean;
+}
+
+export interface DirectoryBrowseResponse {
+  current_path: string;
+  parent_path: string | null;
+  entries: DirectoryBrowseItem[];
+}
+
 export interface HealthStatus {
   status: string;
   version: string;
@@ -149,6 +179,7 @@ export interface HealthStatus {
   langfuse_reachable: boolean;
   active_runs: number;
   active_schedules: number;
+  needs_onboarding?: boolean;
   service_status: ServiceStatusInfo | null;
 }
 

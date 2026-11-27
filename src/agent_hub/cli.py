@@ -64,6 +64,7 @@ def serve(
         port=port,
         include_global_dirs=False if no_global else None,
         registry_dirs=registry_dir if registry_dir else None,
+        prefer_saved_roots=True,
     )
     if no_watch:
         cfg.watch_filesystem = False

@@ -40,11 +40,22 @@ class HubConfig(BaseModel):
     ignore_globs: list[str] = Field(default_factory=lambda: list(DEFAULT_IGNORE_GLOBS))
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".local" / "share" / "agent-hub")
     config_dir: Path = Field(default_factory=lambda: Path.home() / ".config" / "agent-hub")
+    config_file_path: Path | None = None
+    onboarding_completed: bool = True
+    roots_managed_in_ui: bool = False
     host: str = "127.0.0.1"
     port: int = 8765
     max_concurrent_runs: int = 4
     langfuse_base_url: str | None = None
     watch_filesystem: bool = True
+
+    @property
+    def effective_config_path(self) -> Path:
+        return self.config_file_path or (self.config_dir / "config.yaml")
+
+    @property
+    def needs_onboarding(self) -> bool:
+        return (not self.onboarding_completed) or len(self.roots) == 0
 
     @property
     def db_path(self) -> Path:
@@ -90,6 +101,67 @@ def _default_global_dirs() -> list[Path]:
     return [home / ".agents", home / ".claude", home / ".gemini"]
 
 
+def save_config(cfg: HubConfig) -> Path:
+    """Persist workspace roots and user preferences to config.yaml cleanly."""
+    target = cfg.effective_config_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing: dict[str, Any] = {}
+    if target.is_file():
+        try:
+            loaded = yaml.safe_load(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, yaml.YAMLError):
+            existing = {}
+
+    existing["roots"] = [str(r.expanduser().resolve()) for r in cfg.roots]
+    existing["include_global_dirs"] = bool(cfg.include_global_dirs)
+    existing["onboarding_completed"] = bool(cfg.onboarding_completed)
+    existing["roots_managed_in_ui"] = bool(cfg.roots_managed_in_ui)
+    existing.setdefault("host", cfg.host)
+    existing.setdefault("port", cfg.port)
+    existing.setdefault("max_concurrent_runs", cfg.max_concurrent_runs)
+    if cfg.langfuse_base_url:
+        existing.setdefault("langfuse_base_url", cfg.langfuse_base_url)
+    existing.setdefault("watch_filesystem", cfg.watch_filesystem)
+
+    target.write_text(yaml.safe_dump(existing, sort_keys=False), encoding="utf-8")
+    return target
+
+
+def suggest_workspace_dirs(existing_roots: list[Path]) -> list[str]:
+    """Suggest common existing local project directories not already monitored."""
+    home = Path.home()
+    candidates = [
+        home / "projects",
+        home / "Projects",
+        home / "code",
+        home / "Code",
+        home / "dev",
+        home / "Dev",
+        home / "workspace",
+        home / "workspaces",
+        home / "repos",
+        home / "src",
+        home / "work",
+        Path.cwd(),
+    ]
+    existing_resolved = {r.expanduser().resolve() for r in existing_roots}
+    suggestions: list[str] = []
+    seen: set[Path] = set()
+    for c in candidates:
+        try:
+            resolved = c.expanduser().resolve()
+        except OSError:
+            continue
+        if resolved in existing_resolved or resolved in seen or resolved == home.resolve():
+            continue
+        if resolved.is_dir():
+            seen.add(resolved)
+            suggestions.append(str(resolved))
+    return suggestions[:8]
+
+
 def load_config(
     roots: list[str | Path] | None = None,
     config_file: str | Path | None = None,
@@ -101,6 +173,7 @@ def load_config(
     langfuse_base_url: str | None = None,
     registry_dirs: list[str | Path] | None = None,
     ensure_dirs: bool = True,
+    prefer_saved_roots: bool = False,
 ) -> HubConfig:
     resolved_config_dir = Path(
         config_dir or os.environ.get("AGENT_HUB_CONFIG_DIR") or (Path.home() / ".config" / "agent-hub")
@@ -114,20 +187,40 @@ def load_config(
     ).expanduser()
 
     raw: dict[str, Any] = {}
+    config_existed = False
     if cfg_path.is_file():
+        config_existed = True
         loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             raw = loaded
 
-    raw_roots = roots if roots is not None else raw.get("roots")
-    if not raw_roots:
-        env_roots = os.environ.get("AGENT_HUB_ROOTS", "").strip()
-        if env_roots:
-            raw_roots = [p for p in env_roots.split(os.pathsep) if p.strip()]
-        else:
-            raw_roots = [Path.cwd()]
+    saved_ui_roots = bool(raw.get("roots_managed_in_ui", False)) and isinstance(raw.get("roots"), list)
+    env_roots_raw = os.environ.get("AGENT_HUB_ROOTS", "").strip()
+    explicit_roots_supplied = bool(roots) or bool(env_roots_raw) or (config_existed and isinstance(raw.get("roots"), list) and len(raw.get("roots", [])) > 0)
 
-    parsed_roots = [Path(p).expanduser().resolve() for p in raw_roots]
+    if prefer_saved_roots and saved_ui_roots:
+        raw_roots = raw.get("roots")
+    elif roots is not None:
+        raw_roots = roots
+    elif raw.get("roots") is not None:
+        raw_roots = raw.get("roots")
+    elif env_roots_raw:
+        raw_roots = [p for p in env_roots_raw.split(os.pathsep) if p.strip()]
+    else:
+        raw_roots = [Path.cwd()]
+
+    parsed_roots: list[Path] = []
+    seen_roots: set[Path] = set()
+    for p in raw_roots or []:
+        rp = Path(p).expanduser().resolve()
+        if rp not in seen_roots:
+            seen_roots.add(rp)
+            parsed_roots.append(rp)
+
+    if "onboarding_completed" in raw:
+        onboarding_completed = bool(raw["onboarding_completed"])
+    else:
+        onboarding_completed = explicit_roots_supplied
 
     inc_global = (
         include_global_dirs
@@ -161,6 +254,9 @@ def load_config(
         ignore_globs=list(raw.get("ignore_globs", DEFAULT_IGNORE_GLOBS)),
         data_dir=resolved_data_dir,
         config_dir=resolved_config_dir,
+        config_file_path=cfg_path,
+        onboarding_completed=onboarding_completed,
+        roots_managed_in_ui=bool(raw.get("roots_managed_in_ui", False)),
         host=host or str(raw.get("host", "127.0.0.1")),
         port=int(port or raw.get("port", 8765)),
         max_concurrent_runs=int(raw.get("max_concurrent_runs", 4)),
