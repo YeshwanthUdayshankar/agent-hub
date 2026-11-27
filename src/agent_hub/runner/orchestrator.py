@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import os
 import pty
 import shlex
@@ -11,14 +12,20 @@ import termios
 import time
 import traceback
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
-from agent_hub.models import ArtifactItem, AssetInfo, RunRecord, RunRequest
-from agent_hub.runner.adapters import ExecutionPlan, build_cli_engine_plan, build_coding_cli_plan
+from agent_hub.models import ArtifactItem, AssetInfo, RunEvent, RunRecord, RunRequest
+from agent_hub.runner.adapters import (
+    ExecutionPlan,
+    build_cli_engine_plan,
+    build_coding_cli_followup_plan,
+    build_coding_cli_plan,
+)
 from agent_hub.runner.env_redactor import (
     SecretRedactor,
     build_langfuse_session_url,
@@ -31,6 +38,7 @@ from agent_hub.runner.worktree import (
     discard_worktree,
     get_worktree_diff,
     has_commits,
+    is_git_dirty,
     is_git_repo,
     stage_ephemeral_assets,
 )
@@ -78,10 +86,29 @@ def _format_command_preview(argv: list[str]) -> str:
     return shlex.join(preview)
 
 
+def _redact_obj(value: Any, redactor: SecretRedactor | None) -> Any:
+    if redactor is None:
+        return value
+    if isinstance(value, str):
+        return redactor.redact(value)
+    if isinstance(value, list):
+        return [_redact_obj(v, redactor) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_obj(v, redactor) for k, v in value.items()}
+    return value
+
+
+def _events_file_for(log_path: str | Path) -> Path:
+    return Path(log_path).parent / "events.jsonl"
+
+
 @dataclass
 class ActiveRun:
     run_id: str
     exec_mode: str
+    events_path: Path
+    turn: int = 1
+    next_seq: int = 1
     pid: int | None = None
     master_fd: int | None = None
     subscribers: set[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=set)
@@ -114,11 +141,41 @@ class ActiveRun:
             }
         )
 
+    def emit_event(
+        self,
+        events_fh: Any,
+        kind: str,
+        text: str,
+        *,
+        data: dict[str, Any] | None = None,
+        redactor: SecretRedactor | None = None,
+    ) -> dict[str, Any]:
+        ev = {
+            "seq": self.next_seq,
+            "ts": utc_now_iso(),
+            "turn": self.turn,
+            "kind": kind,
+            "text": redactor.redact(text) if redactor else text,
+            "data": _redact_obj(data or {}, redactor),
+        }
+        self.next_seq += 1
+        events_fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        events_fh.flush()
+        self.publish({"type": "event", "event": ev})
+        return ev
+
 
 class RunOrchestrator:
-    def __init__(self, config: HubConfig, db: HubDatabase) -> None:
+    def __init__(
+        self,
+        config: HubConfig,
+        db: HubDatabase,
+        *,
+        on_run_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
         self.config = config
         self.db = db
+        self._on_run_event = on_run_event
         self._active: dict[str, ActiveRun] = {}
         self._semaphore = asyncio.Semaphore(config.max_concurrent_runs)
 
@@ -128,6 +185,109 @@ class RunOrchestrator:
 
     def get_active(self, run_id: str) -> ActiveRun | None:
         return self._active.get(run_id)
+
+    async def _notify_global(self, run_id: str, status: str) -> None:
+        if self._on_run_event is None:
+            return
+        try:
+            await self._on_run_event({"type": "run_updated", "run_id": run_id, "status": status})
+        except Exception:
+            pass
+
+    async def reconcile_orphaned_runs(self) -> int:
+        """Mark runs left in running/queued state after an unexpected server restart as cancelled."""
+        runs = await self.db.list_runs(limit=200)
+        reconciled = 0
+        now_iso = utc_now_iso()
+        for run in runs:
+            if run.status in ("running", "queued") and run.id not in self._active:
+                msg = (
+                    "\n[agent-hub error] Run interrupted: Agent Hub server stopped or restarted "
+                    "before this turn completed.\n"
+                )
+                lp = Path(run.log_path)
+                try:
+                    lp.parent.mkdir(parents=True, exist_ok=True)
+                    with lp.open("a", encoding="utf-8") as fh:
+                        fh.write(msg)
+                except OSError:
+                    pass
+                self._append_static_event(
+                    lp,
+                    turn=run.turn_count,
+                    kind="error",
+                    text="Run interrupted because Agent Hub server stopped or restarted before completion.",
+                )
+                await self.db.update_run(
+                    run.id,
+                    status="cancelled",
+                    finished_at=now_iso,
+                )
+                reconciled += 1
+        return reconciled
+
+    def _append_static_event(
+        self,
+        log_path: str | Path,
+        *,
+        turn: int,
+        kind: str,
+        text: str,
+        data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ep = _events_file_for(log_path)
+        seq = 1
+        if ep.is_file():
+            try:
+                existing_lines = [ln for ln in ep.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                seq = len(existing_lines) + 1
+            except OSError:
+                pass
+        ev = {
+            "seq": seq,
+            "ts": utc_now_iso(),
+            "turn": turn,
+            "kind": kind,
+            "text": text,
+            "data": data or {},
+        }
+        try:
+            ep.parent.mkdir(parents=True, exist_ok=True)
+            with ep.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        return ev
+
+    def read_events(self, run: RunRecord) -> list[RunEvent]:
+        ep = _events_file_for(run.log_path)
+        if not ep.is_file():
+            return []
+        events: list[RunEvent] = []
+        for raw_line in ep.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                events.append(RunEvent.model_validate_json(line))
+            except Exception:
+                continue
+        return events
+
+    def _build_transcript_context(self, run: RunRecord) -> str:
+        events = self.read_events(run)
+        if not events:
+            return ""
+        snippets: list[str] = []
+        for ev in events:
+            if ev.kind == "user":
+                snippets.append(f"[User Turn #{ev.turn}]: {ev.text}")
+            elif ev.kind == "assistant":
+                snippets.append(f"[Assistant Turn #{ev.turn}]: {ev.text[:1500]}")
+            elif ev.kind == "error":
+                snippets.append(f"[Error Turn #{ev.turn}]: {ev.text[:600]}")
+        joined = "\n\n".join(snippets[-12:])
+        return joined[-8000:]
 
     async def start_run(self, req: RunRequest) -> RunRecord:
         run_id = f"run_{uuid.uuid4().hex[:10]}"
@@ -170,6 +330,8 @@ class RunOrchestrator:
         artifact_dir.mkdir(parents=True, exist_ok=True)
         log_path = run_dir / "output.log"
         log_path.touch()
+        events_path = _events_file_for(log_path)
+        events_path.touch()
 
         # Determine adapter
         adapter_kind = "cli-engine" if (asset and asset.kind == "cli-engine") else req.adapter
@@ -187,18 +349,28 @@ class RunOrchestrator:
         worktree_path: Path | None = None
         worktree_branch: str | None = None
         effective_target = target_path
+        startup_notes: list[str] = []
 
-        if prelim_isolation == "worktree" and is_git_repo(target_path) and has_commits(target_path):
-            worktree_path, worktree_branch = create_worktree(
-                target_path, self.config.worktrees_dir, run_id
-            )
-            effective_target = worktree_path
-            if ephemeral_assets:
-                stage_ephemeral_assets(worktree_path, ephemeral_assets)
-            elif asset and asset.kind in ("skill", "subagent"):
-                stage_ephemeral_assets(worktree_path, [asset])
-        else:
-            prelim_isolation = "direct"
+        if prelim_isolation == "worktree":
+            if is_git_repo(target_path) and has_commits(target_path):
+                if is_git_dirty(target_path):
+                    startup_notes.append(
+                        "Target repo has uncommitted changes; isolated worktree branched cleanly from HEAD."
+                    )
+                worktree_path, worktree_branch = create_worktree(
+                    target_path, self.config.worktrees_dir, run_id
+                )
+                effective_target = worktree_path
+                to_stage: list[AssetInfo] = list(ephemeral_assets)
+                if asset and asset.kind in ("skill", "subagent") and asset.id not in {a.id for a in to_stage}:
+                    to_stage.insert(0, asset)
+                if to_stage:
+                    stage_ephemeral_assets(worktree_path, to_stage)
+            else:
+                prelim_isolation = "direct"
+                startup_notes.append(
+                    f"Target '{target_path}' is not a Git repository with commits; running in direct mode."
+                )
 
         if adapter_kind == "cli-engine":
             if asset is None:
@@ -218,6 +390,7 @@ class RunOrchestrator:
                 ephemeral_assets,
                 req,
                 work_dir=effective_target,
+                artifact_dir=artifact_dir,
             )
             plan.isolation_mode = prelim_isolation
 
@@ -226,6 +399,7 @@ class RunOrchestrator:
             run_id=run_id,
             engine_cwd=plan.engine_cwd,
             target_path=target_path,
+            artifact_dir=artifact_dir,
             load_engine_dotenv=plan.load_engine_dotenv,
             load_target_dotenv=plan.load_target_dotenv,
             env_profile=req.env_profile,
@@ -251,22 +425,211 @@ class RunOrchestrator:
             log_path=str(log_path),
             artifact_dir=str(artifact_dir),
             langfuse_url=langfuse_url,
+            turn_count=1,
             started_at=utc_now_iso(),
         )
         await self.db.create_run(record)
+        await self._notify_global(run_id, "queued")
 
-        active = ActiveRun(run_id=run_id, exec_mode=plan.exec_mode)
+        active = ActiveRun(run_id=run_id, exec_mode=plan.exec_mode, events_path=events_path, turn=1)
         self._active[run_id] = active
         active.task = asyncio.create_task(
-            self._execute(active, record, plan, env, redactor, log_path)
+            self._execute_turn(
+                active,
+                record,
+                plan.command_argv,
+                plan.cwd,
+                env,
+                redactor,
+                log_path,
+                timeout_seconds=plan.timeout_seconds,
+                stream_format=plan.stream_format,
+                keep_session_open=plan.keep_session_open,
+                banner_text=self._build_startup_banner(record, plan, redactor, startup_notes),
+                user_turn_text=plan.initial_prompt_display if plan.adapter == "coding-cli" else None,
+            )
         )
         return record
+
+    async def send_input(
+        self,
+        run_id: str,
+        message: str,
+        *,
+        auto_approve: bool | None = None,
+    ) -> RunRecord:
+        """Send interactive user input to an active PTY run OR launch a context-preserving follow-up turn."""
+        run = await self.db.get_run(run_id)
+        if run is None:
+            raise FileNotFoundError(f"Run not found: {run_id}")
+
+        clean_msg = message.strip()
+        if not clean_msg:
+            raise ValueError("Input message cannot be empty")
+
+        active = self._active.get(run_id)
+        if active is not None:
+            if active.exec_mode == "pty" and active.master_fd is not None:
+                ok = self.write_pty_input(run_id, clean_msg + "\n")
+                if not ok:
+                    raise ValueError("Unable to write to PTY stdin")
+                self._append_static_event(run.log_path, turn=active.turn, kind="user", text=clean_msg)
+                return run
+            raise ValueError("Run is currently executing a turn; wait for it to pause/finish or cancel it first.")
+
+        if run.adapter != "coding-cli":
+            raise ValueError("Follow-up multi-turn input is supported for coding-agent runs and active PTY sessions.")
+        if not run.runner_cli:
+            raise ValueError("Run has no coding CLI runner associated.")
+
+        target_path = Path(run.target_path).resolve()
+        effective_work_dir = target_path
+        resume_notes: list[str] = []
+        if run.worktree_path:
+            wt = Path(run.worktree_path)
+            if wt.is_dir():
+                effective_work_dir = wt
+            else:
+                resume_notes.append(
+                    f"Previous worktree ({wt}) is no longer present; continuing directly in {target_path}."
+                )
+
+        # Collect external asset + artifact dirs so follow-up turns keep read/write access
+        extra_dirs: list[Path] = []
+        if run.asset_id:
+            asset = await self.db.get_asset(run.asset_id)
+            if asset is not None:
+                extra_dirs.append(Path(asset.path))
+        artifact_dir = Path(run.artifact_dir)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        extra_dirs.append(artifact_dir)
+
+        effective_auto_approve = (
+            auto_approve if auto_approve is not None else bool(run.inputs.get("auto_approve", False))
+        )
+        model = str(run.inputs.get("model")) if run.inputs.get("model") else None
+        transcript_ctx = "" if run.session_id else self._build_transcript_context(run)
+
+        argv, stream_format, used_native_resume = build_coding_cli_followup_plan(
+            self.config,
+            runner_cli=run.runner_cli,
+            message=clean_msg,
+            work_dir=effective_work_dir,
+            session_id=run.session_id,
+            auto_approve=effective_auto_approve,
+            model=model,
+            extra_dirs=extra_dirs,
+            transcript_context=transcript_ctx,
+        )
+
+        env, redactor = build_run_env(
+            self.config,
+            run_id=run.id,
+            target_path=target_path,
+            artifact_dir=artifact_dir,
+            load_target_dotenv=False,
+            env_profile=run.env_profile,
+        )
+
+        next_turn = run.turn_count + 1
+        log_path = Path(run.log_path)
+        events_path = _events_file_for(log_path)
+        existing_log_len = len(log_path.read_text(encoding="utf-8", errors="replace")) if log_path.is_file() else 0
+        existing_events = self.read_events(run)
+        next_seq = (existing_events[-1].seq + 1) if existing_events else 1
+
+        await self.db.update_run(
+            run_id,
+            status="running",
+            turn_count=next_turn,
+            clear_finished_at=True,
+            clear_awaiting_input_prompt=True,
+            command_argv=argv,
+        )
+        updated = await self.db.get_run(run_id)
+        assert updated is not None
+        await self._notify_global(run_id, "running")
+
+        mode_desc = (
+            f"native session resume ({run.session_id})"
+            if used_native_resume
+            else "transcript context carry (no native session_id)"
+        )
+        banner_lines = [
+            "",
+            "=" * 72,
+            f"[agent-hub] Turn #{next_turn} started at {utc_now_iso()} | Context: {mode_desc}",
+            f"[agent-hub] Working dir: {effective_work_dir}",
+            f"[agent-hub] Command: {_format_command_preview(argv)}",
+            *(f"[agent-hub] Note: {n}" for n in resume_notes),
+            f"[user Turn #{next_turn}] {clean_msg}",
+            "-" * 72,
+        ]
+        banner_text = redactor.redact("\n".join(banner_lines) + "\n")
+
+        keep_open = bool(run.inputs.get("keep_session_open", True))
+        active = ActiveRun(
+            run_id=run_id,
+            exec_mode="stream",
+            events_path=events_path,
+            turn=next_turn,
+            next_seq=next_seq,
+            log_chars_written=existing_log_len,
+        )
+        self._active[run_id] = active
+        active.task = asyncio.create_task(
+            self._execute_turn(
+                active,
+                updated,
+                argv,
+                effective_work_dir,
+                env,
+                redactor,
+                log_path,
+                timeout_seconds=1800,
+                stream_format=stream_format,
+                keep_session_open=keep_open,
+                banner_text=banner_text,
+                user_turn_text=clean_msg,
+            )
+        )
+        return updated
+
+    async def finish_session(self, run_id: str) -> RunRecord:
+        run = await self.db.get_run(run_id)
+        if run is None:
+            raise FileNotFoundError(f"Run not found: {run_id}")
+        if run.id in self._active:
+            raise ValueError("Cannot mark an actively executing turn complete; cancel or wait for it first.")
+        if run.status != "awaiting_input":
+            return run
+        now_iso = utc_now_iso()
+        lp = Path(run.log_path)
+        try:
+            with lp.open("a", encoding="utf-8") as fh:
+                fh.write("\n[agent-hub] Session marked complete by user.\n")
+        except OSError:
+            pass
+        self._append_static_event(
+            lp, turn=run.turn_count, kind="lifecycle", text="Session marked complete by user."
+        )
+        await self.db.update_run(
+            run_id,
+            status="succeeded",
+            clear_awaiting_input_prompt=True,
+            finished_at=now_iso,
+        )
+        await self._notify_global(run_id, "succeeded")
+        updated = await self.db.get_run(run_id)
+        assert updated is not None
+        return updated
 
     def _build_startup_banner(
         self,
         record: RunRecord,
         plan: ExecutionPlan,
         redactor: SecretRedactor,
+        notes: list[str] | None = None,
     ) -> str:
         nl = "\r\n" if plan.exec_mode == "pty" else "\n"
         lines = [
@@ -295,52 +658,94 @@ class RunOrchestrator:
             )
             if compact_inputs:
                 lines.append(f"[agent-hub] Inputs: {compact_inputs}")
+        for note in notes or []:
+            lines.append(f"[agent-hub] Note: {note}")
         lines.append(f"[agent-hub] Command: {_format_command_preview(plan.command_argv)}")
         lines.append("-" * 72)
         return redactor.redact(nl.join(lines) + nl)
 
-    async def _execute(
+    async def _execute_turn(
         self,
         active: ActiveRun,
         record: RunRecord,
-        plan: ExecutionPlan,
+        argv: list[str],
+        cwd: Path,
         env: dict[str, str],
         redactor: SecretRedactor,
         log_path: Path,
+        *,
+        timeout_seconds: int,
+        stream_format: str,
+        keep_session_open: bool,
+        banner_text: str,
+        user_turn_text: str | None = None,
     ) -> None:
         exit_code: int | None = None
         final_status = "failed"
+        awaiting_prompt: str | None = None
         started_mono = time.monotonic()
         nl = "\r\n" if active.exec_mode == "pty" else "\n"
+        formatter = StreamOutputFormatter() if (active.exec_mode == "stream" and stream_format == "stream-json") else None
+        if formatter is not None and record.session_id:
+            formatter.session_id = record.session_id
+
         try:
             async with self._semaphore:
                 await self.db.update_run(active.run_id, status="running")
-                active.publish({"type": "status", "status": "running"})
+                active.publish({"type": "status", "status": "running", "turn": active.turn})
+                await self._notify_global(active.run_id, "running")
 
-                banner = self._build_startup_banner(record, plan, redactor)
-                with log_path.open("a", encoding="utf-8") as log_fh:
-                    active.emit_output(log_fh, banner)
+                with log_path.open("a", encoding="utf-8") as log_fh, active.events_path.open(
+                    "a", encoding="utf-8"
+                ) as ev_fh:
+                    active.emit_output(log_fh, banner_text)
+                    active.emit_event(
+                        ev_fh,
+                        "lifecycle",
+                        f"Turn #{active.turn} starting ({record.adapter}/{record.runner_cli or 'cli'})",
+                        data={
+                            "cwd": str(cwd),
+                            "isolation_mode": record.isolation_mode,
+                            "exec_mode": record.exec_mode,
+                        },
+                        redactor=redactor,
+                    )
+                    if user_turn_text:
+                        active.emit_event(ev_fh, "user", user_turn_text, redactor=redactor)
 
                 if active.exec_mode == "pty":
                     exit_code = await self._run_pty(
-                        active, plan.command_argv, plan.cwd, env, redactor, log_path, plan.timeout_seconds
+                        active, argv, cwd, env, redactor, log_path, timeout_seconds
                     )
                 else:
                     exit_code = await self._run_stream(
                         active,
-                        plan.command_argv,
-                        plan.cwd,
+                        argv,
+                        cwd,
                         env,
                         redactor,
                         log_path,
-                        plan.timeout_seconds,
-                        stream_format=plan.stream_format,
+                        timeout_seconds,
+                        formatter=formatter,
                     )
 
                 if active.cancelled:
                     final_status = "cancelled"
                 elif exit_code == 0:
-                    final_status = "succeeded"
+                    if (
+                        record.adapter == "coding-cli"
+                        and active.exec_mode == "stream"
+                        and (keep_session_open or (formatter is not None and formatter.asked_question))
+                    ):
+                        final_status = "awaiting_input"
+                        last_txt = (formatter.last_assistant_text if formatter else None) or ""
+                        awaiting_prompt = (
+                            last_txt[-500:].strip()
+                            if last_txt.strip()
+                            else "Turn complete. Reply below to continue this session with preserved context."
+                        )
+                    else:
+                        final_status = "succeeded"
                 else:
                     final_status = "failed"
         except asyncio.CancelledError:
@@ -354,20 +759,39 @@ class RunOrchestrator:
             err_msg = redactor.redact(
                 f"{nl}[agent-hub error] Failed to execute run: {type(exc).__name__}: {exc}{nl}{tb}{nl}"
             )
-            with log_path.open("a", encoding="utf-8") as fh:
+            with log_path.open("a", encoding="utf-8") as fh, active.events_path.open(
+                "a", encoding="utf-8"
+            ) as ev_fh:
                 active.emit_output(fh, err_msg)
+                active.emit_event(
+                    ev_fh,
+                    "error",
+                    f"Failed to execute run: {type(exc).__name__}: {exc}\n{tb}",
+                    redactor=redactor,
+                )
             final_status = "cancelled" if active.cancelled else "failed"
         finally:
             elapsed = time.monotonic() - started_mono
             footer_lines = [
                 f"{nl}{'-' * 72}",
                 (
-                    f"[agent-hub] Run finished: status={final_status}"
+                    f"[agent-hub] Turn #{active.turn} finished: status={final_status}"
                     f" | exit_code={exit_code if exit_code is not None else 'n/a'}"
                     f" | duration={elapsed:.2f}s"
                 ),
             ]
-            if active.cancelled and active.cancel_reason:
+            if active.turn == 1 and final_status in ("succeeded", "failed", "cancelled"):
+                footer_lines.append(
+                    f"[agent-hub] Run finished: status={final_status}"
+                    f" | exit_code={exit_code if exit_code is not None else 'n/a'}"
+                    f" | duration={elapsed:.2f}s"
+                )
+            if final_status == "awaiting_input":
+                footer_lines.append(
+                    "[agent-hub] Waiting for your follow-up input (session context preserved). "
+                    "Send a reply below or click Mark Complete."
+                )
+            elif active.cancelled and active.cancel_reason:
                 footer_lines.append(f"[agent-hub] Cancellation reason: {active.cancel_reason}")
             elif final_status == "failed":
                 hint = _describe_exit_code(exit_code)
@@ -380,18 +804,60 @@ class RunOrchestrator:
                     )
             footer = redactor.redact(nl.join(footer_lines) + nl)
             try:
-                with log_path.open("a", encoding="utf-8") as fh:
+                with log_path.open("a", encoding="utf-8") as fh, active.events_path.open(
+                    "a", encoding="utf-8"
+                ) as ev_fh:
                     active.emit_output(fh, footer)
+                    if final_status == "failed":
+                        hint = _describe_exit_code(exit_code) or f"Process exited with code {exit_code}"
+                        active.emit_event(
+                            ev_fh,
+                            "error",
+                            hint,
+                            data={"exit_code": exit_code, "duration_seconds": round(elapsed, 2)},
+                            redactor=redactor,
+                        )
+                    else:
+                        active.emit_event(
+                            ev_fh,
+                            "lifecycle",
+                            f"Turn #{active.turn} finished ({final_status}, {elapsed:.2f}s)",
+                            data={
+                                "status": final_status,
+                                "exit_code": exit_code,
+                                "duration_seconds": round(elapsed, 2),
+                            },
+                            redactor=redactor,
+                        )
             except OSError:
                 pass
+
+            captured_session = formatter.session_id if formatter else None
+            captured_tokens = formatter.total_tokens if formatter else None
+            captured_cost = formatter.total_cost_usd if formatter else None
 
             await self.db.update_run(
                 active.run_id,
                 status=final_status,
                 exit_code=exit_code,
-                finished_at=utc_now_iso(),
+                finished_at=None if final_status == "awaiting_input" else utc_now_iso(),
+                session_id=captured_session,
+                awaiting_input_prompt=awaiting_prompt,
+                clear_awaiting_input_prompt=(final_status != "awaiting_input"),
+                total_tokens=captured_tokens,
+                total_cost_usd=captured_cost,
             )
-            active.publish({"type": "exit", "status": final_status, "exit_code": exit_code})
+            await self._notify_global(active.run_id, final_status)
+            active.publish(
+                {
+                    "type": "exit",
+                    "status": final_status,
+                    "exit_code": exit_code,
+                    "session_id": captured_session,
+                    "turn": active.turn,
+                    "awaiting_input_prompt": awaiting_prompt,
+                }
+            )
             active.publish(None)
             self._active.pop(active.run_id, None)
 
@@ -405,7 +871,7 @@ class RunOrchestrator:
         log_path: Path,
         timeout_seconds: int,
         *,
-        stream_format: str = "text",
+        formatter: StreamOutputFormatter | None = None,
     ) -> int:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -419,10 +885,19 @@ class RunOrchestrator:
         active.pid = proc.pid
         assert proc.stdout is not None
 
-        formatter = StreamOutputFormatter() if stream_format == "stream-json" else None
+        persisted_session_id: str | None = formatter.session_id if formatter else None
 
-        with log_path.open("a", encoding="utf-8") as log_fh:
+        with log_path.open("a", encoding="utf-8") as log_fh, active.events_path.open(
+            "a", encoding="utf-8"
+        ) as ev_fh:
             active.emit_output(log_fh, f"[agent-hub] Process started (pid={proc.pid})\n")
+
+            async def _maybe_persist_session() -> None:
+                nonlocal persisted_session_id
+                if formatter and formatter.session_id and formatter.session_id != persisted_session_id:
+                    persisted_session_id = formatter.session_id
+                    await self.db.update_run(active.run_id, session_id=persisted_session_id)
+                    active.publish({"type": "meta", "session_id": persisted_session_id})
 
             async def _pump() -> None:
                 while True:
@@ -431,15 +906,42 @@ class RunOrchestrator:
                         break
                     decoded = chunk.decode("utf-8", errors="replace")
                     if formatter is not None:
-                        rendered = formatter.feed(decoded)
+                        rendered, evs = formatter.feed_rich(decoded)
+                        if rendered:
+                            active.emit_output(log_fh, redactor.redact(rendered), from_process=True)
+                        for delta_txt in formatter.pop_live_deltas():
+                            active.publish(
+                                {
+                                    "type": "assistant_delta",
+                                    "data": redactor.redact(delta_txt),
+                                    "turn": active.turn,
+                                }
+                            )
+                        for ev in evs:
+                            active.emit_event(
+                                ev_fh,
+                                ev["kind"],
+                                ev["text"],
+                                data=ev.get("data"),
+                                redactor=redactor,
+                            )
+                        await _maybe_persist_session()
                     else:
-                        rendered = decoded
-                    if rendered:
-                        active.emit_output(log_fh, redactor.redact(rendered), from_process=True)
+                        redacted = redactor.redact(decoded)
+                        active.emit_output(log_fh, redacted, from_process=True)
                 if formatter is not None:
-                    rem = formatter.flush()
+                    rem, evs = formatter.flush_rich()
                     if rem:
                         active.emit_output(log_fh, redactor.redact(rem), from_process=True)
+                    for ev in evs:
+                        active.emit_event(
+                            ev_fh,
+                            ev["kind"],
+                            ev["text"],
+                            data=ev.get("data"),
+                            redactor=redactor,
+                        )
+                    await _maybe_persist_session()
 
             try:
                 await asyncio.wait_for(_pump(), timeout=timeout_seconds)
@@ -448,6 +950,12 @@ class RunOrchestrator:
                 await self._terminate_pg(proc.pid)
                 msg = f"\n[agent-hub error] Run timed out after {timeout_seconds}s and was terminated\n"
                 active.emit_output(log_fh, msg)
+                active.emit_event(
+                    ev_fh,
+                    "error",
+                    f"Run timed out after {timeout_seconds}s and was terminated",
+                    redactor=redactor,
+                )
                 return 124
 
     async def _run_pty(

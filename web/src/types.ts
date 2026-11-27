@@ -9,7 +9,13 @@ export type DriftStatus =
   | "untracked";
 export type IsolationMode = "direct" | "worktree";
 export type ExecMode = "stream" | "pty";
-export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_input"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
 export type TargetConvention = "agents" | "claude" | "both";
 
 export interface RepoInfo {
@@ -146,6 +152,26 @@ export interface HealthStatus {
   service_status: ServiceStatusInfo | null;
 }
 
+export interface RunEvent {
+  seq: number;
+  ts: string;
+  turn: number;
+  kind:
+    | "lifecycle"
+    | "user"
+    | "session"
+    | "thinking"
+    | "assistant"
+    | "tool_start"
+    | "tool_end"
+    | "usage"
+    | "error"
+    | "result"
+    | "raw";
+  text: string;
+  data: Record<string, unknown>;
+}
+
 export interface RunRecord {
   id: string;
   asset_id: string | null;
@@ -166,6 +192,11 @@ export interface RunRecord {
   log_path: string;
   artifact_dir: string;
   langfuse_url: string | null;
+  session_id: string | null;
+  turn_count: number;
+  awaiting_input_prompt: string | null;
+  total_tokens: number | null;
+  total_cost_usd: number | null;
   started_at: string;
   finished_at: string | null;
 }

@@ -38,6 +38,8 @@ class ExecutionPlan:
     engine_cwd: Path | None = None
     timeout_seconds: int = 1800
     stream_format: str = "text"
+    keep_session_open: bool = False
+    initial_prompt_display: str = ""
     resolved_inputs: dict[str, Any] = field(default_factory=dict)
 
 
@@ -55,6 +57,9 @@ class CliDriverSpec:
     stream_args: list[str]
     pty_args: list[str]
     auto_approve_args: list[str] = field(default_factory=list)
+    resume_args: list[str] = field(default_factory=list)
+    add_dir_flag: str | None = None
+    model_flag: str | None = None
     version_args: list[str] = field(default_factory=lambda: ["--version"])
     stream_format: str = "text"
 
@@ -67,6 +72,9 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         stream_args=["--output-format", "stream-json", "-p", "{{prompt}}"],
         pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
+        resume_args=["--conversation", "{{session_id}}"],
+        add_dir_flag="--add-dir",
+        model_flag="--model",
         stream_format="stream-json",
     ),
     CliDriverSpec(
@@ -76,6 +84,9 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         stream_args=["-o", "stream-json", "-p", "{{prompt}}"],
         pty_args=["-i", "{{prompt}}"],
         auto_approve_args=["--yolo"],
+        resume_args=["--resume", "{{session_id}}"],
+        add_dir_flag="--include-directories",
+        model_flag="--model",
         stream_format="stream-json",
     ),
     CliDriverSpec(
@@ -85,6 +96,9 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         stream_args=["--verbose", "--output-format", "stream-json", "-p", "{{prompt}}"],
         pty_args=["{{prompt}}"],
         auto_approve_args=["--dangerously-skip-permissions"],
+        resume_args=["--resume", "{{session_id}}"],
+        add_dir_flag="--add-dir",
+        model_flag="--model",
         stream_format="stream-json",
     ),
     CliDriverSpec(
@@ -94,6 +108,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         stream_args=["exec", "{{prompt}}"],
         pty_args=[],
         auto_approve_args=["--full-auto"],
+        model_flag="--model",
     ),
     CliDriverSpec(
         id="opencode",
@@ -101,6 +116,7 @@ DEFAULT_CLI_DRIVERS: list[CliDriverSpec] = [
         binary="opencode",
         stream_args=["run", "{{prompt}}"],
         pty_args=[],
+        model_flag="--model",
     ),
 ]
 
@@ -121,6 +137,9 @@ def load_cli_drivers(config: HubConfig) -> list[CliDriverSpec]:
                         stream_args=[str(a) for a in item.get("stream_args", ["{{prompt}}"])],
                         pty_args=[str(a) for a in item.get("pty_args", [])],
                         auto_approve_args=[str(a) for a in item.get("auto_approve_args", [])],
+                        resume_args=[str(a) for a in item.get("resume_args", [])],
+                        add_dir_flag=str(item["add_dir_flag"]) if item.get("add_dir_flag") else None,
+                        model_flag=str(item["model_flag"]) if item.get("model_flag") else None,
                         version_args=[str(a) for a in item.get("version_args", ["--version"])],
                         stream_format=str(item.get("stream_format", "text")),
                     )
@@ -258,10 +277,52 @@ def build_cli_engine_plan(
     )
 
 
+def _collect_extra_dirs(
+    asset: AssetInfo | None,
+    ephemeral_assets: list[AssetInfo],
+    *,
+    work_dir: Path,
+    artifact_dir: Path | None = None,
+) -> list[Path]:
+    """Collect external directories (skills, subagents, instructions, artifacts) to expose via --add-dir."""
+    dirs: list[Path] = []
+    seen: set[Path] = {work_dir.resolve()}
+
+    def _add(p: Path | None) -> None:
+        if p is None:
+            return
+        resolved = p.resolve()
+        if resolved.is_file():
+            resolved = resolved.parent
+        if not resolved.is_dir():
+            return
+        if resolved in seen:
+            return
+        # Skip if already inside work_dir
+        try:
+            resolved.relative_to(work_dir.resolve())
+            return
+        except ValueError:
+            pass
+        seen.add(resolved)
+        dirs.append(resolved)
+
+    if asset is not None:
+        _add(Path(asset.path))
+    for ep in ephemeral_assets:
+        _add(Path(ep.path))
+    if artifact_dir is not None:
+        _add(artifact_dir)
+    return dirs
+
+
 def _compose_coding_prompt(
     asset: AssetInfo | None,
     ephemeral_assets: list[AssetInfo],
     user_prompt: str,
+    *,
+    artifact_dir: Path | None = None,
+    interactive_session: bool = False,
 ) -> str:
     sections: list[str] = []
     if asset is not None and asset.kind == "subagent":
@@ -273,12 +334,38 @@ def _compose_coding_prompt(
         skill_md = Path(asset.path) / "SKILL.md"
         if skill_md.is_file():
             sections.append(
-                f"Use the skill '{asset.name}' defined at {skill_md} to perform this task."
+                f"Use the skill '{asset.name}' defined at {skill_md} (directory: {asset.path}) to perform this task. "
+                "Read SKILL.md thoroughly before taking action."
+            )
+    elif asset is not None and asset.kind == "instruction":
+        p = Path(asset.path)
+        if p.is_file():
+            body = p.read_text(encoding="utf-8", errors="ignore").strip()
+            sections.append(
+                f"Follow the repository instruction rules from '{asset.name}' ({p}):\n\n{body}"
             )
 
     if ephemeral_assets:
-        names = ", ".join(f"{a.name} ({a.kind})" for a in ephemeral_assets)
-        sections.append(f"Additional attached workspace assets available: {names}.")
+        lines = [
+            f"- {a.name} ({a.kind}): {a.path}"
+            for a in ephemeral_assets
+        ]
+        sections.append("Additional attached workspace assets available:\n" + "\n".join(lines))
+
+    if artifact_dir is not None:
+        sections.append(
+            f"Run artifact output directory: {artifact_dir}\n"
+            "Save any generated reports, patches, SARIF files, or deliverables into this directory "
+            "so they appear in Agent Hub's Artifacts tab for inspection and download."
+        )
+
+    if interactive_session:
+        sections.append(
+            "Interactive session note: You are running inside an Agent Hub multi-turn session. "
+            "If you need clarification, missing parameters, choices, or user confirmation before proceeding, "
+            "ask clear, concise questions (with numbered options when helpful) in your response and stop. "
+            "The user will reply directly in this session with your full conversation context preserved."
+        )
 
     if user_prompt.strip():
         sections.append(f"Task:\n{user_prompt.strip()}")
@@ -295,6 +382,7 @@ def build_coding_cli_plan(
     req: RunRequest,
     *,
     work_dir: Path,
+    artifact_dir: Path | None = None,
 ) -> ExecutionPlan:
     drivers = {d.id: d for d in load_cli_drivers(config)}
     available = [info for info in detect_coding_clis(config) if info.available]
@@ -316,7 +404,13 @@ def build_coding_cli_plan(
 
     exec_mode: ExecMode = req.exec_mode or "stream"
     isolation_mode: IsolationMode = req.isolation_mode or "worktree"
-    prompt = _compose_coding_prompt(asset, ephemeral_assets, req.prompt)
+    prompt = _compose_coding_prompt(
+        asset,
+        ephemeral_assets,
+        req.prompt,
+        artifact_dir=artifact_dir,
+        interactive_session=bool(req.keep_session_open and exec_mode == "stream"),
+    )
 
     template_args = drv.pty_args if exec_mode == "pty" else drv.stream_args
     # In PTY mode with an empty prompt, omit prompt flags so CLI opens a clean interactive REPL
@@ -324,8 +418,28 @@ def build_coding_cli_plan(
         rendered_args: list[str] = []
     else:
         rendered_args = [_render_token(tok, {"prompt": prompt}) for tok in template_args]
-    prefix_args = list(drv.auto_approve_args) if req.auto_approve else []
+
+    prefix_args: list[str] = []
+    if req.auto_approve:
+        prefix_args.extend(drv.auto_approve_args)
+    if req.model and drv.model_flag:
+        prefix_args.extend([drv.model_flag, req.model])
+    if drv.add_dir_flag:
+        for extra_dir in _collect_extra_dirs(
+            asset, ephemeral_assets, work_dir=work_dir, artifact_dir=artifact_dir
+        ):
+            prefix_args.extend([drv.add_dir_flag, str(extra_dir)])
+
     argv = [exe] + prefix_args + rendered_args
+
+    resolved_inputs: dict[str, Any] = {
+        "prompt": req.prompt,
+        "runner_cli": drv.id,
+        "auto_approve": req.auto_approve,
+        "keep_session_open": req.keep_session_open,
+    }
+    if req.model:
+        resolved_inputs["model"] = req.model
 
     return ExecutionPlan(
         asset_name=asset.name if asset else f"Coding Task ({drv.id})",
@@ -338,9 +452,65 @@ def build_coding_cli_plan(
         load_engine_dotenv=False,
         load_target_dotenv=req.load_target_dotenv,
         stream_format=drv.stream_format if exec_mode == "stream" else "text",
-        resolved_inputs={
-            "prompt": req.prompt,
-            "runner_cli": drv.id,
-            "auto_approve": req.auto_approve,
-        },
+        keep_session_open=bool(req.keep_session_open and exec_mode == "stream"),
+        initial_prompt_display=req.prompt.strip() or (f"Run {asset.name}" if asset else ""),
+        resolved_inputs=resolved_inputs,
     )
+
+
+def build_coding_cli_followup_plan(
+    config: HubConfig,
+    *,
+    runner_cli: str,
+    message: str,
+    work_dir: Path,
+    session_id: str | None = None,
+    auto_approve: bool = False,
+    model: str | None = None,
+    extra_dirs: list[Path] | None = None,
+    transcript_context: str = "",
+) -> tuple[list[str], str, bool]:
+    """Build argv for a follow-up user turn on an existing coding-CLI run.
+
+    Returns `(argv, stream_format, used_native_resume)`.
+    """
+    drivers = {d.id: d for d in load_cli_drivers(config)}
+    if runner_cli not in drivers:
+        raise ValueError(f"Unknown coding CLI runner: '{runner_cli}'")
+    drv = drivers[runner_cli]
+    exe = shutil.which(drv.binary)
+    if exe is None:
+        raise ValueError(f"Coding CLI '{drv.binary}' is not installed or not on PATH")
+
+    prefix_args: list[str] = []
+    if auto_approve:
+        prefix_args.extend(drv.auto_approve_args)
+    if model and drv.model_flag:
+        prefix_args.extend([drv.model_flag, model])
+    if drv.add_dir_flag and extra_dirs:
+        seen: set[Path] = {work_dir.resolve()}
+        for d in extra_dirs:
+            res = d.resolve()
+            if res.is_file():
+                res = res.parent
+            if res.is_dir() and res not in seen:
+                seen.add(res)
+                prefix_args.extend([drv.add_dir_flag, str(res)])
+
+    used_native_resume = bool(session_id and drv.resume_args)
+    if used_native_resume:
+        resume_rendered = [_render_token(tok, {"session_id": session_id}) for tok in drv.resume_args]
+        prefix_args.extend(resume_rendered)
+        effective_prompt = message
+    else:
+        if transcript_context.strip():
+            effective_prompt = (
+                "Continue the previous Agent Hub session with the following prior context:\n\n"
+                f"{transcript_context.strip()}\n\n---\n\n"
+                f"User follow-up input:\n{message}"
+            )
+        else:
+            effective_prompt = message
+
+    rendered_args = [_render_token(tok, {"prompt": effective_prompt}) for tok in drv.stream_args]
+    return [exe] + prefix_args + rendered_args, drv.stream_format, used_native_resume

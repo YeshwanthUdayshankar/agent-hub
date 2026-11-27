@@ -30,6 +30,7 @@ from agent_hub.models import (
     AttachAssetRequest,
     BootstrapRepoRequest,
     HealthStatus,
+    RunInputRequest,
     RunRequest,
     ScheduleCreateRequest,
     ScheduleUpdateRequest,
@@ -70,8 +71,6 @@ def _find_web_dist() -> Path | None:
 
 def create_app(config: HubConfig) -> FastAPI:
     db = HubDatabase(config.db_path)
-    orchestrator = RunOrchestrator(config, db)
-    scheduler = ScheduleRunner(db, orchestrator)
     csrf_token = secrets.token_urlsafe(24)
     event_subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()
     scan_lock = asyncio.Lock()
@@ -83,6 +82,9 @@ def create_app(config: HubConfig) -> FastAPI:
             except asyncio.QueueFull:
                 pass
 
+    orchestrator = RunOrchestrator(config, db, on_run_event=broadcast_event)
+    scheduler = ScheduleRunner(db, orchestrator)
+
     async def do_scan() -> dict[str, int]:
         async with scan_lock:
             repos, assets = await asyncio.to_thread(scan_workspace, config)
@@ -93,6 +95,7 @@ def create_app(config: HubConfig) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await db.connect()
+        await orchestrator.reconcile_orphaned_runs()
         await do_scan()
         loop = asyncio.get_running_loop()
         watcher = WorkspaceWatcher(config, loop, do_scan)
@@ -510,6 +513,33 @@ def create_app(config: HubConfig) -> FastAPI:
         content = lp.read_text(encoding="utf-8", errors="replace") if lp.is_file() else ""
         return PlainTextResponse(content)
 
+    @app.get("/api/runs/{run_id}/events")
+    async def get_run_events(run_id: str):
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return orchestrator.read_events(run)
+
+    @app.post("/api/runs/{run_id}/input")
+    async def post_run_input(run_id: str, req: RunInputRequest):
+        try:
+            return await orchestrator.send_input(
+                run_id, req.message, auto_approve=req.auto_approve
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/finish")
+    async def post_finish_run_session(run_id: str):
+        try:
+            return await orchestrator.finish_session(run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel_run(run_id: str):
         ok = await orchestrator.cancel_run(run_id)
@@ -643,6 +673,16 @@ def create_app(config: HubConfig) -> FastAPI:
                 if existing:
                     await websocket.send_json({"type": "replay", "data": existing})
 
+            existing_events = orchestrator.read_events(run)
+            replayed_seq = existing_events[-1].seq if existing_events else 0
+            if existing_events:
+                await websocket.send_json(
+                    {
+                        "type": "replay_events",
+                        "events": [e.model_dump() for e in existing_events],
+                    }
+                )
+
             if active is None:
                 latest = await db.get_run(run_id)
                 await websocket.send_json(
@@ -650,6 +690,7 @@ def create_app(config: HubConfig) -> FastAPI:
                         "type": "exit",
                         "status": latest.status if latest else run.status,
                         "exit_code": latest.exit_code if latest else run.exit_code,
+                        "session_id": latest.session_id if latest else run.session_id,
                     }
                 )
                 return
@@ -668,6 +709,12 @@ def create_app(config: HubConfig) -> FastAPI:
                         data = data[replay_len - start_offset :]
                         event = {**event, "data": data}
                     replay_len = end_offset
+                elif event.get("type") == "event" and isinstance(event.get("event"), dict):
+                    seq = event["event"].get("seq")
+                    if isinstance(seq, int):
+                        if seq <= replayed_seq:
+                            continue
+                        replayed_seq = seq
                 await websocket.send_json(event)
         except WebSocketDisconnect:
             pass

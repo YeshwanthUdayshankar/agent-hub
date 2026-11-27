@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS runs (
   log_path TEXT NOT NULL,
   artifact_dir TEXT NOT NULL,
   langfuse_url TEXT,
+  session_id TEXT,
+  turn_count INTEGER NOT NULL DEFAULT 1,
+  awaiting_input_prompt TEXT,
+  total_tokens INTEGER,
+  total_cost_usd REAL,
   started_at TEXT NOT NULL,
   finished_at TEXT
 );
@@ -156,6 +161,19 @@ class HubDatabase:
             )
         if "template_id" not in cols:
             await self._conn.execute("ALTER TABLE schedules ADD COLUMN template_id TEXT")
+
+        run_cur = await self._conn.execute("PRAGMA table_info(runs)")
+        run_cols = {r["name"] for r in await run_cur.fetchall()}
+        if "session_id" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN session_id TEXT")
+        if "turn_count" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 1")
+        if "awaiting_input_prompt" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN awaiting_input_prompt TEXT")
+        if "total_tokens" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN total_tokens INTEGER")
+        if "total_cost_usd" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN total_cost_usd REAL")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -408,8 +426,9 @@ class HubDatabase:
               id, asset_id, asset_name, adapter, runner_cli, target_repo_id, target_path,
               isolation_mode, worktree_path, worktree_branch, exec_mode, status,
               command_argv_json, inputs_json, env_profile, exit_code, log_path,
-              artifact_dir, langfuse_url, started_at, finished_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              artifact_dir, langfuse_url, session_id, turn_count, awaiting_input_prompt,
+              total_tokens, total_cost_usd, started_at, finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run.id,
@@ -431,6 +450,11 @@ class HubDatabase:
                 run.log_path,
                 run.artifact_dir,
                 run.langfuse_url,
+                run.session_id,
+                run.turn_count,
+                run.awaiting_input_prompt,
+                run.total_tokens,
+                run.total_cost_usd,
                 run.started_at,
                 run.finished_at,
             ),
@@ -444,9 +468,17 @@ class HubDatabase:
         status: str | None = None,
         exit_code: int | None = None,
         finished_at: str | None = None,
+        clear_finished_at: bool = False,
         worktree_path: str | None = None,
         worktree_branch: str | None = None,
         langfuse_url: str | None = None,
+        session_id: str | None = None,
+        turn_count: int | None = None,
+        awaiting_input_prompt: str | None = None,
+        clear_awaiting_input_prompt: bool = False,
+        total_tokens: int | None = None,
+        total_cost_usd: float | None = None,
+        command_argv: list[str] | None = None,
     ) -> None:
         updates: list[str] = []
         params: list[Any] = []
@@ -456,7 +488,9 @@ class HubDatabase:
         if exit_code is not None:
             updates.append("exit_code = ?")
             params.append(exit_code)
-        if finished_at is not None:
+        if clear_finished_at:
+            updates.append("finished_at = NULL")
+        elif finished_at is not None:
             updates.append("finished_at = ?")
             params.append(finished_at)
         if worktree_path is not None:
@@ -468,6 +502,26 @@ class HubDatabase:
         if langfuse_url is not None:
             updates.append("langfuse_url = ?")
             params.append(langfuse_url)
+        if session_id is not None:
+            updates.append("session_id = ?")
+            params.append(session_id)
+        if turn_count is not None:
+            updates.append("turn_count = ?")
+            params.append(turn_count)
+        if clear_awaiting_input_prompt:
+            updates.append("awaiting_input_prompt = NULL")
+        elif awaiting_input_prompt is not None:
+            updates.append("awaiting_input_prompt = ?")
+            params.append(awaiting_input_prompt)
+        if total_tokens is not None:
+            updates.append("total_tokens = ?")
+            params.append(total_tokens)
+        if total_cost_usd is not None:
+            updates.append("total_cost_usd = ?")
+            params.append(total_cost_usd)
+        if command_argv is not None:
+            updates.append("command_argv_json = ?")
+            params.append(json.dumps(command_argv))
         if not updates:
             return
         params.append(run_id)
@@ -495,6 +549,11 @@ class HubDatabase:
             log_path=r["log_path"],
             artifact_dir=r["artifact_dir"],
             langfuse_url=r["langfuse_url"],
+            session_id=r["session_id"],
+            turn_count=int(r["turn_count"]) if r["turn_count"] is not None else 1,
+            awaiting_input_prompt=r["awaiting_input_prompt"],
+            total_tokens=r["total_tokens"],
+            total_cost_usd=r["total_cost_usd"],
             started_at=r["started_at"],
             finished_at=r["finished_at"],
         )

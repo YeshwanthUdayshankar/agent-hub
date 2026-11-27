@@ -8,6 +8,7 @@ import type {
   IsolationMode,
   LinkMode,
   RepoInfo,
+  RunEvent,
   RunRecord,
   ScheduleRecord,
   TargetConvention,
@@ -180,10 +181,19 @@ export const api = {
   runDetail: (id: string) =>
     request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
   runLog: (id: string) => request<string>(`/api/runs/${id}/log`),
+  runEvents: (id: string) => request<RunEvent[]>(`/api/runs/${id}/events`),
+  sendRunInput: (id: string, payload: { message: string; auto_approve?: boolean | null }) =>
+    request<RunRecord>(`/api/runs/${id}/input`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  finishRunSession: (id: string) =>
+    request<RunRecord>(`/api/runs/${id}/finish`, { method: "POST" }),
   startRun: (payload: {
     asset_id?: string | null;
     adapter: "cli-engine" | "coding-cli";
     runner_cli?: string | null;
+    model?: string | null;
     target_repo_id?: string | null;
     target_path?: string | null;
     prompt?: string;
@@ -194,6 +204,7 @@ export const api = {
     env_profile?: string | null;
     load_target_dotenv?: boolean;
     auto_approve?: boolean;
+    keep_session_open?: boolean;
   }) =>
     request<RunRecord>("/api/runs", {
       method: "POST",

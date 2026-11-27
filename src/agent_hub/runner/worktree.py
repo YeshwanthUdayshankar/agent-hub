@@ -7,6 +7,8 @@ from pathlib import Path
 
 from agent_hub.models import AssetInfo, WorktreeDiffInfo
 
+EPHEMERAL_MARKER_FILE = "agent-hub-ephemeral.txt"
+
 
 class WorktreeError(RuntimeError):
     """Raised when git worktree setup, diff, or apply fails."""
@@ -26,6 +28,43 @@ def _git(cwd: Path, args: list[str], *, check: bool = True) -> subprocess.Comple
     return proc
 
 
+def _resolve_git_dir(work_dir: Path) -> Path | None:
+    if not is_git_repo(work_dir):
+        return None
+    proc = _git(work_dir, ["rev-parse", "--git-dir"], check=False)
+    if proc.returncode != 0:
+        return None
+    git_dir = Path(proc.stdout.strip())
+    if not git_dir.is_absolute():
+        git_dir = (work_dir / git_dir).resolve()
+    return git_dir
+
+
+def _load_ephemeral_prefixes(work_dir: Path) -> list[str]:
+    git_dir = _resolve_git_dir(work_dir)
+    if git_dir is None:
+        return []
+    marker = git_dir / EPHEMERAL_MARKER_FILE
+    if not marker.is_file():
+        return []
+    try:
+        return [
+            ln.strip().rstrip("/")
+            for ln in marker.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+    except OSError:
+        return []
+
+
+def _is_ephemeral_relpath(rel: str, prefixes: list[str]) -> bool:
+    norm = rel.strip().strip('"').rstrip("/")
+    for pref in prefixes:
+        if norm == pref or norm.startswith(pref + "/"):
+            return True
+    return False
+
+
 def is_git_repo(path: Path) -> bool:
     if not (path / ".git").exists():
         return False
@@ -36,6 +75,13 @@ def is_git_repo(path: Path) -> bool:
 def has_commits(path: Path) -> bool:
     res = _git(path, ["rev-parse", "--verify", "HEAD"], check=False)
     return res.returncode == 0
+
+
+def is_git_dirty(path: Path) -> bool:
+    if not is_git_repo(path):
+        return False
+    res = _git(path, ["status", "--porcelain"], check=False)
+    return res.returncode == 0 and bool(res.stdout.strip())
 
 
 def create_worktree(target_repo: Path, worktrees_dir: Path, run_id: str) -> tuple[Path, str]:
@@ -52,9 +98,9 @@ def create_worktree(target_repo: Path, worktrees_dir: Path, run_id: str) -> tupl
 
 
 def stage_ephemeral_assets(work_dir: Path, assets: list[AssetInfo]) -> list[Path]:
-    """Temporarily stage skills/subagents inside a worktree and exclude them via .git/info/exclude."""
+    """Temporarily stage skills/subagents inside a worktree and record them so diff/apply ignores them."""
     staged: list[Path] = []
-    exclude_entries: list[str] = []
+    staged_relpaths: list[str] = []
     for asset in assets:
         src = Path(asset.path)
         if not src.exists():
@@ -67,7 +113,7 @@ def stage_ephemeral_assets(work_dir: Path, assets: list[AssetInfo]) -> list[Path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(str(src.resolve()), str(dest))
                 staged.append(dest)
-                exclude_entries.append((rel_parent / src.name).as_posix())
+                staged_relpaths.append((rel_parent / src.name).as_posix())
         elif asset.kind == "subagent":
             for rel_parent in (Path(".claude/agents"), Path(".agents/agents")):
                 dest = work_dir / rel_parent / src.name
@@ -76,21 +122,16 @@ def stage_ephemeral_assets(work_dir: Path, assets: list[AssetInfo]) -> list[Path
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(str(src.resolve()), str(dest))
                 staged.append(dest)
-                exclude_entries.append((rel_parent / src.name).as_posix())
+                staged_relpaths.append((rel_parent / src.name).as_posix())
 
-    if exclude_entries and is_git_repo(work_dir):
-        git_dir_proc = _git(work_dir, ["rev-parse", "--git-dir"], check=False)
-        if git_dir_proc.returncode == 0:
-            git_dir = Path(git_dir_proc.stdout.strip())
-            if not git_dir.is_absolute():
-                git_dir = (work_dir / git_dir).resolve()
-            exclude_file = git_dir / "info" / "exclude"
-            exclude_file.parent.mkdir(parents=True, exist_ok=True)
-            existing = exclude_file.read_text(encoding="utf-8") if exclude_file.is_file() else ""
-            additions = [e for e in exclude_entries if e not in existing]
+    if staged_relpaths:
+        git_dir = _resolve_git_dir(work_dir)
+        if git_dir is not None:
+            marker = git_dir / EPHEMERAL_MARKER_FILE
+            existing = set(_load_ephemeral_prefixes(work_dir))
+            additions = [p for p in staged_relpaths if p not in existing]
             if additions:
-                with exclude_file.open("a", encoding="utf-8") as fh:
-                    fh.write("\n# agent-hub ephemeral assets\n")
+                with marker.open("a", encoding="utf-8") as fh:
                     for entry in additions:
                         fh.write(f"{entry}\n")
     return staged
@@ -100,18 +141,28 @@ def get_worktree_diff(run_id: str, worktree_path: Path | None, branch: str | Non
     if worktree_path is None or not worktree_path.is_dir():
         return WorktreeDiffInfo(run_id=run_id, worktree_path=None, branch=branch)
 
-    status_proc = _git(worktree_path, ["status", "--porcelain"], check=False)
+    ephemeral_prefixes = _load_ephemeral_prefixes(worktree_path)
+
+    status_proc = _git(worktree_path, ["status", "--porcelain", "--untracked-files=all"], check=False)
     status_lines = [ln for ln in status_proc.stdout.splitlines() if ln.strip()]
-    changed_files = [ln[3:].strip() for ln in status_lines]
+    changed_files: list[str] = []
+    for ln in status_lines:
+        rel = ln[3:].strip().strip('"')
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip().strip('"')
+        if not _is_ephemeral_relpath(rel, ephemeral_prefixes):
+            changed_files.append(rel)
 
     diff_proc = _git(worktree_path, ["diff", "HEAD"], check=False)
     diff_text = diff_proc.stdout
 
-    # Include untracked files as synthetic unified diff blocks
+    # Include untracked files (excluding staged ephemeral assets) as synthetic unified diff blocks
     untracked = _git(worktree_path, ["ls-files", "--others", "--exclude-standard"], check=False)
     for rel in [ln.strip() for ln in untracked.stdout.splitlines() if ln.strip()]:
+        if _is_ephemeral_relpath(rel, ephemeral_prefixes):
+            continue
         fpath = worktree_path / rel
-        if fpath.is_file() and fpath.stat().st_size <= 256_000:
+        if fpath.is_file() and not fpath.is_symlink() and fpath.stat().st_size <= 256_000:
             try:
                 content = fpath.read_text(encoding="utf-8", errors="replace")
                 lines = content.splitlines()
@@ -138,31 +189,36 @@ def get_worktree_diff(run_id: str, worktree_path: Path | None, branch: str | Non
 
 
 def apply_worktree_changes(target_repo: Path, worktree_path: Path) -> list[str]:
-    """Copy modified & new files from worktree back into target_repo safely."""
+    """Copy modified & new files from worktree back into target_repo safely (excluding ephemeral assets)."""
     if not worktree_path.is_dir():
         raise WorktreeError("Worktree no longer exists")
     if not target_repo.is_dir():
         raise WorktreeError("Target repository does not exist")
 
-    status_proc = _git(worktree_path, ["status", "--porcelain"])
+    ephemeral_prefixes = _load_ephemeral_prefixes(worktree_path)
+    status_proc = _git(worktree_path, ["status", "--porcelain", "--untracked-files=all"])
     applied: list[str] = []
     for line in status_proc.stdout.splitlines():
         if not line.strip():
             continue
         code = line[:2]
-        rel = line[3:].strip()
+        rel = line[3:].strip().strip('"')
         if " -> " in rel:
-            old_rel, rel = rel.split(" -> ", 1)
+            old_rel, rel = [p.strip().strip('"') for p in rel.split(" -> ", 1)]
+            if _is_ephemeral_relpath(rel, ephemeral_prefixes):
+                continue
             old_target = target_repo / old_rel
             if old_target.exists():
                 old_target.unlink()
+        if _is_ephemeral_relpath(rel, ephemeral_prefixes):
+            continue
         src = worktree_path / rel
         dst = target_repo / rel
         if "D" in code and not src.exists():
             if dst.exists():
                 dst.unlink()
             applied.append(f"deleted: {rel}")
-        elif src.is_file():
+        elif src.is_file() and not src.is_symlink():
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             applied.append(f"updated: {rel}")

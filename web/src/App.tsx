@@ -71,6 +71,9 @@ export function App() {
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
+  const [runStatusFilter, setRunStatusFilter] = useState<
+    "all" | "active" | "awaiting_input" | "failed" | "succeeded"
+  >("all");
   const [groupDuplicates, setGroupDuplicates] = useState(true);
   const [scanning, setScanning] = useState(false);
 
@@ -192,7 +195,33 @@ export function App() {
     return byKind;
   }, [canonicalAssets]);
 
-  const activeRunsCount = runs.filter((r) => r.status === "running" || r.status === "queued").length;
+  const activeRunsCount = runs.filter(
+    (r) => r.status === "running" || r.status === "queued" || r.status === "awaiting_input"
+  ).length;
+  const awaitingInputCount = runs.filter((r) => r.status === "awaiting_input").length;
+  const filteredRuns = useMemo(() => {
+    return runs.filter((r) => {
+      if (runStatusFilter === "active") {
+        if (r.status !== "running" && r.status !== "queued" && r.status !== "awaiting_input") return false;
+      } else if (runStatusFilter === "awaiting_input") {
+        if (r.status !== "awaiting_input") return false;
+      } else if (runStatusFilter === "failed") {
+        if (r.status !== "failed" && r.status !== "cancelled") return false;
+      } else if (runStatusFilter === "succeeded") {
+        if (r.status !== "succeeded") return false;
+      }
+      if (query.trim()) {
+        const q = query.toLowerCase();
+        return (
+          r.asset_name.toLowerCase().includes(q) ||
+          r.target_path.toLowerCase().includes(q) ||
+          r.id.toLowerCase().includes(q) ||
+          (r.runner_cli || "").toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [runs, runStatusFilter, query]);
 
   const filteredCatalogItems = useMemo(() => {
     const kindMap: Partial<Record<Section, string>> = {
@@ -314,7 +343,9 @@ export function App() {
                 {item.count !== undefined && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                      item.id === "runs" && activeRunsCount > 0
+                      item.id === "runs" && awaitingInputCount > 0
+                        ? "bg-violet-500/25 text-violet-200"
+                        : item.id === "runs" && activeRunsCount > 0
                         ? "bg-emerald-500/20 text-emerald-300"
                         : "bg-slate-800 text-slate-400"
                     }`}
@@ -836,14 +867,12 @@ export function App() {
                             <Link2 className="h-3.5 w-3.5" /> Attach to Repos
                           </button>
                         )}
-                        {selectedAsset.kind !== "instruction" && (
-                          <button
-                            onClick={() => setRunModalCtx({ asset: selectedAsset })}
-                            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                          >
-                            <Play className="h-3.5 w-3.5" /> Run...
-                          </button>
-                        )}
+                        <button
+                          onClick={() => setRunModalCtx({ asset: selectedAsset })}
+                          className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                        >
+                          <Play className="h-3.5 w-3.5" /> Run...
+                        </button>
                       </div>
                     </div>
 
@@ -1184,82 +1213,136 @@ export function App() {
               </div>
             </div>
           ) : section === "runs" ? (
-            <div className="space-y-2.5">
-              {runs.map((r) => {
-                const inputEntries = Object.entries(r.inputs || {}).filter(
-                  ([, v]) => v !== "" && v !== null && v !== undefined && v !== false
-                );
-                return (
-                  <button
-                    key={r.id}
-                    onClick={() => setSelectedRunId(r.id)}
-                    className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3 text-left transition hover:border-sky-500/50"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">{r.asset_name}</span>
-                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-                          {r.adapter}
-                        </span>
-                        {r.runner_cli && r.adapter === "coding-cli" && (
-                          <span className="rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] text-indigo-300">
-                            {r.runner_cli}
-                          </span>
-                        )}
-                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
-                          {r.isolation_mode}
-                        </span>
-                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
-                          {r.exec_mode}
-                        </span>
-                        {r.env_profile && (
-                          <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
-                            env={r.env_profile}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 font-mono text-xs text-slate-400">
-                        {r.id} · {r.target_path} · {new Date(r.started_at).toLocaleString()}
-                      </div>
-                      {inputEntries.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-1.5">
-                          {inputEntries.map(([k, v]) => {
-                            const str = String(v);
-                            const display = str.length > 80 ? `${str.slice(0, 77)}...` : str;
-                            return (
-                              <span
-                                key={k}
-                                title={`${k}=${str}`}
-                                className="max-w-md truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
-                              >
-                                <span className="text-sky-400">{k}</span>={display}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                        r.status === "succeeded"
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : r.status === "failed"
-                          ? "bg-rose-500/15 text-rose-300"
-                          : r.status === "cancelled"
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "bg-sky-500/15 text-sky-300"
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: `All (${runs.length})` },
+                      {
+                        id: "awaiting_input",
+                        label: `Awaiting Input (${awaitingInputCount})`,
+                      },
+                      { id: "active", label: `Active (${activeRunsCount})` },
+                      {
+                        id: "failed",
+                        label: `Failed / Cancelled (${runs.filter((r) => r.status === "failed" || r.status === "cancelled").length})`,
+                      },
+                      {
+                        id: "succeeded",
+                        label: `Succeeded (${runs.filter((r) => r.status === "succeeded").length})`,
+                      },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      onClick={() => setRunStatusFilter(f.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                        runStatusFilter === f.id
+                          ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                          : "border-slate-800 bg-slate-900/50 text-slate-400 hover:text-slate-200"
                       }`}
                     >
-                      {r.status}
-                    </span>
-                  </button>
-                );
-              })}
-              {runs.length === 0 && (
-                <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-500">
-                  No runs recorded yet.
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
+
+              <div className="space-y-2.5">
+                {filteredRuns.map((r) => {
+                  const inputEntries = Object.entries(r.inputs || {}).filter(
+                    ([, v]) => v !== "" && v !== null && v !== undefined && v !== false
+                  );
+                  return (
+                    <button
+                      key={r.id}
+                      onClick={() => setSelectedRunId(r.id)}
+                      className={`flex w-full items-center justify-between gap-4 rounded-xl border px-4 py-3 text-left transition ${
+                        r.status === "awaiting_input"
+                          ? "border-violet-500/40 bg-violet-950/15 hover:border-violet-400"
+                          : "border-slate-800 bg-slate-900/50 hover:border-sky-500/50"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-white">{r.asset_name}</span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                            {r.adapter}
+                          </span>
+                          {r.runner_cli && r.adapter === "coding-cli" && (
+                            <span className="rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] text-indigo-300">
+                              {r.runner_cli}
+                            </span>
+                          )}
+                          {r.adapter === "coding-cli" && (
+                            <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                              Turn {r.turn_count}
+                            </span>
+                          )}
+                          {r.session_id && (
+                            <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                              ctx:{r.session_id.slice(0, 8)}
+                            </span>
+                          )}
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
+                            {r.isolation_mode}
+                          </span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                            {r.exec_mode}
+                          </span>
+                          {r.env_profile && (
+                            <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                              env={r.env_profile}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 font-mono text-xs text-slate-400">
+                          {r.id} · {r.target_path} · {new Date(r.started_at).toLocaleString()}
+                          {r.exit_code !== null ? ` · Exit ${r.exit_code}` : ""}
+                        </div>
+                        {inputEntries.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {inputEntries.map(([k, v]) => {
+                              const str = String(v);
+                              const display = str.length > 80 ? `${str.slice(0, 77)}...` : str;
+                              return (
+                                <span
+                                  key={k}
+                                  title={`${k}=${str}`}
+                                  className="max-w-md truncate rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300"
+                                >
+                                  <span className="text-sky-400">{k}</span>={display}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                          r.status === "succeeded"
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : r.status === "awaiting_input"
+                            ? "bg-violet-500/20 text-violet-200"
+                            : r.status === "failed"
+                            ? "bg-rose-500/15 text-rose-300"
+                            : r.status === "cancelled"
+                            ? "bg-amber-500/15 text-amber-300"
+                            : "bg-sky-500/15 text-sky-300"
+                        }`}
+                      >
+                        {r.status === "awaiting_input" ? "awaiting input" : r.status}
+                      </span>
+                    </button>
+                  );
+                })}
+                {filteredRuns.length === 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-500">
+                    No matching runs recorded yet.
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             /* Settings / Runners view */

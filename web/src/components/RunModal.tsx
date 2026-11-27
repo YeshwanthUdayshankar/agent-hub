@@ -39,7 +39,14 @@ export function RunModal({
   onTemplateSaved,
 }: Props) {
   const runnableAssets = useMemo(
-    () => assets.filter((a) => a.kind === "cli-engine" || a.kind === "skill" || a.kind === "subagent"),
+    () =>
+      assets.filter(
+        (a) =>
+          a.kind === "cli-engine" ||
+          a.kind === "skill" ||
+          a.kind === "subagent" ||
+          a.kind === "instruction"
+      ),
     [assets]
   );
 
@@ -80,6 +87,8 @@ export function RunModal({
   const [envProfile, setEnvProfile] = useState<string>("");
   const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
+  const [modelOverride, setModelOverride] = useState("");
+  const [keepSessionOpen, setKeepSessionOpen] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
@@ -167,6 +176,7 @@ export function RunModal({
         asset_id: selectedAssetId || null,
         adapter: isCliEngine ? "cli-engine" : "coding-cli",
         runner_cli: isCliEngine ? null : runnerCli,
+        model: !isCliEngine && modelOverride.trim() ? modelOverride.trim() : null,
         target_repo_id: targetRepoId || null,
         prompt,
         inputs: isCliEngine ? inputs : {},
@@ -176,6 +186,7 @@ export function RunModal({
         env_profile: envProfile || null,
         load_target_dotenv: loadTargetDotenv,
         auto_approve: isCliEngine ? false : autoApprove,
+        keep_session_open: !isCliEngine && execMode === "stream" ? keepSessionOpen : false,
       });
       onLaunched(run);
       onClose();
@@ -352,6 +363,18 @@ export function RunModal({
               </div>
 
               <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Model Override (optional)
+                </label>
+                <input
+                  value={modelOverride}
+                  onChange={(e) => setModelOverride(e.target.value)}
+                  placeholder="Leave blank for CLI default (e.g. sonnet, gemini-2.5-pro)"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">Task Prompt</label>
                 <textarea
                   rows={3}
@@ -467,23 +490,43 @@ export function RunModal({
           </div>
 
           {!isCliEngine && (
-            <label className="flex items-start gap-2 rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-2.5 text-xs text-amber-200 cursor-pointer">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={autoApprove}
-                onChange={(e) => setAutoApprove(e.target.checked)}
-              />
-              <div>
-                <div className="font-medium">
-                  Auto-approve tool permissions (headless mode)
+            <div className="space-y-2">
+              {execMode === "stream" && (
+                <label className="flex items-start gap-2 rounded-lg border border-sky-800/50 bg-sky-950/20 px-3 py-2.5 text-xs text-sky-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={keepSessionOpen}
+                    onChange={(e) => setKeepSessionOpen(e.target.checked)}
+                  />
+                  <div>
+                    <div className="font-medium">
+                      Multi-turn interactive session (keep context open for follow-up input)
+                    </div>
+                    <div className="text-[11px] text-sky-300/75">
+                      Pauses in <code className="font-mono">awaiting_input</code> after each turn so you can answer the agent&apos;s questions or give follow-up instructions while preserving its native conversation context &amp; worktree.
+                    </div>
+                  </div>
+                </label>
+              )}
+              <label className="flex items-start gap-2 rounded-lg border border-amber-800/50 bg-amber-950/20 px-3 py-2.5 text-xs text-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={autoApprove}
+                  onChange={(e) => setAutoApprove(e.target.checked)}
+                />
+                <div>
+                  <div className="font-medium">
+                    Auto-approve tool permissions (headless mode)
+                  </div>
+                  <div className="text-[11px] text-amber-300/75">
+                    Passes <code className="font-mono">--dangerously-skip-permissions</code> (agy/claude) or{" "}
+                    <code className="font-mono">--yolo</code> (gemini) so headless runs can execute shell commands and file edits without blocking on prompts. Recommended with <strong>Git Worktree</strong> isolation.
+                  </div>
                 </div>
-                <div className="text-[11px] text-amber-300/75">
-                  Passes <code className="font-mono">--dangerously-skip-permissions</code> (agy/claude) or{" "}
-                  <code className="font-mono">--yolo</code> (gemini) so headless runs can execute shell commands and file edits without blocking on prompts. Recommended with <strong>Git Worktree</strong> isolation.
-                </div>
-              </div>
-            </label>
+              </label>
+            </div>
           )}
 
           {templateSavedNotice && (

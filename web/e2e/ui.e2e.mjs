@@ -69,6 +69,75 @@ async function main() {
     "utf-8"
   );
 
+  // Mock coding CLI for Flow 12 (deterministic multi-turn context-preserving session E2E)
+  const mockCliStateDir = path.join(tmpBase, "mock-cli-state");
+  fs.mkdirSync(mockCliStateDir, { recursive: true });
+  const mockCliScript = path.join(tmpBase, "mock-agy.py");
+  fs.writeFileSync(
+    mockCliScript,
+    `#!${venvPython}
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if "--version" in args:
+    print("mock-agy 1.0.0-e2e")
+    sys.exit(0)
+
+conv_id = None
+prompt = ""
+i = 0
+while i < len(args):
+    if args[i] == "--conversation" and i + 1 < len(args):
+        conv_id = args[i + 1]
+        i += 2
+    elif args[i] == "-p" and i + 1 < len(args):
+        prompt = args[i + 1]
+        i += 2
+    else:
+        i += 1
+
+state_dir = Path(${JSON.stringify(mockCliStateDir)})
+if conv_id is None:
+    conv_id = "conv-e2e-ctx-999"
+    (state_dir / f"{conv_id}.json").write_text(json.dumps({"turn1": prompt}), encoding="utf-8")
+    print(json.dumps({"event": "init", "conversation_id": conv_id, "init": {"cwd": os.getcwd(), "permission_mode": "always-proceed", "tools": ["view_file", "write_to_file"]}}), flush=True)
+    print(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 1, "state": "ACTIVE", "step_type": "tool", "tool_name": "view_file", "tool_info": {"name": "view_file", "parameters": {"path": "hello.txt"}}}}), flush=True)
+    print(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "view_file", "duration_seconds": 0.04, "tool_info": {"name": "view_file", "output": "original line"}}}), flush=True)
+    print(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "I read the repo. Should I write a security summary file? Please confirm.", "duration_seconds": 0.1, "usage": {"input_tokens": 320, "output_tokens": 28, "total_tokens": 348}}}), flush=True)
+    print(json.dumps({"event": "result", "result": {"conversation_id": conv_id, "status": "SUCCESS", "response": "I read the repo. Should I write a security summary file? Please confirm.", "duration_seconds": 0.15, "num_turns": 1, "usage": {"input_tokens": 320, "output_tokens": 28, "total_tokens": 348}}}), flush=True)
+else:
+    prev = json.loads((state_dir / f"{conv_id}.json").read_text(encoding="utf-8"))
+    remembered = "sec-audit" in prev.get("turn1", "")
+    Path("e2e-agent-note.md").write_text(f"Confirmed: {prompt}\\n", encoding="utf-8")
+    art_dir = os.environ.get("AGENT_HUB_ARTIFACT_DIR")
+    if art_dir:
+        (Path(art_dir) / "agent-summary.md").write_text(f"# Agent Summary\\nInput: {prompt}\\n", encoding="utf-8")
+    print(json.dumps({"event": "init", "conversation_id": conv_id, "init": {"cwd": os.getcwd(), "permission_mode": "always-proceed", "tools": ["write_to_file"]}}), flush=True)
+    msg = f"Done! Applied user reply '{prompt}' with preserved context (skill_in_turn1={remembered})."
+    print(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": msg, "duration_seconds": 0.1, "usage": {"input_tokens": 410, "output_tokens": 35, "total_tokens": 445}}}), flush=True)
+    print(json.dumps({"event": "result", "result": {"conversation_id": conv_id, "status": "SUCCESS", "response": msg, "duration_seconds": 0.15, "num_turns": 2, "usage": {"input_tokens": 410, "output_tokens": 35, "total_tokens": 445}}}), flush=True)
+`,
+    "utf-8"
+  );
+  fs.chmodSync(mockCliScript, 0o755);
+  fs.writeFileSync(
+    path.join(cfgDir, "runners.yaml"),
+    `coding_clis:
+  - id: agy
+    name: Mock AGY (E2E)
+    binary: "${mockCliScript}"
+    stream_args: ["--output-format", "stream-json", "-p", "{{prompt}}"]
+    pty_args: ["-i", "{{prompt}}"]
+    auto_approve_args: ["--dangerously-skip-permissions"]
+    resume_args: ["--conversation", "{{session_id}}"]
+    add_dir_flag: "--add-dir"
+    model_flag: "--model"
+    stream_format: "stream-json"
+`,
+    "utf-8"
+  );
+
   // Fixture repo 1: alpha-service (Python + SKILL.md + subagent + AGENTS.md)
   makeGitRepo(path.join(wsRoot, "alpha-service"), {
     "README.md": "# Alpha Service\n\nCore API service with built-in security skills.\n",
@@ -112,6 +181,12 @@ sys.stdout.flush()
 answer = input()
 print(f"DECISION={answer.strip()}")
 `,
+    "run_fail.py": `
+import sys
+print("Starting failing check...")
+print("FatalError: simulated validation error", file=sys.stderr)
+sys.exit(2)
+`,
     "agent-hub.yaml": `
 schema_version: 1
 engines:
@@ -149,6 +224,18 @@ engines:
       - "run_pty.py"
     execution:
       mode: pty
+      default_isolation: direct
+      mutates_target: false
+
+  - id: demo-fail
+    name: Demo Failing Engine
+    description: Deliberately prints an error to stderr and exits non-zero.
+    cwd: "{{engine_repo}}"
+    command:
+      - "${venvPython}"
+      - "run_fail.py"
+    execution:
+      mode: stream
       default_isolation: direct
       mutates_target: false
 `,
@@ -213,7 +300,7 @@ engines:
     await page.getByText("Detected Agent Runtimes").waitFor();
     await page.locator("main").getByRole("button", { name: /Repositories\s+3/i }).waitFor();
     await page.locator("main").getByRole("button", { name: /Skills \(SKILL\.md\)\s+1/i }).waitFor();
-    await page.locator("main").getByRole("button", { name: /CLI Engines\s+2/i }).waitFor();
+    await page.locator("main").getByRole("button", { name: /CLI Engines\s+3/i }).waitFor();
     await snap("01-overview.png");
     console.log("✓ Flow 1: Overview dashboard metrics & runtimes rendered");
 
@@ -416,10 +503,78 @@ engines:
     await page.getByRole("button", { name: "Rescan" }).click();
     console.log("✓ Flow 11: Settings, OS autostart status, env profiles, and Rescan verified");
 
+    // 12. Multi-Turn Cross-Repo Skill Session (Activity & Chat + Context Preserved User Reply + Mark Complete)
+    await page.getByRole("button", { name: /Run Anything/i }).click();
+    await page.getByText("Run Agent / Skill / Engine").waitFor();
+    const assetSelect12 = page.locator("select", {
+      has: page.locator("option", { hasText: "Freeform Coding Agent Task" }),
+    });
+    const skillOpt = await assetSelect12
+      .locator("option", { hasText: "[skill] sec-audit" })
+      .first()
+      .getAttribute("value");
+    await assetSelect12.selectOption(skillOpt);
+    const repoSelect12 = page.locator("select", {
+      has: page.locator("option", { hasText: "beta-app" }),
+    });
+    const betaOpt2 = await repoSelect12
+      .locator("option", { hasText: "beta-app" })
+      .first()
+      .getAttribute("value");
+    await repoSelect12.selectOption(betaOpt2);
+    await page.getByPlaceholder("Describe what the agent should do in the target repository...").fill(
+      "Run sec-audit on beta-app and ask before writing."
+    );
+    await page.getByRole("button", { name: "Launch Run" }).click();
+
+    // Wait for Turn 1 to pause in awaiting input with structured Activity & Chat rendered
+    await page.locator("span.rounded-full", { hasText: /^awaiting input$/ }).waitFor({ timeout: 15000 });
+    await page.getByText(/Should I write a security summary file\?/).first().waitFor();
+    await page.getByText(/ctx:conv-e2e/).waitFor();
+    await snap("16-multi-turn-awaiting-input.png");
+
+    // Send user follow-up reply in the inline Input Composer
+    await page
+      .getByPlaceholder(/Answer the agent's question/i)
+      .fill("Yes, write the security summary now.");
+    await page.getByRole("button", { name: /Send Input/i }).click();
+
+    // Wait for Turn 2 to finish and show remembered Turn 1 context
+    await page.getByText(/skill_in_turn1=True/).first().waitFor({ timeout: 15000 });
+    await page.getByText("Turn 2").first().waitFor();
+    await page.getByRole("button", { name: /Artifacts \(1\)/i }).waitFor();
+    await page.getByRole("button", { name: /Git Diff \(1\)/i }).waitFor();
+    await snap("17-multi-turn-turn2.png");
+
+    // Mark session complete
+    await page.getByRole("button", { name: "Mark Complete" }).click();
+    await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 12: Multi-turn cross-repo skill session, native context resume, user input & Mark Complete verified");
+
+    // 13. Failed Run Diagnostic Banner, Error Highlighting & Error Filtering
+    await page.getByRole("button", { name: /Run Anything/i }).click();
+    const assetSelect13 = page.locator("select", {
+      has: page.locator("option", { hasText: "Freeform Coding Agent Task" }),
+    });
+    const failOpt = await assetSelect13
+      .locator("option", { hasText: "Demo Failing Engine" })
+      .first()
+      .getAttribute("value");
+    await assetSelect13.selectOption(failOpt);
+    await page.getByRole("button", { name: "Launch Run" }).click();
+
+    await page.locator("span.rounded-full", { hasText: /^failed$/ }).waitFor({ timeout: 15000 });
+    await page.getByText(/Run Failed \(exit code 2\)/).waitFor();
+    await page.getByText(/FatalError: simulated validation error/).first().waitFor();
+    await page.getByRole("button", { name: /Filter Errors/i }).click();
+    await page.getByRole("button", { name: /Show Full Output/i }).waitFor();
+    await snap("18-failed-run-diagnostics.png");
+    console.log("✓ Flow 13: Failed run diagnostic banner, stderr error surfacing & error filter verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 11 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 13 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (serverStderr) console.error("Server stderr:\n", serverStderr);

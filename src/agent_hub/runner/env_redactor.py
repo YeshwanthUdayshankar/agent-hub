@@ -96,6 +96,7 @@ def build_run_env(
     run_id: str,
     engine_cwd: Path | None = None,
     target_path: Path | None = None,
+    artifact_dir: Path | None = None,
     load_engine_dotenv: bool = False,
     load_target_dotenv: bool = False,
     env_profile: str | None = None,
@@ -131,6 +132,8 @@ def build_run_env(
 
     env["AGENT_HUB_RUN_ID"] = run_id
     env["AGENT_HUB_SESSION_ID"] = f"agent-hub-{run_id}"
+    if artifact_dir is not None:
+        env["AGENT_HUB_ARTIFACT_DIR"] = str(artifact_dir)
     # Ensure Python CLI engines flush stdout/stderr immediately when piped
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")

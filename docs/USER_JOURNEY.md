@@ -135,3 +135,27 @@ Hover or click any node to highlight its full connected path (dimming unrelated 
 Open **Runners & Config** to audit configured workspace roots, global agent directories, **OS Startup Autostart Service** status (`systemd --user` on Linux / `launchd` on macOS), named local `.env` profiles (showing **variable names only—never secret values**), and Langfuse observability connectivity.
 
 ![Runners and Configuration](screenshots/12-settings.png)
+
+---
+
+## 12. Multi-Turn Cross-Repo Coding Agent Session (User Input & Context Continuity)
+
+Launch any `skill`, `subagent`, `instruction`, or freeform coding task against any local repository with **Multi-turn interactive session** enabled:
+- External skill directories and the run's artifact output folder are automatically exposed via `--add-dir` / `--include-directories`.
+- Structured `stream-json` events render live in the **Activity & Chat** view (collapsible tool calls, outputs, errors, token usage, and native `ctx:<session_id>` badge).
+- When the agent asks a question or completes a turn, the run pauses in **`awaiting input`** so you can reply inline without losing context or worktree state.
+
+![Multi-Turn Session Awaiting Input](screenshots/16-multi-turn-awaiting-input.png)
+
+Replying in the inline composer resumes the exact native CLI conversation (`--conversation` / `--resume`) in the same worktree, preserving full context, accumulating artifacts, and updating the Git diff cleanly until you click **Mark Complete**:
+
+![Multi-Turn Turn 2 Context Preserved](screenshots/17-multi-turn-turn2.png)
+
+---
+
+## 13. Failed Run Diagnostics, Error Highlighting & Downloadable Logs
+
+When any CLI engine or coding agent exits non-zero or hits a runtime/tool error, Agent Hub surfaces a prominent **Run Failed** diagnostic banner with exit-code explanation, extracted error lines (with line numbers), 1-click **Filter Errors**, full startup/exit metadata, and downloadable `.log` files:
+
+![Failed Run Error Diagnostics](screenshots/18-failed-run-diagnostics.png)
+

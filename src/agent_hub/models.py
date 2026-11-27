@@ -10,7 +10,7 @@ LinkMode = Literal["symlink", "copy"]
 DriftStatus = Literal["in_sync", "source_updated", "locally_modified", "broken_symlink", "untracked"]
 IsolationMode = Literal["direct", "worktree"]
 ExecMode = Literal["stream", "pty"]
-RunStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+RunStatus = Literal["queued", "running", "awaiting_input", "succeeded", "failed", "cancelled"]
 TargetConvention = Literal["agents", "claude", "both"]
 
 
@@ -134,6 +134,7 @@ class RunRequest(BaseModel):
     asset_id: str | None = None
     adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
     runner_cli: str | None = None
+    model: str | None = None
     target_repo_id: str | None = None
     target_path: str | None = None
     prompt: str = ""
@@ -145,6 +146,33 @@ class RunRequest(BaseModel):
     load_target_dotenv: bool = False
     load_engine_dotenv: bool | None = None
     auto_approve: bool = False
+    keep_session_open: bool = False
+
+
+class RunInputRequest(BaseModel):
+    message: str = Field(min_length=1)
+    auto_approve: bool | None = None
+
+
+class RunEvent(BaseModel):
+    seq: int
+    ts: str
+    turn: int = 1
+    kind: Literal[
+        "lifecycle",
+        "user",
+        "session",
+        "thinking",
+        "assistant",
+        "tool_start",
+        "tool_end",
+        "usage",
+        "error",
+        "result",
+        "raw",
+    ]
+    text: str = ""
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 class RunRecord(BaseModel):
@@ -167,6 +195,11 @@ class RunRecord(BaseModel):
     log_path: str
     artifact_dir: str
     langfuse_url: str | None = None
+    session_id: str | None = None
+    turn_count: int = 1
+    awaiting_input_prompt: str | None = None
+    total_tokens: int | None = None
+    total_cost_usd: float | None = None
     started_at: str
     finished_at: str | None = None
 
