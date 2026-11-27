@@ -91,6 +91,7 @@ export interface ScheduleRecord {
   name: string;
   cron_expr: string;
   enabled: boolean;
+  template_id: string | null;
   asset_id: string | null;
   adapter: "cli-engine" | "coding-cli";
   runner_cli: string | null;
@@ -107,6 +108,27 @@ export interface ScheduleRecord {
   last_run_at: string | null;
   next_run_at: string | null;
   run_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TemplateRecord {
+  id: string;
+  name: string;
+  description: string;
+  asset_id: string | null;
+  adapter: "cli-engine" | "coding-cli";
+  runner_cli: string | null;
+  target_repo_id: string | null;
+  target_path: string | null;
+  prompt: string;
+  inputs: Record<string, unknown>;
+  ephemeral_asset_ids: string[];
+  isolation_mode: IsolationMode | null;
+  exec_mode: ExecMode;
+  env_profile: string | null;
+  load_target_dotenv: boolean;
+  auto_approve: boolean;
   created_at: string;
   updated_at: string;
 }

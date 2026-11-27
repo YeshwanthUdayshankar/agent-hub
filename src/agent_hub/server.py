@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import secrets
+import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -32,6 +33,10 @@ from agent_hub.models import (
     RunRequest,
     ScheduleCreateRequest,
     ScheduleUpdateRequest,
+    TemplateCreateRequest,
+    TemplateRecord,
+    TemplateRunRequest,
+    TemplateUpdateRequest,
     UpdateContentRequest,
 )
 from agent_hub.runner.adapters import detect_coding_clis
@@ -281,6 +286,98 @@ def create_app(config: HubConfig) -> FastAPI:
     @app.get("/api/env-profiles")
     async def get_env_profiles():
         return list_env_profiles(config)
+
+    # --- Run Templates ---
+    @app.get("/api/templates")
+    async def list_templates():
+        return await db.list_templates()
+
+    @app.get("/api/templates/{template_id}")
+    async def get_template(template_id: str):
+        tpl = await db.get_template(template_id)
+        if tpl is None:
+            raise HTTPException(status_code=404, detail="Template not found")
+        return tpl
+
+    @app.post("/api/templates")
+    async def create_template(req: TemplateCreateRequest):
+        if req.asset_id:
+            asset = await db.get_asset(req.asset_id)
+            if asset is None:
+                raise HTTPException(status_code=404, detail=f"Asset not found: {req.asset_id}")
+        if req.target_repo_id:
+            repo = await db.get_repo(req.target_repo_id)
+            if repo is None:
+                raise HTTPException(status_code=404, detail=f"Repository not found: {req.target_repo_id}")
+        now_iso = local_now().isoformat()
+        tpl = TemplateRecord(
+            id=f"tpl_{uuid.uuid4().hex[:10]}",
+            name=req.name.strip(),
+            description=req.description.strip(),
+            asset_id=req.asset_id,
+            adapter=req.adapter,
+            runner_cli=req.runner_cli,
+            target_repo_id=req.target_repo_id,
+            target_path=req.target_path,
+            prompt=req.prompt,
+            inputs=req.inputs,
+            ephemeral_asset_ids=req.ephemeral_asset_ids,
+            isolation_mode=req.isolation_mode,
+            exec_mode=req.exec_mode,
+            env_profile=req.env_profile,
+            load_target_dotenv=req.load_target_dotenv,
+            auto_approve=req.auto_approve,
+            created_at=now_iso,
+            updated_at=now_iso,
+        )
+        await db.create_template(tpl)
+        return tpl
+
+    @app.put("/api/templates/{template_id}")
+    async def update_template(template_id: str, req: TemplateUpdateRequest):
+        existing = await db.get_template(template_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Template not found")
+        updates = req.model_dump(exclude_unset=True)
+        updates["updated_at"] = local_now().isoformat()
+        return await db.update_template(template_id, **updates)
+
+    @app.delete("/api/templates/{template_id}")
+    async def delete_template(template_id: str):
+        existing = await db.get_template(template_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Template not found")
+        await db.delete_template(template_id)
+        return {"deleted": template_id}
+
+    @app.post("/api/templates/{template_id}/run")
+    async def run_template_now(template_id: str, req: TemplateRunRequest | None = None):
+        tpl = await db.get_template(template_id)
+        if tpl is None:
+            raise HTTPException(status_code=404, detail="Template not found")
+        override = req or TemplateRunRequest()
+        merged_inputs = {**tpl.inputs, **override.inputs_override}
+        run_req = RunRequest(
+            asset_id=tpl.asset_id,
+            adapter=tpl.adapter,
+            runner_cli=tpl.runner_cli,
+            target_repo_id=override.target_repo_id or tpl.target_repo_id,
+            target_path=override.target_path or tpl.target_path,
+            prompt=tpl.prompt,
+            inputs=merged_inputs,
+            ephemeral_asset_ids=list(tpl.ephemeral_asset_ids),
+            isolation_mode=tpl.isolation_mode,
+            exec_mode=override.exec_mode or tpl.exec_mode,
+            env_profile=tpl.env_profile,
+            load_target_dotenv=tpl.load_target_dotenv,
+            auto_approve=tpl.auto_approve,
+        )
+        try:
+            return await orchestrator.start_run(run_req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # --- Schedules ---
     @app.get("/api/schedules")

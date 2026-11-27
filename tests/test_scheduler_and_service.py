@@ -172,3 +172,111 @@ engines:
             del_resp = await client.delete(f"/api/schedules/{sched_id}", headers=headers)
             assert del_resp.status_code == 200
             assert (await client.get("/api/schedules")).json() == []
+
+
+@pytest.mark.asyncio
+async def test_templates_crud_run_and_linked_schedule_propagation(tmp_path: Path) -> None:
+    ws = tmp_path / "projects"
+    eng_repo = ws / "param-engine"
+    _make_git_repo(eng_repo)
+    (eng_repo / "echo_flag.py").write_text(
+        "import sys\nprint('FLAG=' + sys.argv[1])\n", encoding="utf-8"
+    )
+    (eng_repo / "agent-hub.yaml").write_text(
+        f"""
+schema_version: 1
+engines:
+  - id: flag-engine
+    name: Flag Engine
+    cwd: "{{{{engine_repo}}}}"
+    command: ["{sys.executable}", "echo_flag.py", "{{{{inputs.tag}}}}"]
+    execution:
+      mode: stream
+      default_isolation: direct
+    inputs:
+      tag:
+        type: string
+        default: v1
+        required: true
+""",
+        encoding="utf-8",
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            token = (await client.get("/api/session")).json()["csrf_token"]
+            headers = {"Origin": "http://127.0.0.1:8765", "X-Agent-Hub-Token": token}
+            repos = (await client.get("/api/repos")).json()
+            assets = (await client.get("/api/assets?kind=cli-engine")).json()
+
+            # 1. Create a reusable template
+            tpl_resp = await client.post(
+                "/api/templates",
+                headers=headers,
+                json={
+                    "name": "Nightly Flag Preset",
+                    "description": "Runs Flag Engine with preset tag",
+                    "asset_id": assets[0]["id"],
+                    "adapter": "cli-engine",
+                    "target_repo_id": repos[0]["id"],
+                    "inputs": {"tag": "preset-alpha"},
+                    "isolation_mode": "direct",
+                },
+            )
+            assert tpl_resp.status_code == 200
+            tpl = tpl_resp.json()
+
+            # 2. Run template directly via POST /api/templates/{id}/run
+            run_resp = await client.post(f"/api/templates/{tpl['id']}/run", headers=headers, json={})
+            assert run_resp.status_code == 200
+            run1_id = run_resp.json()["id"]
+            for _ in range(50):
+                r = await app.state.db.get_run(run1_id)
+                if r and r.status in ("succeeded", "failed"):
+                    break
+                await asyncio.sleep(0.05)
+            assert "FLAG=preset-alpha" in Path((await app.state.db.get_run(run1_id)).log_path).read_text(encoding="utf-8")
+
+            # 3. Create a schedule bound to template_id
+            sch_resp = await client.post(
+                "/api/schedules",
+                headers=headers,
+                json={
+                    "name": "Daily Preset Schedule",
+                    "cron_expr": "0 9 * * *",
+                    "enabled": True,
+                    "template_id": tpl["id"],
+                },
+            )
+            assert sch_resp.status_code == 200
+            sched = sch_resp.json()
+            assert sched["template_id"] == tpl["id"]
+
+            # 4. Update template parameter -> linked schedule automatically uses updated param!
+            upd = await client.put(
+                f"/api/templates/{tpl['id']}",
+                headers=headers,
+                json={"inputs": {"tag": "preset-beta"}},
+            )
+            assert upd.status_code == 200
+            await app.state.db.update_schedule(sched["id"], inputs={})
+
+            run2 = (await client.post(f"/api/schedules/{sched['id']}/run-now", headers=headers)).json()
+            for _ in range(50):
+                r = await app.state.db.get_run(run2["id"])
+                if r and r.status in ("succeeded", "failed"):
+                    break
+                await asyncio.sleep(0.05)
+            assert "FLAG=preset-beta" in Path((await app.state.db.get_run(run2["id"])).log_path).read_text(encoding="utf-8")
+
+            # 5. Delete template
+            assert (await client.delete(f"/api/templates/{tpl['id']}", headers=headers)).status_code == 200

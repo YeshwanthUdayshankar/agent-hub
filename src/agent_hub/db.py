@@ -6,7 +6,14 @@ from typing import Any
 
 import aiosqlite
 
-from agent_hub.models import AssetInfo, AssetLinkInfo, RepoInfo, RunRecord, ScheduleRecord
+from agent_hub.models import (
+    AssetInfo,
+    AssetLinkInfo,
+    RepoInfo,
+    RunRecord,
+    ScheduleRecord,
+    TemplateRecord,
+)
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -80,6 +87,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   name TEXT NOT NULL,
   cron_expr TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
+  template_id TEXT,
   asset_id TEXT,
   adapter TEXT NOT NULL,
   runner_cli TEXT,
@@ -100,10 +108,32 @@ CREATE TABLE IF NOT EXISTS schedules (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  asset_id TEXT,
+  adapter TEXT NOT NULL,
+  runner_cli TEXT,
+  target_repo_id TEXT,
+  target_path TEXT,
+  prompt TEXT NOT NULL DEFAULT '',
+  inputs_json TEXT NOT NULL DEFAULT '{}',
+  ephemeral_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+  isolation_mode TEXT,
+  exec_mode TEXT NOT NULL DEFAULT 'stream',
+  env_profile TEXT,
+  load_target_dotenv INTEGER NOT NULL DEFAULT 0,
+  auto_approve INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_schedules_next ON schedules(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_templates_updated ON templates(updated_at DESC);
 """
 
 
@@ -124,6 +154,8 @@ class HubDatabase:
             await self._conn.execute(
                 "ALTER TABLE schedules ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0"
             )
+        if "template_id" not in cols:
+            await self._conn.execute("ALTER TABLE schedules ADD COLUMN template_id TEXT")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -483,6 +515,7 @@ class HubDatabase:
             name=r["name"],
             cron_expr=r["cron_expr"],
             enabled=bool(r["enabled"]),
+            template_id=r["template_id"],
             asset_id=r["asset_id"],
             adapter=r["adapter"],
             runner_cli=r["runner_cli"],
@@ -507,17 +540,18 @@ class HubDatabase:
         await self.conn.execute(
             """
             INSERT INTO schedules (
-              id, name, cron_expr, enabled, asset_id, adapter, runner_cli,
+              id, name, cron_expr, enabled, template_id, asset_id, adapter, runner_cli,
               target_repo_id, target_path, prompt, inputs_json, ephemeral_asset_ids_json,
               isolation_mode, env_profile, load_target_dotenv, auto_approve, last_run_id, last_run_at,
               next_run_at, run_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 sched.id,
                 sched.name,
                 sched.cron_expr,
                 int(sched.enabled),
+                sched.template_id,
                 sched.asset_id,
                 sched.adapter,
                 sched.runner_cli,
@@ -555,6 +589,7 @@ class HubDatabase:
             "name": "name",
             "cron_expr": "cron_expr",
             "enabled": "enabled",
+            "template_id": "template_id",
             "prompt": "prompt",
             "inputs": "inputs_json",
             "isolation_mode": "isolation_mode",
@@ -588,4 +623,111 @@ class HubDatabase:
 
     async def delete_schedule(self, schedule_id: str) -> None:
         await self.conn.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
+        await self.conn.commit()
+
+    def _row_to_template(self, r: aiosqlite.Row) -> TemplateRecord:
+        return TemplateRecord(
+            id=r["id"],
+            name=r["name"],
+            description=r["description"],
+            asset_id=r["asset_id"],
+            adapter=r["adapter"],
+            runner_cli=r["runner_cli"],
+            target_repo_id=r["target_repo_id"],
+            target_path=r["target_path"],
+            prompt=r["prompt"],
+            inputs=json.loads(r["inputs_json"]),
+            ephemeral_asset_ids=json.loads(r["ephemeral_asset_ids_json"]),
+            isolation_mode=r["isolation_mode"],
+            exec_mode=r["exec_mode"],
+            env_profile=r["env_profile"],
+            load_target_dotenv=bool(r["load_target_dotenv"]),
+            auto_approve=bool(r["auto_approve"]),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def create_template(self, tpl: TemplateRecord) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO templates (
+              id, name, description, asset_id, adapter, runner_cli,
+              target_repo_id, target_path, prompt, inputs_json, ephemeral_asset_ids_json,
+              isolation_mode, exec_mode, env_profile, load_target_dotenv, auto_approve,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tpl.id,
+                tpl.name,
+                tpl.description,
+                tpl.asset_id,
+                tpl.adapter,
+                tpl.runner_cli,
+                tpl.target_repo_id,
+                tpl.target_path,
+                tpl.prompt,
+                json.dumps(tpl.inputs),
+                json.dumps(tpl.ephemeral_asset_ids),
+                tpl.isolation_mode,
+                tpl.exec_mode,
+                tpl.env_profile,
+                int(tpl.load_target_dotenv),
+                int(tpl.auto_approve),
+                tpl.created_at,
+                tpl.updated_at,
+            ),
+        )
+        await self.conn.commit()
+
+    async def list_templates(self) -> list[TemplateRecord]:
+        cur = await self.conn.execute("SELECT * FROM templates ORDER BY updated_at DESC")
+        rows = await cur.fetchall()
+        return [self._row_to_template(r) for r in rows]
+
+    async def get_template(self, template_id: str) -> TemplateRecord | None:
+        cur = await self.conn.execute("SELECT * FROM templates WHERE id = ?", (template_id,))
+        r = await cur.fetchone()
+        return self._row_to_template(r) if r is not None else None
+
+    async def update_template(self, template_id: str, **fields: Any) -> TemplateRecord | None:
+        col_map = {
+            "name": "name",
+            "description": "description",
+            "asset_id": "asset_id",
+            "adapter": "adapter",
+            "runner_cli": "runner_cli",
+            "target_repo_id": "target_repo_id",
+            "target_path": "target_path",
+            "prompt": "prompt",
+            "inputs": "inputs_json",
+            "ephemeral_asset_ids": "ephemeral_asset_ids_json",
+            "isolation_mode": "isolation_mode",
+            "exec_mode": "exec_mode",
+            "env_profile": "env_profile",
+            "load_target_dotenv": "load_target_dotenv",
+            "auto_approve": "auto_approve",
+            "updated_at": "updated_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for key, val in fields.items():
+            if key not in col_map:
+                continue
+            col = col_map[key]
+            if key in ("inputs", "ephemeral_asset_ids"):
+                val = json.dumps(val)
+            elif key in ("load_target_dotenv", "auto_approve"):
+                val = int(bool(val))
+            updates.append(f"{col} = ?")
+            params.append(val)
+        if not updates:
+            return await self.get_template(template_id)
+        params.append(template_id)
+        await self.conn.execute(f"UPDATE templates SET {', '.join(updates)} WHERE id = ?", params)
+        await self.conn.commit()
+        return await self.get_template(template_id)
+
+    async def delete_template(self, template_id: str) -> None:
+        await self.conn.execute("DELETE FROM templates WHERE id = ?", (template_id,))
         await self.conn.commit()

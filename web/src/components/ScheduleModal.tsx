@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { X, Clock, Shield, GitBranch } from "lucide-react";
+import { X, Clock, Shield, GitBranch, Bookmark } from "lucide-react";
 import { api } from "../api";
 import type {
   AssetInfo,
@@ -9,9 +9,12 @@ import type {
   RepoInfo,
   RunnerAdapterInfo,
   ScheduleRecord,
+  TemplateRecord,
 } from "../types";
 
 interface Props {
+  initialTemplate?: TemplateRecord | null;
+  templates: TemplateRecord[];
   repos: RepoInfo[];
   assets: AssetInfo[];
   runners: RunnerAdapterInfo[];
@@ -29,6 +32,8 @@ const CRON_PRESETS = [
 ];
 
 export function ScheduleModal({
+  initialTemplate,
+  templates,
   repos,
   assets,
   runners,
@@ -41,11 +46,14 @@ export function ScheduleModal({
     [assets]
   );
 
-  const [name, setName] = useState("");
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(initialTemplate?.id || "");
+  const [name, setName] = useState(initialTemplate ? `${initialTemplate.name} (Scheduled)` : "");
   const [cronExpr, setCronExpr] = useState("0 9 * * *");
   const [upcoming, setUpcoming] = useState<string[]>([]);
   const [cronError, setCronError] = useState<string | null>(null);
-  const [selectedAssetId, setSelectedAssetId] = useState<string>(runnableAssets[0]?.id || "");
+  const [selectedAssetId, setSelectedAssetId] = useState<string>(
+    initialTemplate?.asset_id ?? runnableAssets[0]?.id ?? ""
+  );
   const selectedAsset = useMemo(
     () => runnableAssets.find((a) => a.id === selectedAssetId) || null,
     [runnableAssets, selectedAssetId]
@@ -57,10 +65,15 @@ export function ScheduleModal({
   const engineExec = (engineMeta?.execution || {}) as { default_isolation?: IsolationMode };
 
   const availableRunners = runners.filter((r) => r.available);
-  const [runnerCli, setRunnerCli] = useState<string>(availableRunners[0]?.id || runners[0]?.id || "agy");
-  const [targetRepoId, setTargetRepoId] = useState<string>(repos[0]?.id || "");
-  const [prompt, setPrompt] = useState("");
+  const [runnerCli, setRunnerCli] = useState<string>(
+    initialTemplate?.runner_cli || availableRunners[0]?.id || runners[0]?.id || "agy"
+  );
+  const [targetRepoId, setTargetRepoId] = useState<string>(
+    initialTemplate?.target_repo_id || repos[0]?.id || ""
+  );
+  const [prompt, setPrompt] = useState(initialTemplate?.prompt || "");
   const [inputs, setInputs] = useState<Record<string, unknown>>(() => {
+    if (initialTemplate?.inputs) return { ...initialTemplate.inputs };
     const init: Record<string, unknown> = {};
     for (const [k, s] of Object.entries(engineInputs)) {
       if (s.default !== undefined && s.default !== null) init[k] = s.default;
@@ -68,13 +81,29 @@ export function ScheduleModal({
     return init;
   });
   const [isolation, setIsolation] = useState<IsolationMode>(
-    isCliEngine ? engineExec.default_isolation || "direct" : "worktree"
+    initialTemplate?.isolation_mode || (isCliEngine ? engineExec.default_isolation || "direct" : "worktree")
   );
-  const [envProfile, setEnvProfile] = useState("");
-  const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
-  const [autoApprove, setAutoApprove] = useState(false);
+  const [envProfile, setEnvProfile] = useState(initialTemplate?.env_profile || "");
+  const [loadTargetDotenv, setLoadTargetDotenv] = useState(Boolean(initialTemplate?.load_target_dotenv));
+  const [autoApprove, setAutoApprove] = useState(Boolean(initialTemplate?.auto_approve));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleTemplateSelect = (tplId: string) => {
+    setSelectedTemplateId(tplId);
+    const tpl = templates.find((t) => t.id === tplId);
+    if (!tpl) return;
+    if (!name.trim()) setName(`${tpl.name} (Scheduled)`);
+    setSelectedAssetId(tpl.asset_id || "");
+    if (tpl.target_repo_id) setTargetRepoId(tpl.target_repo_id);
+    if (tpl.runner_cli) setRunnerCli(tpl.runner_cli);
+    setPrompt(tpl.prompt || "");
+    setInputs({ ...(tpl.inputs || {}) });
+    if (tpl.isolation_mode) setIsolation(tpl.isolation_mode);
+    setEnvProfile(tpl.env_profile || "");
+    setLoadTargetDotenv(Boolean(tpl.load_target_dotenv));
+    setAutoApprove(Boolean(tpl.auto_approve));
+  };
 
   useEffect(() => {
     let active = true;
@@ -133,6 +162,7 @@ export function ScheduleModal({
         name: name.trim(),
         cron_expr: cronExpr.trim(),
         enabled: true,
+        template_id: selectedTemplateId || null,
         asset_id: selectedAssetId || null,
         adapter: isCliEngine ? "cli-engine" : "coding-cli",
         runner_cli: isCliEngine ? null : runnerCli,
@@ -172,6 +202,32 @@ export function ScheduleModal({
         </div>
 
         <div className="space-y-4 p-5 max-h-[75vh] overflow-y-auto">
+          {templates.length > 0 && (
+            <div className="rounded-lg border border-amber-800/40 bg-amber-950/15 p-3">
+              <div className="flex items-center gap-2">
+                <Bookmark className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span className="shrink-0 text-xs font-medium text-amber-200">Saved Template:</span>
+                <select
+                  value={selectedTemplateId}
+                  onChange={(e) => handleTemplateSelect(e.target.value)}
+                  className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                >
+                  <option value="">Custom schedule (no template)</option>
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {selectedTemplateId && (
+                <p className="mt-1.5 text-[11px] text-amber-300/75">
+                  Linked to template — editing the template&apos;s parameters later automatically updates future runs of this schedule.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">Schedule Name</label>

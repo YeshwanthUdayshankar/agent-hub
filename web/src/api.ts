@@ -11,6 +11,7 @@ import type {
   RunRecord,
   ScheduleRecord,
   TargetConvention,
+  TemplateRecord,
   WorktreeDiffInfo,
 } from "./types";
 
@@ -119,6 +120,39 @@ export const api = {
   deleteLink: (linkId: string) =>
     request<{ deleted: string }>(`/api/links/${linkId}`, { method: "DELETE" }),
   envProfiles: () => request<EnvProfileSummary[]>("/api/env-profiles"),
+  templates: () => request<TemplateRecord[]>("/api/templates"),
+  createTemplate: (payload: {
+    name: string;
+    description?: string;
+    asset_id?: string | null;
+    adapter: "cli-engine" | "coding-cli";
+    runner_cli?: string | null;
+    target_repo_id?: string | null;
+    prompt?: string;
+    inputs?: Record<string, unknown>;
+    ephemeral_asset_ids?: string[];
+    isolation_mode?: IsolationMode;
+    exec_mode?: ExecMode;
+    env_profile?: string | null;
+    load_target_dotenv?: boolean;
+    auto_approve?: boolean;
+  }) =>
+    request<TemplateRecord>("/api/templates", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTemplate: (id: string, payload: Record<string, unknown>) =>
+    request<TemplateRecord>(`/api/templates/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteTemplate: (id: string) =>
+    request<{ deleted: string }>(`/api/templates/${id}`, { method: "DELETE" }),
+  runTemplate: (id: string, override?: { target_repo_id?: string; exec_mode?: ExecMode }) =>
+    request<RunRecord>(`/api/templates/${id}/run`, {
+      method: "POST",
+      body: JSON.stringify(override || {}),
+    }),
   schedules: () => request<ScheduleRecord[]>("/api/schedules"),
   previewSchedule: (cron_expr: string) =>
     request<{ valid: boolean; upcoming: string[] }>("/api/schedules/preview", {
@@ -129,6 +163,7 @@ export const api = {
     name: string;
     cron_expr: string;
     enabled: boolean;
+    template_id?: string | null;
     asset_id?: string | null;
     adapter: "cli-engine" | "coding-cli";
     runner_cli?: string | null;

@@ -17,10 +17,12 @@ import {
   Settings,
   Activity,
   AlertTriangle,
+  Bookmark,
   CheckCircle2,
   Clock,
   Network,
   Pause,
+  Pencil,
   Plus,
   Power,
 } from "lucide-react";
@@ -33,6 +35,7 @@ import type {
   RepoInfo,
   RunRecord,
   ScheduleRecord,
+  TemplateRecord,
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
 import { BootstrapModal } from "./components/BootstrapModal";
@@ -40,6 +43,7 @@ import { RelationshipMap } from "./components/RelationshipMap";
 import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
 import { ScheduleModal } from "./components/ScheduleModal";
+import { TemplateModal } from "./components/TemplateModal";
 
 type Section =
   | "dashboard"
@@ -49,6 +53,7 @@ type Section =
   | "subagents"
   | "engines"
   | "instructions"
+  | "templates"
   | "schedules"
   | "runs"
   | "settings";
@@ -59,6 +64,7 @@ export function App() {
   const [repos, setRepos] = useState<RepoInfo[]>([]);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [templates, setTemplates] = useState<TemplateRecord[]>([]);
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [allLinks, setAllLinks] = useState<AssetLinkInfo[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
@@ -75,18 +81,24 @@ export function App() {
 
   const [attachAsset, setAttachAsset] = useState<AssetInfo | null>(null);
   const [showBootstrap, setShowBootstrap] = useState(false);
-  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [scheduleModalCtx, setScheduleModalCtx] = useState<{
+    template?: TemplateRecord | null;
+  } | null>(null);
+  const [templateModalCtx, setTemplateModalCtx] = useState<{
+    editing?: TemplateRecord | null;
+  } | null>(null);
   const [runModalCtx, setRunModalCtx] = useState<{
     asset?: AssetInfo | null;
     repoId?: string | null;
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, sc, lnk, ep] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
       api.runs(),
+      api.templates(),
       api.schedules(),
       api.links(),
       api.envProfiles(),
@@ -95,6 +107,7 @@ export function App() {
     setRepos(r);
     setAssets(a);
     setRuns(rn);
+    setTemplates(tp);
     setSchedules(sc);
     setAllLinks(lnk);
     setEnvProfiles(ep);
@@ -227,6 +240,7 @@ export function App() {
     { id: "subagents", label: "Subagents", icon: Bot, count: counts.subagent },
     { id: "engines", label: "CLI Engines", icon: Cpu, count: counts["cli-engine"] },
     { id: "instructions", label: "Instructions", icon: FileText, count: counts.instruction },
+    { id: "templates", label: "Templates", icon: Bookmark, count: templates.length },
     { id: "schedules", label: "Schedules", icon: Clock, count: schedules.filter((s) => s.enabled).length },
     { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
     { id: "settings", label: "Runners & Config", icon: Settings },
@@ -783,17 +797,128 @@ export function App() {
                 )}
               </div>
             </div>
+          ) : section === "templates" ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-white">Run Templates</h2>
+                  <p className="text-xs text-slate-400">
+                    Reusable presets combining an engine, skill, or subagent with preset parameters &amp; target repository — run anytime or bind to a cron schedule
+                  </p>
+                </div>
+                <button
+                  onClick={() => setTemplateModalCtx({})}
+                  className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+                >
+                  <Plus className="h-3.5 w-3.5" /> New Template
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {templates.map((t) => {
+                  const repo = repos.find((r) => r.id === t.target_repo_id);
+                  const asset = assets.find((a) => a.id === t.asset_id);
+                  const linkedSchedules = schedules.filter((s) => s.template_id === t.id).length;
+                  const paramEntries = Object.entries(t.inputs || {}).filter(
+                    ([, v]) => v !== "" && v !== null && v !== undefined
+                  );
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Bookmark className="h-3.5 w-3.5 text-amber-400" />
+                          <span className="text-sm font-semibold text-white">{t.name}</span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                            {t.adapter}
+                          </span>
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
+                            {t.isolation_mode || "default"}
+                          </span>
+                          {linkedSchedules > 0 && (
+                            <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                              {linkedSchedules} schedule{linkedSchedules > 1 ? "s" : ""}
+                            </span>
+                          )}
+                        </div>
+                        {t.description && <p className="text-xs text-slate-400">{t.description}</p>}
+                        <div className="text-xs text-slate-400">
+                          Action: <strong className="text-slate-200">{asset?.name || t.adapter}</strong> ·
+                          Repo: <strong className="text-slate-200">{repo?.name || t.target_path || "—"}</strong>
+                        </div>
+                        {paramEntries.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {paramEntries.map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="rounded border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-sky-300"
+                              >
+                                {k}={String(v)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          onClick={async () => {
+                            const run = await api.runTemplate(t.id);
+                            await refreshAll();
+                            setSection("runs");
+                            setSelectedRunId(run.id);
+                          }}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                        >
+                          <Play className="h-3 w-3" /> Run Now
+                        </button>
+                        <button
+                          onClick={() => setScheduleModalCtx({ template: t })}
+                          className="flex items-center gap-1 rounded-lg border border-sky-600/60 bg-sky-500/10 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
+                        >
+                          <Clock className="h-3 w-3" /> Schedule...
+                        </button>
+                        <button
+                          onClick={() => setTemplateModalCtx({ editing: t })}
+                          className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+                          title="Edit template"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await api.deleteTemplate(t.id);
+                            await refreshAll();
+                          }}
+                          className="rounded-lg border border-rose-900/70 p-1.5 text-rose-400 hover:bg-rose-950"
+                          title="Delete template"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {templates.length === 0 && (
+                  <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center text-xs text-slate-500">
+                    No templates saved yet. Click <strong>New Template</strong> here—or use <strong>Save as Template</strong> inside <strong>Run Anything</strong>.
+                  </div>
+                )}
+              </div>
+            </div>
           ) : section === "schedules" ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-white">Scheduled Actions</h2>
                   <p className="text-xs text-slate-400">
-                    Trigger CLI engines, skills, or subagents automatically on recurring cron schedules
+                    Trigger saved templates, CLI engines, skills, or subagents automatically on recurring cron schedules
                   </p>
                 </div>
                 <button
-                  onClick={() => setShowScheduleModal(true)}
+                  onClick={() => setScheduleModalCtx({})}
                   className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
                 >
                   <Plus className="h-3.5 w-3.5" /> New Schedule
@@ -804,6 +929,7 @@ export function App() {
                 {schedules.map((s) => {
                   const repo = repos.find((r) => r.id === s.target_repo_id);
                   const asset = assets.find((a) => a.id === s.asset_id);
+                  const linkedTpl = s.template_id ? templates.find((t) => t.id === s.template_id) : null;
                   return (
                     <div
                       key={s.id}
@@ -827,6 +953,11 @@ export function App() {
                           <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
                             {s.isolation_mode || "default"}
                           </span>
+                          {linkedTpl && (
+                            <span className="flex items-center gap-1 rounded bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                              <Bookmark className="h-2.5 w-2.5" /> {linkedTpl.name}
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400">
                           Action: <strong className="text-slate-200">{asset?.name || s.adapter}</strong> ·
@@ -1062,14 +1193,31 @@ export function App() {
         />
       )}
 
-      {showScheduleModal && (
-        <ScheduleModal
+      {templateModalCtx && (
+        <TemplateModal
+          editingTemplate={templateModalCtx.editing}
           repos={repos}
           assets={assets}
           runners={health?.runners || []}
           envProfiles={envProfiles}
-          onClose={() => setShowScheduleModal(false)}
-          onCreated={() => void refreshAll()}
+          onClose={() => setTemplateModalCtx(null)}
+          onSaved={() => void refreshAll()}
+        />
+      )}
+
+      {scheduleModalCtx && (
+        <ScheduleModal
+          initialTemplate={scheduleModalCtx.template}
+          templates={templates}
+          repos={repos}
+          assets={assets}
+          runners={health?.runners || []}
+          envProfiles={envProfiles}
+          onClose={() => setScheduleModalCtx(null)}
+          onCreated={() => {
+            void refreshAll();
+            setSection("schedules");
+          }}
         />
       )}
 
@@ -1079,9 +1227,11 @@ export function App() {
           initialRepoId={runModalCtx.repoId}
           repos={repos}
           assets={assets}
+          templates={templates}
           runners={health?.runners || []}
           envProfiles={envProfiles}
           onClose={() => setRunModalCtx(null)}
+          onTemplateSaved={() => void refreshAll()}
           onLaunched={(run) => {
             void refreshAll();
             setSection("runs");

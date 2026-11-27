@@ -196,6 +196,7 @@ class ScheduleCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     cron_expr: str = Field(min_length=5, max_length=80)
     enabled: bool = True
+    template_id: str | None = None
     asset_id: str | None = None
     adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
     runner_cli: str | None = None
@@ -214,6 +215,7 @@ class ScheduleUpdateRequest(BaseModel):
     name: str | None = None
     cron_expr: str | None = None
     enabled: bool | None = None
+    template_id: str | None = None
     prompt: str | None = None
     inputs: dict[str, Any] | None = None
     isolation_mode: IsolationMode | None = None
@@ -227,6 +229,7 @@ class ScheduleRecord(BaseModel):
     name: str
     cron_expr: str
     enabled: bool = True
+    template_id: str | None = None
     asset_id: str | None = None
     adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
     runner_cli: str | None = None
@@ -245,6 +248,70 @@ class ScheduleRecord(BaseModel):
     run_count: int = 0
     created_at: str
     updated_at: str
+
+
+class TemplateCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = ""
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str = ""
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    isolation_mode: IsolationMode | None = None
+    exec_mode: ExecMode = "stream"
+    env_profile: str | None = None
+    load_target_dotenv: bool = False
+    auto_approve: bool = False
+
+
+class TemplateUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] | None = None
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str | None = None
+    inputs: dict[str, Any] | None = None
+    ephemeral_asset_ids: list[str] | None = None
+    isolation_mode: IsolationMode | None = None
+    exec_mode: ExecMode | None = None
+    env_profile: str | None = None
+    load_target_dotenv: bool | None = None
+    auto_approve: bool | None = None
+
+
+class TemplateRecord(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    asset_id: str | None = None
+    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    runner_cli: str | None = None
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    prompt: str = ""
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    isolation_mode: IsolationMode | None = None
+    exec_mode: ExecMode = "stream"
+    env_profile: str | None = None
+    load_target_dotenv: bool = False
+    auto_approve: bool = False
+    created_at: str
+    updated_at: str
+
+
+class TemplateRunRequest(BaseModel):
+    target_repo_id: str | None = None
+    target_path: str | None = None
+    inputs_override: dict[str, Any] = Field(default_factory=dict)
+    exec_mode: ExecMode | None = None
 
 
 class ServiceStatusInfo(BaseModel):

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { X, Play, Terminal, GitBranch, Shield } from "lucide-react";
+import { X, Play, Terminal, GitBranch, Shield, Bookmark } from "lucide-react";
 import { api } from "../api";
 import type {
   AssetInfo,
@@ -10,6 +10,7 @@ import type {
   RepoInfo,
   RunnerAdapterInfo,
   RunRecord,
+  TemplateRecord,
 } from "../types";
 
 interface Props {
@@ -17,10 +18,12 @@ interface Props {
   initialRepoId?: string | null;
   repos: RepoInfo[];
   assets: AssetInfo[];
+  templates: TemplateRecord[];
   runners: RunnerAdapterInfo[];
   envProfiles: EnvProfileSummary[];
   onClose: () => void;
   onLaunched: (run: RunRecord) => void;
+  onTemplateSaved?: (tpl: TemplateRecord) => void;
 }
 
 export function RunModal({
@@ -28,10 +31,12 @@ export function RunModal({
   initialRepoId,
   repos,
   assets,
+  templates,
   runners,
   envProfiles,
   onClose,
   onLaunched,
+  onTemplateSaved,
 }: Props) {
   const runnableAssets = useMemo(
     () => assets.filter((a) => a.kind === "cli-engine" || a.kind === "skill" || a.kind === "subagent"),
@@ -75,8 +80,60 @@ export function RunModal({
   const [envProfile, setEnvProfile] = useState<string>("");
   const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [templateSavedNotice, setTemplateSavedNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const applyTemplate = (tplId: string) => {
+    setSelectedTemplateId(tplId);
+    const tpl = templates.find((t) => t.id === tplId);
+    if (!tpl) return;
+    setSelectedAssetId(tpl.asset_id || "");
+    if (tpl.target_repo_id) setTargetRepoId(tpl.target_repo_id);
+    if (tpl.runner_cli) setRunnerCli(tpl.runner_cli);
+    setPrompt(tpl.prompt || "");
+    setInputs({ ...(tpl.inputs || {}) });
+    setEphemeralIds(tpl.ephemeral_asset_ids || []);
+    if (tpl.isolation_mode) setIsolation(tpl.isolation_mode);
+    setExecMode(tpl.exec_mode || "stream");
+    setEnvProfile(tpl.env_profile || "");
+    setLoadTargetDotenv(Boolean(tpl.load_target_dotenv));
+    setAutoApprove(Boolean(tpl.auto_approve));
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (!templateName.trim()) {
+      setError("Enter a name to save this configuration as a template.");
+      return;
+    }
+    setError(null);
+    try {
+      const saved = await api.createTemplate({
+        name: templateName.trim(),
+        asset_id: selectedAssetId || null,
+        adapter: isCliEngine ? "cli-engine" : "coding-cli",
+        runner_cli: isCliEngine ? null : runnerCli,
+        target_repo_id: targetRepoId || null,
+        prompt,
+        inputs: isCliEngine ? inputs : {},
+        ephemeral_asset_ids: isCliEngine ? [] : ephemeralIds,
+        isolation_mode: isolation,
+        exec_mode: execMode,
+        env_profile: envProfile || null,
+        load_target_dotenv: loadTargetDotenv,
+        auto_approve: isCliEngine ? false : autoApprove,
+      });
+      setSavingTemplate(false);
+      setTemplateName("");
+      setTemplateSavedNotice(`Saved template “${saved.name}” — now available in Templates & Schedules.`);
+      onTemplateSaved?.(saved);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const handleAssetChange = (id: string) => {
     setSelectedAssetId(id);
@@ -152,6 +209,25 @@ export function RunModal({
         </div>
 
         <div className="space-y-4 p-5 max-h-[75vh] overflow-y-auto">
+          {templates.length > 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-800/40 bg-amber-950/15 px-3 py-2">
+              <Bookmark className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="shrink-0 text-xs font-medium text-amber-200">Load Template:</span>
+              <select
+                value={selectedTemplateId}
+                onChange={(e) => applyTemplate(e.target.value)}
+                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+              >
+                <option value="">Custom run (no template)</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -410,6 +486,37 @@ export function RunModal({
             </label>
           )}
 
+          {templateSavedNotice && (
+            <div className="rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200">
+              {templateSavedNotice}
+            </div>
+          )}
+
+          {savingTemplate && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-700/60 bg-slate-950 p-2.5">
+              <input
+                value={templateName}
+                onChange={(e) => setTemplateName(e.target.value)}
+                placeholder="Template name (e.g. Nightly VulnBox Scan)"
+                className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSaveAsTemplate}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setSavingTemplate(false)}
+                className="rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="rounded-lg border border-red-900/60 bg-red-950/60 px-3 py-2 text-xs text-red-300">
               {error}
@@ -417,21 +524,33 @@ export function RunModal({
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-5 py-3">
           <button
-            onClick={onClose}
-            className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            type="button"
+            onClick={() => {
+              setSavingTemplate(true);
+              setTemplateSavedNotice(null);
+            }}
+            className="flex items-center gap-1.5 rounded-lg border border-amber-700/60 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
           >
-            Cancel
+            <Bookmark className="h-3.5 w-3.5" /> Save as Template
           </button>
-          <button
-            onClick={handleLaunch}
-            disabled={submitting}
-            className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-          >
-            <Play className="h-3.5 w-3.5" />
-            {submitting ? "Launching..." : "Launch Run"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleLaunch}
+              disabled={submitting}
+              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {submitting ? "Launching..." : "Launch Run"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

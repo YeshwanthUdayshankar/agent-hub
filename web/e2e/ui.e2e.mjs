@@ -354,42 +354,46 @@ engines:
     await page.getByRole("button", { name: "Launch Run" }).click();
 
     await page.locator(".xterm").waitFor({ timeout: 10000 });
-    await page.waitForTimeout(900);
-    await page.locator(".xterm").click();
+    await page.locator(".xterm-rows").getByText("Approve deployment?").waitFor({ timeout: 10000 });
+    await page.locator(".xterm-helper-textarea").focus();
     await page.keyboard.type("approved");
     await page.keyboard.press("Enter");
     await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 10000 });
     await snap("11-pty-terminal.png");
     console.log("✓ Flow 8: Interactive xterm.js PTY keyboard input & completion verified");
 
-    // 9. Scheduled Actions (Create, Live Cron Preview, Pause/Resume, Run Now)
-    await page.locator("aside").getByRole("button", { name: /Schedules/i }).click();
-    await page.getByRole("button", { name: /New Schedule/i }).click();
-    await page.getByText("Create Scheduled Action").waitFor();
-    await page.getByPlaceholder("Nightly security scan").fill("Nightly Demo Scan");
-    await page.getByRole("button", { name: /Daily 09:00/i }).click();
-    await page.getByText(/Next runs:/i).waitFor();
-    const schedSelects = page.locator("select");
-    const schedEngineOpt = await schedSelects
+    // 9. Run Templates + Scheduling a Template
+    await page.locator("aside").getByRole("button", { name: /Templates/i }).click();
+    await page.getByRole("button", { name: /New Template/i }).click();
+    await page.getByText("Create Run Template").waitFor();
+    await page.getByPlaceholder("VulnBox Deep Scan (simplify)").fill("Beta Deep Mutate Preset");
+    const tplSelects = page.locator("select");
+    const tplEngineOpt = await tplSelects
       .nth(0)
       .locator("option", { hasText: "Demo Mutate Engine" })
       .getAttribute("value");
-    await schedSelects.nth(0).selectOption(schedEngineOpt);
-    const schedRepoOpt = await schedSelects
+    await tplSelects.nth(0).selectOption(tplEngineOpt);
+    const tplRepoOpt = await tplSelects
       .nth(1)
       .locator("option", { hasText: "beta-app" })
       .getAttribute("value");
-    await schedSelects.nth(1).selectOption(schedRepoOpt);
+    await tplSelects.nth(1).selectOption(tplRepoOpt);
+    await page.getByRole("button", { name: "Save Template" }).click();
+    await page.getByText("Beta Deep Mutate Preset").waitFor();
+    await page.getByRole("button", { name: /Schedule\.\.\./i }).first().click();
+    await page.getByText("Create Scheduled Action").waitFor();
+    await page.getByRole("button", { name: /Daily 09:00/i }).click();
+    await page.getByText(/Next runs:/i).waitFor();
     await snap("13-schedule-modal.png");
     await page.getByRole("button", { name: "Create Schedule" }).click();
-    await page.getByText("Nightly Demo Scan").waitFor();
+    await page.getByText("Beta Deep Mutate Preset (Scheduled)").waitFor();
     await snap("14-schedules-list.png");
     await page.getByRole("button", { name: "Pause" }).click();
     await page.getByRole("button", { name: "Resume" }).waitFor();
     await page.getByRole("button", { name: "Resume" }).click();
     await page.getByRole("button", { name: "Run Now" }).click();
     await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
-    console.log("✓ Flow 9: Scheduled actions CRUD, cron preview, pause/resume, and Run Now verified");
+    console.log("✓ Flow 9: Run Template creation, Schedule-from-Template, cron preview, pause/resume, and Run Now verified");
 
     // 10. Relationship Map (Interactive Visual Graph)
     await page.locator("aside").getByRole("button", { name: /Relationship Map/i }).click();
