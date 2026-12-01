@@ -18,11 +18,18 @@ from agent_hub.models import (
     AssetInfo,
     GoalCampaignRecord,
     GoalFactRecord,
+    GoalInstallRequestRecord,
     GoalIntentRecord,
     RepoInfo,
     RunRecord,
 )
 from agent_hub.runner.adapters import load_cli_drivers
+from agent_hub.runner.capability_installer import (
+    CAPABILITY_BY_ID,
+    build_install_command_preview,
+    list_installable_capabilities,
+    sanitize_network_hosts,
+)
 from agent_hub.runner.providers import ModelPool, ResolvedBrain
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -64,12 +71,31 @@ class PlannedIntentSpec:
 
 
 @dataclass
+class PlannedInstallSpec:
+    capability_id: str | None = None
+    name: str = ""
+    kind: str = "cli-engine"  # "cli-engine" | "subagent" | "skill"
+    install_kind: str = "builtin_agent"  # "builtin_agent" | "package_cli" | "skill_md" | "subagent_md"
+    description: str = ""
+    reason: str = ""
+    command_preview: str = ""
+    package_manager: str | None = None
+    package_name: str | None = None
+    binary: str | None = None
+    base_args: list[str] = field(default_factory=list)
+    content_md: str | None = None
+    network_hosts: list[str] = field(default_factory=list)
+    used_by_step_refs: list[str] = field(default_factory=list)
+
+
+@dataclass
 class PlannerPlanResult:
     title: str
     summary: str
     intents: list[PlannedIntentSpec]
     brain_used: str
     tokens_used: int = 0
+    install_requests: list[PlannedInstallSpec] = field(default_factory=list)
 
 
 @dataclass
@@ -310,6 +336,9 @@ def build_capability_catalog(
                 "description": (a.description or "")[:180],
             }
         )
+    installable = [
+        c for c in list_installable_capabilities(assets) if not c.get("already_installed")
+    ]
     return {
         "target_repositories": [
             {
@@ -322,6 +351,18 @@ def build_capability_catalog(
             for r in target_repos
         ],
         "available_capabilities": cap_assets[:45],
+        "installable_capabilities_requiring_permission": [
+            {
+                "capability_id": c["id"],
+                "name": c["name"],
+                "kind": c["kind"],
+                "install_kind": c["install_kind"],
+                "description": c["description"],
+                "tags": c["tags"],
+                "network_hosts": c["network_hosts"],
+            }
+            for c in installable
+        ],
     }
 
 
@@ -424,6 +465,105 @@ def _parse_planned_intents(
     return specs
 
 
+def _parse_planned_installs(
+    raw_installs: list[Any],
+    existing_assets: list[AssetInfo],
+) -> list[PlannedInstallSpec]:
+    already_ids = {
+        c["id"] for c in list_installable_capabilities(existing_assets) if c.get("already_installed")
+    }
+    specs: list[PlannedInstallSpec] = []
+    seen_keys: set[str] = set()
+    for item in raw_installs:
+        if not isinstance(item, dict):
+            continue
+        cap_id = str(item.get("capability_id") or "").strip() or None
+        reason = str(item.get("reason") or "Required to fulfill a planned goal step.").strip()[:500]
+        used_by = [str(s).strip() for s in (item.get("used_by_steps") or item.get("used_by_step_refs") or []) if str(s).strip()]
+
+        if cap_id and cap_id in CAPABILITY_BY_ID:
+            if cap_id in already_ids:
+                continue
+            preset = CAPABILITY_BY_ID[cap_id]
+            key = f"cap:{preset.id}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            specs.append(
+                PlannedInstallSpec(
+                    capability_id=preset.id,
+                    name=preset.name,
+                    kind=preset.kind,
+                    install_kind=preset.install_kind,
+                    description=preset.description,
+                    reason=reason,
+                    command_preview=build_install_command_preview(
+                        install_kind=preset.install_kind,
+                        capability_id=preset.id,
+                        name=preset.name,
+                        package_manager=preset.package_manager,
+                        package_name=preset.package_name,
+                    ),
+                    package_manager=preset.package_manager,
+                    package_name=preset.package_name,
+                    binary=preset.binary,
+                    base_args=list(preset.base_args),
+                    network_hosts=list(preset.network_hosts),
+                    used_by_step_refs=used_by,
+                )
+            )
+            continue
+
+        # Custom Planner-proposed Skill / Subagent / Package CLI
+        name = str(item.get("name") or "").strip()[:100]
+        if not name:
+            continue
+        raw_ik = str(item.get("install_kind") or "skill_md").strip().lower()
+        if raw_ik not in ("package_cli", "skill_md", "subagent_md"):
+            raw_ik = "skill_md"
+        kind_map = {
+            "package_cli": "cli-engine",
+            "skill_md": "skill",
+            "subagent_md": "subagent",
+        }
+        kind = kind_map[raw_ik]
+        pm = str(item.get("package_manager") or "uv").strip().lower() if raw_ik == "package_cli" else None
+        pkg = str(item.get("package_name") or "").strip() or None
+        binary = str(item.get("binary") or "").strip() or None
+        base_args = [str(a).strip() for a in (item.get("base_args") or []) if str(a).strip()]
+        content_md = str(item.get("content_md") or "").strip() or None
+        net_hosts = sanitize_network_hosts([str(h) for h in (item.get("network_hosts") or []) if h])
+        key = f"custom:{raw_ik}:{name.lower()}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        specs.append(
+            PlannedInstallSpec(
+                capability_id=cap_id,
+                name=name,
+                kind=kind,
+                install_kind=raw_ik,
+                description=str(item.get("description") or reason).strip()[:400],
+                reason=reason,
+                command_preview=build_install_command_preview(
+                    install_kind=raw_ik,
+                    capability_id=cap_id,
+                    name=name,
+                    package_manager=pm,
+                    package_name=pkg,
+                ),
+                package_manager=pm,
+                package_name=pkg,
+                binary=binary,
+                base_args=base_args,
+                content_md=content_md,
+                network_hosts=net_hosts,
+                used_by_step_refs=used_by,
+            )
+        )
+    return specs
+
+
 def generate_goal_plan(
     config: HubConfig,
     pool: ModelPool,
@@ -455,10 +595,24 @@ def generate_goal_plan(
         "4. Assign a meaningful `anchor` to each step (e.g. `repo:<name>`, `check:lint`, `check:tests`, `security:audit`) "
         "for Knowledge Graph deduplication.\n"
         "5. Only set `allow_edits: true` on steps that genuinely need to modify code (and never if `scope_policy.allow_edits` is false).\n"
-        "6. Respond ONLY with valid JSON matching this schema:\n"
+        "6. MISSING CAPABILITIES / INSTALL PERMISSION: If the goal needs an agent, skill, or CLI tool that is NOT in "
+        "`available_capabilities` (e.g. a Web Search Agent, Research Analyst Subagent, Security Auditor Skill, or a CLI package), "
+        "request user permission to install it in `install_requests`. Prefer vetted entries from "
+        "`installable_capabilities_requiring_permission` using `capability_id`, or propose a custom `skill_md`, `subagent_md`, "
+        "or `package_cli`. List the step IDs that need it in `used_by_steps`.\n"
+        "7. Respond ONLY with valid JSON matching this schema:\n"
         "{\n"
         '  "title": "Short campaign title",\n'
         '  "summary": "2-sentence strategic overview of the plan",\n'
+        '  "install_requests": [\n'
+        "    {\n"
+        '      "capability_id": "web-search-agent (optional if matching installable_capabilities_requiring_permission)",\n'
+        '      "name": "Web Search Agent",\n'
+        '      "install_kind": "builtin_agent | package_cli | skill_md | subagent_md",\n'
+        '      "reason": "Why the goal needs this capability",\n'
+        '      "used_by_steps": ["step_1"]\n'
+        "    }\n"
+        "  ],\n"
         '  "intents": [\n'
         "    {\n"
         '      "id": "step_1",\n'
@@ -496,11 +650,12 @@ def generate_goal_plan(
 
     if not pool.brains:
         # Deterministic fallback plan when no LLM brains are configured at all
-        fallback_intents = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        fallback_intents, fallback_installs = _build_heuristic_fallback_plan(campaign, target_repos, assets)
         return PlannerPlanResult(
             title=campaign.title or campaign.goal_prompt[:60],
             summary="Deterministic plan generated from discovered capabilities (no LLM brain configured).",
             intents=fallback_intents,
+            install_requests=fallback_installs,
             brain_used="heuristic",
             tokens_used=0,
         )
@@ -519,13 +674,17 @@ def generate_goal_plan(
         assets_by_id=assets_by_id,
         allow_edits_global=campaign.allow_edits,
     )
+    install_requests = _parse_planned_installs(parsed.get("install_requests") or [], assets)
     if not intents:
-        intents = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        intents, fallback_installs = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        if not install_requests:
+            install_requests = fallback_installs
 
     return PlannerPlanResult(
         title=str(parsed.get("title") or campaign.title or campaign.goal_prompt[:60]).strip()[:120],
         summary=str(parsed.get("summary") or "Structured multi-step plan ready for approval.").strip(),
         intents=intents[: campaign.max_intents],
+        install_requests=install_requests,
         brain_used=brain_used,
         tokens_used=tokens,
     )
@@ -535,22 +694,80 @@ def _build_heuristic_fallback_plan(
     campaign: GoalCampaignRecord,
     target_repos: list[RepoInfo],
     assets: list[AssetInfo],
-) -> list[PlannedIntentSpec]:
+) -> tuple[list[PlannedIntentSpec], list[PlannedInstallSpec]]:
     prompt_l = campaign.goal_prompt.lower()
     matched_repo = next((r for r in target_repos if r.name.lower() in prompt_l), None)
-    cli_eng = next((a for a in assets if a.kind == "cli-engine"), None)
-    return [
-        PlannedIntentSpec(
-            ref_id="step_1",
-            title=f"Execute {cli_eng.name}" if cli_eng else "Execute Goal Task",
-            objective=campaign.goal_prompt,
-            anchor=f"repo:{matched_repo.name}" if matched_repo else "goal:workspace",
-            assigned_asset_id=cli_eng.id if cli_eng else None,
-            run_mode="direct" if cli_eng else "agent",
-            target_repo_id=matched_repo.id if matched_repo else None,
-            allow_edits=campaign.allow_edits,
+    install_reqs: list[PlannedInstallSpec] = []
+
+    needs_web_search = any(
+        kw in prompt_l
+        for kw in (
+            "web search",
+            "search the web",
+            "search online",
+            "internet search",
+            "browse the web",
+            "look up online",
+            "fetch url",
+            "web research",
         )
-    ]
+    )
+    existing_web_agent = next(
+        (a for a in assets if a.id == "engine_web-search-agent" or "web search" in a.name.lower()),
+        None,
+    )
+    if needs_web_search and existing_web_agent is None:
+        preset = CAPABILITY_BY_ID["web-search-agent"]
+        install_reqs.append(
+            PlannedInstallSpec(
+                capability_id=preset.id,
+                name=preset.name,
+                kind=preset.kind,
+                install_kind=preset.install_kind,
+                description=preset.description,
+                reason="Goal requires searching/fetching information from the web, and no Web Search Agent is installed yet.",
+                command_preview=build_install_command_preview(
+                    install_kind=preset.install_kind,
+                    capability_id=preset.id,
+                    name=preset.name,
+                ),
+                binary=preset.binary,
+                network_hosts=list(preset.network_hosts),
+                used_by_step_refs=["step_1"],
+            )
+        )
+        return (
+            [
+                PlannedIntentSpec(
+                    ref_id="step_1",
+                    title="Web Search & Research",
+                    objective=campaign.goal_prompt,
+                    anchor="research:web",
+                    assigned_asset_id=None,
+                    run_mode="direct",
+                    target_repo_id=matched_repo.id if matched_repo else None,
+                    allow_edits=False,
+                )
+            ],
+            install_reqs,
+        )
+
+    cli_eng = existing_web_agent if needs_web_search else next((a for a in assets if a.kind == "cli-engine"), None)
+    return (
+        [
+            PlannedIntentSpec(
+                ref_id="step_1",
+                title=f"Execute {cli_eng.name}" if cli_eng else "Execute Goal Task",
+                objective=campaign.goal_prompt,
+                anchor=f"repo:{matched_repo.name}" if matched_repo else "goal:workspace",
+                assigned_asset_id=cli_eng.id if cli_eng else None,
+                run_mode="direct" if cli_eng else "agent",
+                target_repo_id=matched_repo.id if matched_repo else None,
+                allow_edits=campaign.allow_edits,
+            )
+        ],
+        install_reqs,
+    )
 
 
 def evaluate_graph_wakeup(
@@ -670,6 +887,7 @@ def render_execution_plan_markdown(
     intents: list[GoalIntentRecord],
     facts: list[GoalFactRecord],
     worktree_diffs: list[dict[str, Any]] | None = None,
+    install_requests: list[GoalInstallRequestRecord] | None = None,
 ) -> str:
     """Render a complete, portable Markdown document of the campaign state, execution plan, and facts."""
     lines = [
@@ -703,6 +921,16 @@ def render_execution_plan_markdown(
                 f"{h.get('facts_count', 0)} facts"
             )
             lines.append("")
+
+    if install_requests:
+        lines.extend([f"## Requested Agent / Skill Installations ({len(install_requests)})", ""])
+        for ir in install_requests:
+            lines.append(f"- **{ir.name}** (`{ir.kind}`, `{ir.status}`) — {ir.reason}")
+            if ir.command_preview:
+                lines.append(f"  - Action: `{ir.command_preview}`")
+            if ir.network_hosts:
+                lines.append(f"  - Network Hosts: `{', '.join(ir.network_hosts)}`")
+        lines.append("")
 
     lines.extend([f"## Execution Plan ({len(intents)} step(s))", ""])
     for it in intents:

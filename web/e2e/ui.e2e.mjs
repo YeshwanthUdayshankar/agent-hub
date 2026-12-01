@@ -111,6 +111,34 @@ if "Strategist Planner" in prompt and "waking up on a Dual-Graph" in prompt:
     }
     print(json.dumps({"event": "result", "result": {"conversation_id": "conv-planner-2", "status": "SUCCESS", "response": json.dumps(out_obj), "usage": {"total_tokens": 110}}}), flush=True)
     sys.exit(0)
+if "Strategist Planner" in prompt and "fastapi security" in prompt.lower():
+    out_obj = {
+        "title": "Web Search Research Goal",
+        "summary": "Install Web Search Agent (requires permission) and run web research.",
+        "install_requests": [
+            {
+                "capability_id": "web-search-agent",
+                "name": "Web Search Agent",
+                "install_kind": "builtin_agent",
+                "reason": "Need Web Search Agent to search FastAPI security docs online.",
+                "used_by_steps": ["step_1"],
+            }
+        ],
+        "intents": [
+            {
+                "id": "step_1",
+                "title": "Search FastAPI Security Docs",
+                "objective": "Use Web Search Agent to search FastAPI security best practices.",
+                "anchor": "research:fastapi",
+                "depends_on": [],
+                "assigned_asset_id": None,
+                "run_mode": "direct",
+                "allow_edits": False,
+            }
+        ],
+    }
+    print(json.dumps({"event": "result", "result": {"conversation_id": "conv-planner-web", "status": "SUCCESS", "response": json.dumps(out_obj), "usage": {"total_tokens": 120}}}), flush=True)
+    sys.exit(0)
 if "Strategist Planner" in prompt:
     out_obj = {
         "title": "E2E Autonomous Audit Plan",
@@ -722,10 +750,31 @@ engines:
     await snap("23-goals-continue-phase2.png");
     console.log("✓ Flow 17: Goal Orchestrator (Plan -> Permission Gate -> Autonomous Execution -> Saved State -> Continue Phase 2) verified");
 
+    // 18. Missing Agent Install Permission Gate (e.g., Web Search Agent)
+    await page.locator("aside").getByRole("button", { name: /^Goals/i }).click();
+    await page.getByText(/Goal Orchestrator \(Plan/i).waitFor();
+    await page
+      .getByPlaceholder(/Describe the overall goal you want achieved/i)
+      .fill("Do a web search for FastAPI security best practices and summarize.");
+    await page.getByRole("button", { name: "cli:agy", exact: true }).click();
+    await page.getByRole("button", { name: /Generate Execution Plan/i }).click();
+    await page.getByText(/Required Agents & Skills — Install Permission/i).waitFor({ timeout: 20000 });
+    await page.getByText("Web Search Agent").first().waitFor();
+    await page.getByText("html.duckduckgo.com").first().waitFor();
+    await page.getByRole("button", { name: /Approve 1 Install & Execute/i }).waitFor();
+    await snap("24-goals-install-permission.png");
+    await page.getByRole("button", { name: /Approve & Install/i }).click();
+    await page.getByText(/Installed and registered requested capability/i).waitFor({ timeout: 15000 });
+    await page.locator("span", { hasText: /^installed$/ }).first().waitFor({ timeout: 10000 });
+    // Verify newly installed Web Search Agent now appears under the Agents tab!
+    await page.locator("aside").getByRole("button", { name: /^Agents/i }).click();
+    await page.getByText("Web Search Agent").first().waitFor({ timeout: 10000 });
+    console.log("✓ Flow 18: Missing Agent Install Permission Gate (Web Search Agent -> Approve & Install -> Live in Agents tab) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 17 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 18 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

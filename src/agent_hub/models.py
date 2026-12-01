@@ -595,6 +595,36 @@ class GoalReplanRequest(BaseModel):
 class GoalApproveRequest(BaseModel):
     intent_ids: list[str] = Field(default_factory=list)
     auto_approve_adaptive: bool | None = None
+    approve_install_ids: list[str] = Field(default_factory=list)
+    install_all_proposed: bool = False
+
+
+GoalInstallStatus = Literal["proposed", "installing", "installed", "rejected", "failed"]
+
+
+class GoalInstallRequestRecord(BaseModel):
+    id: str
+    campaign_id: str
+    phase: int = 1
+    capability_id: str | None = None
+    name: str
+    kind: Literal["cli-engine", "subagent", "skill"] = "cli-engine"
+    install_kind: Literal["builtin_agent", "package_cli", "skill_md", "subagent_md"] = "builtin_agent"
+    description: str = ""
+    reason: str = ""
+    command_preview: str = ""
+    package_manager: str | None = None
+    package_name: str | None = None
+    binary: str | None = None
+    base_args: list[str] = Field(default_factory=list)
+    content_md: str | None = None
+    network_hosts: list[str] = Field(default_factory=list)
+    used_by_intent_ids: list[str] = Field(default_factory=list)
+    status: GoalInstallStatus = "proposed"
+    installed_asset_id: str | None = None
+    install_output: str = ""
+    created_at: str
+    resolved_at: str | None = None
 
 
 class GoalCampaignRecord(BaseModel):
@@ -697,6 +727,7 @@ class GoalDetailResponse(BaseModel):
     intents: list[GoalIntentRecord] = Field(default_factory=list)
     facts: list[GoalFactRecord] = Field(default_factory=list)
     events: list[GoalEventRecord] = Field(default_factory=list)
+    install_requests: list[GoalInstallRequestRecord] = Field(default_factory=list)
     brain_pool_status: list[dict[str, Any]] = Field(default_factory=list)
     worktree_diffs: list[dict[str, Any]] = Field(default_factory=list)
     checkpoints: list[GoalCheckpointInfo] = Field(default_factory=list)

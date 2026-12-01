@@ -541,3 +541,109 @@ async def test_goal_orchestrator_repo_free_standalone_goal(tmp_path: Path) -> No
             assert len(f_detail["campaign"]["goal_history"]) == 2
             fork_traces = list((Path(f_detail["campaign"]["snapshot_path"]).parent / "traces").glob("parent_*.log"))
             assert len(fork_traces) >= 1
+
+
+@pytest.mark.asyncio
+async def test_goal_orchestrator_missing_web_search_agent_install_permission(tmp_path: Path) -> None:
+    """When a goal requires a missing agent (e.g. Web Search Agent), Planner asks permission to install it first."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    cfg.ensure_dirs()
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
+            # 1. Confirm Web Search Agent is listed as installable & NOT installed yet
+            caps_res = await client.get("/api/capabilities/installable")
+            assert caps_res.status_code == 200
+            web_cap = next(c for c in caps_res.json() if c["id"] == "web-search-agent")
+            assert web_cap["already_installed"] is False
+
+            # 2. Submit a web-search goal -> Planner requests permission to install Web Search Agent
+            created = await client.post(
+                "/api/goals",
+                json={
+                    "goal_prompt": "Do a web search for FastAPI security best practices and summarize.",
+                    "brain_pool": ["none"],
+                    "security_profile": "safe_sandbox",
+                    "allow_edits": False,
+                },
+            )
+            assert created.status_code == 200, created.text
+            goal_id = created.json()["id"]
+
+            detail: dict[str, Any] = {}
+            for _ in range(80):
+                detail = (await client.get(f"/api/goals/{goal_id}")).json()
+                if detail["campaign"]["status"] in ("awaiting_approval", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["campaign"]["status"] == "awaiting_approval", detail
+            assert len(detail["install_requests"]) == 1
+            inst = detail["install_requests"][0]
+            assert inst["capability_id"] == "web-search-agent"
+            assert inst["status"] == "proposed"
+            assert "html.duckduckgo.com" in inst["network_hosts"]
+            assert "pending install" in detail["intents"][0]["assigned_asset_name"].lower()
+
+            # 3. Permission Gate enforcement: executing WITHOUT approving install must be blocked (HTTP 400)!
+            blocked = await client.post(f"/api/goals/{goal_id}/approve", json={})
+            assert blocked.status_code == 400
+            assert not (cfg.config_dir / "tools" / "web_search_agent.py").exists()
+
+            # 4. User explicitly clicks "Approve & Install"
+            ok_inst = await client.post(f"/api/goals/{goal_id}/installs/{inst['id']}/approve")
+            assert ok_inst.status_code == 200, ok_inst.text
+            inst_done = ok_inst.json()
+            assert inst_done["status"] == "installed"
+            assert inst_done["installed_asset_id"] == "engine_web-search-agent"
+
+            # Verify installed CLI script is real, executable, and responds cleanly to --version/--help
+            script_path = cfg.config_dir / "tools" / "web_search_agent.py"
+            assert script_path.is_file()
+            ver = subprocess.run([str(script_path), "--version"], capture_output=True, text=True, check=True)
+            assert "web-search-agent 1.0.0" in ver.stdout
+
+            # Verify catalog rescan registered it immediately under /api/assets & /api/capabilities/installable
+            assets = (await client.get("/api/assets")).json()
+            assert any(a["id"] == "engine_web-search-agent" for a in assets)
+            caps_after = (await client.get("/api/capabilities/installable")).json()
+            web_cap_after = next(c for c in caps_after if c["id"] == "web-search-agent")
+            assert web_cap_after["already_installed"] is True
+
+            # Verify intent was re-bound & campaign network_allowlist updated with approved search hosts
+            detail_after = (await client.get(f"/api/goals/{goal_id}")).json()
+            assert detail_after["intents"][0]["assigned_asset_id"] == "engine_web-search-agent"
+            assert detail_after["intents"][0]["assigned_asset_name"] == "Web Search Agent"
+            assert "html.duckduckgo.com" in detail_after["campaign"]["network_allowlist"]
+
+            # 5. Also verify reject flow works cleanly on a separate custom install request
+            from agent_hub.models import GoalInstallRequestRecord
+            from agent_hub.scanner import utc_now_iso
+
+            custom_req = GoalInstallRequestRecord(
+                id="inst_reject01",
+                campaign_id=goal_id,
+                phase=1,
+                name="Optional Custom Skill",
+                kind="skill",
+                install_kind="skill_md",
+                reason="Optional extra checklist",
+                content_md="---\nname: Optional Custom Skill\n---\n# Checklist\n",
+                status="proposed",
+                created_at=utc_now_iso(),
+            )
+            await app.state.db.add_goal_install_request(custom_req)
+            rej = await client.post(f"/api/goals/{goal_id}/installs/inst_reject01/reject")
+            assert rej.status_code == 200
+            assert rej.json()["status"] == "rejected"

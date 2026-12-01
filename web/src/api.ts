@@ -345,11 +345,24 @@ export const api = {
     }),
   approveGoal: (
     campaignId: string,
-    payload?: { intent_ids?: string[]; auto_approve_adaptive?: boolean }
+    payload?: {
+      intent_ids?: string[];
+      auto_approve_adaptive?: boolean;
+      approve_install_ids?: string[];
+      install_all_proposed?: boolean;
+    }
   ) =>
     request<GoalCampaignRecord>(`/api/goals/${campaignId}/approve`, {
       method: "POST",
       body: JSON.stringify(payload || {}),
+    }),
+  approveGoalInstall: (campaignId: string, installId: string) =>
+    request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/approve`, {
+      method: "POST",
+    }),
+  rejectGoalInstall: (campaignId: string, installId: string) =>
+    request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/reject`, {
+      method: "POST",
     }),
   pauseGoal: (campaignId: string) =>
     request<GoalCampaignRecord>(`/api/goals/${campaignId}/pause`, { method: "POST" }),

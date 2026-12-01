@@ -20,13 +20,19 @@ from agent_hub.models import (
     GoalDetailResponse,
     GoalEventRecord,
     GoalFactRecord,
+    GoalInstallRequestRecord,
     GoalIntentRecord,
     GoalIntentUpdateRequest,
     GoalTraceMatch,
     RunRequest,
 )
+from agent_hub.runner.capability_installer import (
+    install_capability_request,
+    sanitize_network_hosts,
+)
 from agent_hub.runner.env_redactor import build_run_env
 from agent_hub.runner.goal_planner import (
+    PlannedInstallSpec,
     PlannedIntentSpec,
     compute_dedup_key,
     distill_worker_run_to_facts,
@@ -44,7 +50,7 @@ from agent_hub.runner.worktree import (
     has_commits,
     is_git_repo,
 )
-from agent_hub.scanner import utc_now_iso
+from agent_hub.scanner import scan_workspace, utc_now_iso
 
 
 @dataclass
@@ -153,6 +159,7 @@ class GoalOrchestrator:
         intents = await self.db.list_goal_intents(campaign_id)
         facts = await self.db.list_goal_facts(campaign_id)
         events = await self.db.list_goal_events(campaign_id)
+        install_requests = await self.db.list_goal_install_requests(campaign_id)
         act = self._active.get(campaign_id)
         if act is not None:
             pool_status = act.pool.status_snapshot()
@@ -161,7 +168,7 @@ class GoalOrchestrator:
             pool_status = pool.status_snapshot()
         diffs = self._compute_worktree_diffs(campaign)
         saved_at = utc_now_iso()
-        plan_md = render_execution_plan_markdown(campaign, intents, facts, diffs)
+        plan_md = render_execution_plan_markdown(campaign, intents, facts, diffs, install_requests)
         bundle: dict[str, Any] = {
             "schema_version": "agent-hub.goal-state.v1",
             "saved_at": saved_at,
@@ -169,6 +176,7 @@ class GoalOrchestrator:
             "intents": [it.model_dump() for it in intents],
             "facts": [f.model_dump() for f in facts],
             "events": [ev.model_dump() for ev in events],
+            "install_requests": [ir.model_dump() for ir in install_requests],
             "brain_pool_status": pool_status,
             "worktree_diffs": diffs,
             "execution_plan_md": plan_md,
@@ -395,6 +403,196 @@ class GoalOrchestrator:
             created.append(rec)
             next_seq += 1
         return created
+
+    async def _persist_planned_installs(
+        self,
+        campaign: GoalCampaignRecord,
+        install_specs: list[PlannedInstallSpec],
+        intent_specs: list[PlannedIntentSpec],
+        created_intents: list[GoalIntentRecord],
+    ) -> list[GoalInstallRequestRecord]:
+        if not install_specs:
+            return []
+        ref_to_intent_id = {
+            sp.ref_id: it.id for sp, it in zip(intent_specs, created_intents, strict=False)
+        }
+        existing = await self.db.list_goal_install_requests(campaign.id)
+        existing_keys = {
+            (r.capability_id or r.name.lower())
+            for r in existing
+            if r.status in ("proposed", "installing", "installed")
+        }
+        now = utc_now_iso()
+        persisted: list[GoalInstallRequestRecord] = []
+        for sp in install_specs:
+            key = sp.capability_id or sp.name.lower()
+            if key in existing_keys:
+                continue
+            existing_keys.add(key)
+            linked_ids = [ref_to_intent_id[r] for r in sp.used_by_step_refs if r in ref_to_intent_id]
+            rec = GoalInstallRequestRecord(
+                id=f"inst_{uuid.uuid4().hex[:8]}",
+                campaign_id=campaign.id,
+                phase=campaign.phase,
+                capability_id=sp.capability_id,
+                name=sp.name,
+                kind=sp.kind,  # type: ignore[arg-type]
+                install_kind=sp.install_kind,  # type: ignore[arg-type]
+                description=sp.description,
+                reason=sp.reason,
+                command_preview=sp.command_preview,
+                package_manager=sp.package_manager,
+                package_name=sp.package_name,
+                binary=sp.binary,
+                base_args=list(sp.base_args),
+                content_md=sp.content_md,
+                network_hosts=list(sp.network_hosts),
+                used_by_intent_ids=linked_ids,
+                status="proposed",
+                created_at=now,
+            )
+            await self.db.add_goal_install_request(rec)
+            persisted.append(rec)
+            # Tag any waiting intent with a clear pending-install label
+            for iid in linked_ids:
+                it = await self.db.get_goal_intent(iid)
+                if it is not None and not it.assigned_asset_id:
+                    await self.db.update_goal_intent(
+                        iid,
+                        assigned_asset_name=f"{sp.name} (pending install)",
+                        assigned_asset_kind=sp.kind,
+                    )
+        return persisted
+
+    async def approve_install_request(
+        self, campaign_id: str, install_id: str
+    ) -> GoalInstallRequestRecord:
+        campaign = await self.db.get_goal(campaign_id)
+        if campaign is None:
+            raise FileNotFoundError(f"Goal campaign not found: {campaign_id}")
+        rec = await self.db.get_goal_install_request(install_id)
+        if rec is None or rec.campaign_id != campaign_id:
+            raise FileNotFoundError(f"Install request not found: {install_id}")
+        if rec.status == "installed":
+            return rec
+        if rec.status == "installing":
+            raise ValueError("Installation is already in progress.")
+
+        await self.db.update_goal_install_request(install_id, status="installing")
+        await self._emit_event(
+            campaign_id,
+            "approval",
+            f"User approved installation of '{rec.name}' ({rec.kind})",
+            rec.command_preview or rec.reason,
+            {"install_id": install_id, "capability_id": rec.capability_id},
+        )
+
+        try:
+            asset_id, install_output = await asyncio.to_thread(
+                install_capability_request, self.config, rec
+            )
+            # Immediately rescan workspace & registry so the new agent/skill is live in the catalog!
+            repos, assets = await asyncio.to_thread(scan_workspace, self.config)
+            await self.db.replace_catalog(repos, assets)
+            installed_asset = await self.db.get_asset(asset_id)
+
+            # Merge any required network allowlist hosts onto the campaign for Safe Sandbox egress
+            if rec.network_hosts:
+                cur_camp = await self.db.get_goal(campaign_id)
+                if cur_camp is not None:
+                    merged_hosts = list(cur_camp.network_allowlist)
+                    for h in sanitize_network_hosts(rec.network_hosts):
+                        if h not in merged_hosts:
+                            merged_hosts.append(h)
+                    await self.db.update_goal(
+                        campaign_id,
+                        network_allowlist=merged_hosts,
+                        updated_at=utc_now_iso(),
+                    )
+
+            # Re-bind waiting intents to the newly installed capability
+            intents = await self.db.list_goal_intents(campaign_id)
+            linked_set = set(rec.used_by_intent_ids)
+            for it in intents:
+                if it.id in linked_set or (
+                    not it.assigned_asset_id
+                    and rec.name.lower() in (it.assigned_asset_name or "").lower()
+                ):
+                    new_kind = installed_asset.kind if installed_asset else rec.kind
+                    new_name = installed_asset.name if installed_asset else rec.name
+                    new_mode = "direct" if (it.run_mode == "direct" and new_kind == "cli-engine") else "agent"
+                    await self.db.update_goal_intent(
+                        it.id,
+                        assigned_asset_id=installed_asset.id if installed_asset else asset_id,
+                        assigned_asset_name=new_name,
+                        assigned_asset_kind=new_kind,
+                        run_mode=new_mode,
+                    )
+
+            updated = await self.db.update_goal_install_request(
+                install_id,
+                status="installed",
+                installed_asset_id=installed_asset.id if installed_asset else asset_id,
+                install_output=install_output[:2000],
+                resolved_at=utc_now_iso(),
+            )
+            assert updated is not None
+            await self._emit_event(
+                campaign_id,
+                "approval",
+                f"Installed & registered '{rec.name}' ({updated.installed_asset_id})",
+                install_output[:600],
+                {"install_id": install_id, "asset_id": updated.installed_asset_id},
+            )
+            await self._save_campaign_snapshot(campaign_id)
+            await self.run_orchestrator._notify_global(campaign_id, "catalog_updated")
+            act = self._active.get(campaign_id)
+            if act is not None:
+                act.publish({"type": "install_updated", "install": updated.model_dump()})
+            return updated
+        except Exception as exc:
+            await self.db.update_goal_install_request(
+                install_id,
+                status="failed",
+                install_output=str(exc)[:2000],
+                resolved_at=utc_now_iso(),
+            )
+            await self._emit_event(
+                campaign_id,
+                "error",
+                f"Failed to install '{rec.name}'",
+                str(exc)[:600],
+                {"install_id": install_id},
+            )
+            await self._save_campaign_snapshot(campaign_id)
+            raise RuntimeError(f"Installation of '{rec.name}' failed: {exc}") from exc
+
+    async def reject_install_request(
+        self, campaign_id: str, install_id: str
+    ) -> GoalInstallRequestRecord:
+        rec = await self.db.get_goal_install_request(install_id)
+        if rec is None or rec.campaign_id != campaign_id:
+            raise FileNotFoundError(f"Install request not found: {install_id}")
+        if rec.status == "installed":
+            raise ValueError("Capability is already installed.")
+        updated = await self.db.update_goal_install_request(
+            install_id,
+            status="rejected",
+            resolved_at=utc_now_iso(),
+        )
+        assert updated is not None
+        await self._emit_event(
+            campaign_id,
+            "approval",
+            f"User rejected installation of '{rec.name}'",
+            "You can skip dependent steps or ask the Planner to revise the plan without this tool.",
+            {"install_id": install_id},
+        )
+        await self._save_campaign_snapshot(campaign_id)
+        act = self._active.get(campaign_id)
+        if act is not None:
+            act.publish({"type": "install_updated", "install": updated.model_dump()})
+        return updated
 
     async def create_campaign(self, req: GoalCreateRequest) -> GoalCampaignRecord:
         all_repos = {r.id: r for r in await self.db.list_repos()}
@@ -703,9 +901,13 @@ class GoalOrchestrator:
 
             if revision_feedback:
                 await self.db.delete_proposed_intents(campaign_id)
+                await self.db.delete_proposed_install_requests(campaign_id)
 
             created = await self._persist_planned_intents(
                 campaign, plan_res.intents, is_adaptive=False, initial_status="proposed"
+            )
+            created_installs = await self._persist_planned_installs(
+                campaign, plan_res.install_requests, plan_res.intents, created
             )
             await self.db.update_goal(
                 campaign_id,
@@ -716,12 +918,20 @@ class GoalOrchestrator:
                 error_message=None,
                 updated_at=utc_now_iso(),
             )
+            install_suffix = (
+                f" + {len(created_installs)} install permission request(s)" if created_installs else ""
+            )
             await self._emit_event(
                 campaign_id,
                 "approval",
-                f"Execution Plan ready ({len(created)} step(s)) — awaiting your permission",
+                f"Execution Plan ready ({len(created)} step(s){install_suffix}) — awaiting your permission",
                 f"Planned via {plan_res.brain_used}: {plan_res.summary}",
-                {"brain_used": plan_res.brain_used, "step_count": len(created), "phase": campaign.phase},
+                {
+                    "brain_used": plan_res.brain_used,
+                    "step_count": len(created),
+                    "install_request_count": len(created_installs),
+                    "phase": campaign.phase,
+                },
             )
             await self._save_campaign_snapshot(campaign_id)
             act.publish({"type": "status", "status": "awaiting_approval"})
@@ -819,6 +1029,30 @@ class GoalOrchestrator:
             await self.db.update_goal(
                 campaign_id, auto_approve_adaptive=req.auto_approve_adaptive, updated_at=utc_now_iso()
             )
+            campaign = await self.db.get_goal(campaign_id)
+            assert campaign is not None
+
+        # Enforce explicit install permission gate before executing any Worker steps
+        pending_installs = [
+            ir for ir in await self.db.list_goal_install_requests(campaign_id) if ir.status == "proposed"
+        ]
+        if pending_installs:
+            approved_ids = set(req.approve_install_ids) if (req and req.approve_install_ids) else set()
+            to_install = (
+                pending_installs
+                if (req and req.install_all_proposed)
+                else [ir for ir in pending_installs if ir.id in approved_ids]
+            )
+            for ir in to_install:
+                await self.approve_install_request(campaign_id, ir.id)
+            still_pending = [
+                ir for ir in await self.db.list_goal_install_requests(campaign_id) if ir.status == "proposed"
+            ]
+            if still_pending:
+                names = ", ".join(ir.name for ir in still_pending)
+                raise ValueError(
+                    f"Approve or reject pending agent/skill installation request(s) first: {names}"
+                )
             campaign = await self.db.get_goal(campaign_id)
             assert campaign is not None
 
@@ -1403,6 +1637,7 @@ class GoalOrchestrator:
         intents = await self.db.list_goal_intents(campaign_id)
         facts = await self.db.list_goal_facts(campaign_id)
         events = await self.db.list_goal_events(campaign_id)
+        install_requests = await self.db.list_goal_install_requests(campaign_id)
 
         act = self._active.get(campaign_id)
         if act is not None:
@@ -1419,6 +1654,7 @@ class GoalOrchestrator:
             intents=intents,
             facts=facts,
             events=events,
+            install_requests=install_requests,
             brain_pool_status=pool_status,
             worktree_diffs=diffs,
             checkpoints=checkpoints,

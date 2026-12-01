@@ -24,6 +24,9 @@ import {
   ArrowRight,
   GitFork,
   History,
+  PackagePlus,
+  XCircle,
+  Globe,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { GoalDetailResponse, GoalFactRecord, GoalIntentRecord, GoalTraceMatch } from "../types";
@@ -92,11 +95,38 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
     return Object.entries(map);
   }, [detail?.facts]);
 
-  const handleApprove = async () => {
+  const handleApprove = async (installAll = false) => {
     setBusy(true);
     setError(null);
     try {
-      await api.approveGoal(goalId);
+      await api.approveGoal(goalId, installAll ? { install_all_proposed: true } : {});
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveInstall = async (installId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.approveGoalInstall(goalId, installId);
+      setSnapshotMsg("Installed and registered requested capability into Agent Hub.");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectInstall = async (installId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.rejectGoalInstall(goalId, installId);
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -289,8 +319,18 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
     );
   }
 
-  const { campaign, intents, facts, events, brain_pool_status, worktree_diffs, checkpoints = [] } = detail;
+  const {
+    campaign,
+    intents,
+    facts,
+    events,
+    install_requests = [],
+    brain_pool_status,
+    worktree_diffs,
+    checkpoints = [],
+  } = detail;
   const needsApproval = campaign.status === "awaiting_approval" || campaign.status === "awaiting_replan";
+  const pendingInstalls = install_requests.filter((ir) => ir.status === "proposed");
   const canContinue = ["succeeded", "failed", "paused", "cancelled"].includes(campaign.status);
   const seqById = Object.fromEntries(intents.map((i) => [i.id, i.seq]));
   const totalChanges = worktree_diffs.reduce((acc, d) => acc + d.files.length, 0);
@@ -584,11 +624,17 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleApprove()}
+                onClick={() => void handleApprove(pendingInstalls.length > 0)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                {busy ? "Starting..." : "Approve & Execute"}
+                {busy
+                  ? pendingInstalls.length > 0
+                    ? "Installing & Starting..."
+                    : "Starting..."
+                  : pendingInstalls.length > 0
+                  ? `Approve ${pendingInstalls.length} Install${pendingInstalls.length === 1 ? "" : "s"} & Execute`
+                  : "Approve & Execute"}
               </button>
             </div>
           </div>
@@ -611,6 +657,120 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Missing Agents / Skills — Install Permission Gate */}
+      {install_requests.length > 0 && (
+        <div className="space-y-2.5 rounded-xl border border-sky-600/50 bg-sky-950/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-sky-200">
+              <PackagePlus className="h-4 w-4 text-sky-400" />
+              Required Agents &amp; Skills — Install Permission ({install_requests.length})
+            </div>
+            <span className="text-[11px] text-sky-300/80">
+              Nothing is installed until you explicitly approve it.
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {install_requests.map((ir) => (
+              <div
+                key={ir.id}
+                className={`rounded-lg border p-3 text-xs ${
+                  ir.status === "installed"
+                    ? "border-emerald-700/50 bg-emerald-950/20"
+                    : ir.status === "rejected"
+                    ? "border-slate-800 bg-slate-950/50 opacity-65"
+                    : ir.status === "failed"
+                    ? "border-rose-700/60 bg-rose-950/25"
+                    : "border-sky-800/60 bg-slate-950/80"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-white">{ir.name}</span>
+                      <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
+                        {ir.kind === "cli-engine" ? "CLI Agent" : ir.kind}
+                      </span>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                          ir.status === "installed"
+                            ? "border-emerald-600/60 bg-emerald-500/15 text-emerald-200"
+                            : ir.status === "failed"
+                            ? "border-rose-600/60 bg-rose-500/15 text-rose-200"
+                            : ir.status === "rejected"
+                            ? "border-slate-700 bg-slate-800 text-slate-400"
+                            : "border-amber-500/50 bg-amber-500/15 text-amber-200"
+                        }`}
+                      >
+                        {ir.status === "proposed" ? "awaiting install permission" : ir.status}
+                      </span>
+                      {ir.used_by_intent_ids.length > 0 && (
+                        <span className="text-[10px] text-slate-400">
+                          used by {ir.used_by_intent_ids.map((iid) => `#${seqById[iid] ?? "?"}`).join(", ")}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-300">{ir.reason || ir.description}</p>
+                    {ir.command_preview && (
+                      <div className="rounded bg-black/40 px-2.5 py-1 font-mono text-[10px] text-sky-200">
+                        {ir.command_preview}
+                      </div>
+                    )}
+                    {ir.network_hosts.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                        <Globe className="h-3 w-3 text-sky-400" />
+                        <span>Sandbox allowlist hosts:</span>
+                        {ir.network_hosts.map((h) => (
+                          <span key={h} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-200">
+                            {h}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {ir.content_md && (
+                      <details className="pt-1">
+                        <summary className="cursor-pointer text-[11px] text-sky-400 hover:underline">
+                          Inspect proposed Markdown definition
+                        </summary>
+                        <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-slate-300">
+                          {ir.content_md}
+                        </pre>
+                      </details>
+                    )}
+                    {ir.install_output && (
+                      <div className="rounded border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+                        {ir.install_output}
+                      </div>
+                    )}
+                  </div>
+
+                  {ir.status === "proposed" || ir.status === "failed" ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRejectInstall(ir.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/40 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50 disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" /> Reject
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleApproveInstall(ir.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <PackagePlus className="h-3.5 w-3.5" /> Approve &amp; Install
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

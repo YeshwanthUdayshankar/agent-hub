@@ -578,11 +578,39 @@ export interface GoalWorktreeDiff {
   diff: string;
 }
 
+export type GoalInstallStatus = "proposed" | "installing" | "installed" | "rejected" | "failed";
+
+export interface GoalInstallRequestRecord {
+  id: string;
+  campaign_id: string;
+  phase: number;
+  capability_id: string | null;
+  name: string;
+  kind: "cli-engine" | "subagent" | "skill";
+  install_kind: "builtin_agent" | "package_cli" | "skill_md" | "subagent_md";
+  description: string;
+  reason: string;
+  command_preview: string;
+  package_manager: string | null;
+  package_name: string | null;
+  binary: string | null;
+  base_args: string[];
+  content_md: string | null;
+  network_hosts: string[];
+  used_by_intent_ids: string[];
+  status: GoalInstallStatus;
+  installed_asset_id: string | null;
+  install_output: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
 export interface GoalDetailResponse {
   campaign: GoalCampaignRecord;
   intents: GoalIntentRecord[];
   facts: GoalFactRecord[];
   events: GoalEventRecord[];
+  install_requests: GoalInstallRequestRecord[];
   brain_pool_status: GoalBrainPoolItem[];
   worktree_diffs: GoalWorktreeDiff[];
   checkpoints: GoalCheckpointInfo[];

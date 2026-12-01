@@ -57,6 +57,7 @@ from agent_hub.models import (
     WorkspaceRootsUpdateRequest,
 )
 from agent_hub.runner.adapters import detect_coding_clis
+from agent_hub.runner.capability_installer import list_installable_capabilities
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
 from agent_hub.runner.goal_orchestrator import GoalOrchestrator
@@ -1061,6 +1062,11 @@ def create_app(config: HubConfig) -> FastAPI:
                 active.subscribers.discard(q)
 
     # --- ARTEX-Inspired Dual-Graph Goal Orchestrator Endpoints ---
+    @app.get("/api/capabilities/installable")
+    async def get_installable_capabilities():
+        assets = await db.list_assets()
+        return list_installable_capabilities(assets)
+
     @app.get("/api/goals")
     async def list_goals(limit: int = Query(default=100, ge=1, le=500)):
         return await db.list_goals(limit=limit)
@@ -1112,6 +1118,24 @@ def create_app(config: HubConfig) -> FastAPI:
     async def approve_goal(campaign_id: str, req: GoalApproveRequest | None = None):
         try:
             return await goal_orchestrator.approve_and_start(campaign_id, req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/installs/{install_id}/approve")
+    async def approve_goal_install(campaign_id: str, install_id: str):
+        try:
+            return await goal_orchestrator.approve_install_request(campaign_id, install_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/installs/{install_id}/reject")
+    async def reject_goal_install(campaign_id: str, install_id: str):
+        try:
+            return await goal_orchestrator.reject_install_request(campaign_id, install_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

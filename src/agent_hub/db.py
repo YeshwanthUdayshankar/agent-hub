@@ -13,6 +13,7 @@ from agent_hub.models import (
     GoalCampaignRecord,
     GoalEventRecord,
     GoalFactRecord,
+    GoalInstallRequestRecord,
     GoalIntentRecord,
     RepoInfo,
     RunRecord,
@@ -231,6 +232,31 @@ CREATE TABLE IF NOT EXISTS goal_events (
   data_json TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS goal_install_requests (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL,
+  phase INTEGER NOT NULL DEFAULT 1,
+  capability_id TEXT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'cli-engine',
+  install_kind TEXT NOT NULL DEFAULT 'builtin_agent',
+  description TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  command_preview TEXT NOT NULL DEFAULT '',
+  package_manager TEXT,
+  package_name TEXT,
+  binary TEXT,
+  base_args_json TEXT NOT NULL DEFAULT '[]',
+  content_md TEXT,
+  network_hosts_json TEXT NOT NULL DEFAULT '[]',
+  used_by_intent_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'proposed',
+  installed_asset_id TEXT,
+  install_output TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
@@ -240,6 +266,7 @@ CREATE INDEX IF NOT EXISTS idx_goals_updated ON goal_campaigns(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_goal_intents_campaign ON goal_intents(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, anchor);
 CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
+CREATE INDEX IF NOT EXISTS idx_goal_installs_campaign ON goal_install_requests(campaign_id, created_at);
 """
 
 
@@ -1175,6 +1202,7 @@ class HubDatabase:
             "goal_history": "goal_history_json",
             "snapshot_path": "snapshot_path",
             "brain_pool": "brain_pool_json",
+            "network_allowlist": "network_allowlist_json",
             "security_profile": "security_profile",
             "allow_edits": "allow_edits",
             "auto_approve_adaptive": "auto_approve_adaptive",
@@ -1193,7 +1221,7 @@ class HubDatabase:
             if key not in col_map:
                 continue
             col = col_map[key]
-            if key in ("brain_pool", "campaign_worktrees", "goal_history"):
+            if key in ("brain_pool", "campaign_worktrees", "goal_history", "network_allowlist"):
                 val = json.dumps(val)
             elif key in ("auto_approve_adaptive", "allow_edits"):
                 val = int(bool(val))
@@ -1209,6 +1237,7 @@ class HubDatabase:
 
     async def delete_goal(self, campaign_id: str) -> None:
         async with self._write_lock:
+            await self.conn.execute("DELETE FROM goal_install_requests WHERE campaign_id = ?", (campaign_id,))
             await self.conn.execute("DELETE FROM goal_events WHERE campaign_id = ?", (campaign_id,))
             await self.conn.execute("DELETE FROM goal_facts WHERE campaign_id = ?", (campaign_id,))
             await self.conn.execute("DELETE FROM goal_intents WHERE campaign_id = ?", (campaign_id,))
@@ -1274,6 +1303,10 @@ class HubDatabase:
             "objective": "objective",
             "status": "status",
             "allow_edits": "allow_edits",
+            "assigned_asset_id": "assigned_asset_id",
+            "assigned_asset_name": "assigned_asset_name",
+            "assigned_asset_kind": "assigned_asset_kind",
+            "run_mode": "run_mode",
             "run_id": "run_id",
             "brain_used": "brain_used",
             "result_summary": "result_summary",
@@ -1361,3 +1394,117 @@ class HubDatabase:
             "SELECT * FROM goal_events WHERE campaign_id = ? ORDER BY seq ASC", (campaign_id,)
         )
         return [self._row_to_goal_event(r) for r in await cur.fetchall()]
+
+    def _row_to_install_req(self, r: aiosqlite.Row) -> GoalInstallRequestRecord:
+        return GoalInstallRequestRecord(
+            id=r["id"],
+            campaign_id=r["campaign_id"],
+            phase=int(r["phase"] or 1),
+            capability_id=r["capability_id"],
+            name=r["name"],
+            kind=r["kind"] or "cli-engine",
+            install_kind=r["install_kind"] or "builtin_agent",
+            description=r["description"] or "",
+            reason=r["reason"] or "",
+            command_preview=r["command_preview"] or "",
+            package_manager=r["package_manager"],
+            package_name=r["package_name"],
+            binary=r["binary"],
+            base_args=json.loads(r["base_args_json"] or "[]"),
+            content_md=r["content_md"],
+            network_hosts=json.loads(r["network_hosts_json"] or "[]"),
+            used_by_intent_ids=json.loads(r["used_by_intent_ids_json"] or "[]"),
+            status=r["status"] or "proposed",
+            installed_asset_id=r["installed_asset_id"],
+            install_output=r["install_output"] or "",
+            created_at=r["created_at"],
+            resolved_at=r["resolved_at"],
+        )
+
+    async def add_goal_install_request(self, req: GoalInstallRequestRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO goal_install_requests (
+                  id, campaign_id, phase, capability_id, name, kind, install_kind, description,
+                  reason, command_preview, package_manager, package_name, binary, base_args_json,
+                  content_md, network_hosts_json, used_by_intent_ids_json, status,
+                  installed_asset_id, install_output, created_at, resolved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    req.id,
+                    req.campaign_id,
+                    req.phase,
+                    req.capability_id,
+                    req.name,
+                    req.kind,
+                    req.install_kind,
+                    req.description,
+                    req.reason,
+                    req.command_preview,
+                    req.package_manager,
+                    req.package_name,
+                    req.binary,
+                    json.dumps(req.base_args),
+                    req.content_md,
+                    json.dumps(req.network_hosts),
+                    json.dumps(req.used_by_intent_ids),
+                    req.status,
+                    req.installed_asset_id,
+                    req.install_output,
+                    req.created_at,
+                    req.resolved_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_goal_install_requests(self, campaign_id: str) -> list[GoalInstallRequestRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_install_requests WHERE campaign_id = ? ORDER BY created_at ASC",
+            (campaign_id,),
+        )
+        return [self._row_to_install_req(r) for r in await cur.fetchall()]
+
+    async def get_goal_install_request(self, install_id: str) -> GoalInstallRequestRecord | None:
+        cur = await self.conn.execute("SELECT * FROM goal_install_requests WHERE id = ?", (install_id,))
+        r = await cur.fetchone()
+        return self._row_to_install_req(r) if r is not None else None
+
+    async def update_goal_install_request(
+        self, install_id: str, **fields: Any
+    ) -> GoalInstallRequestRecord | None:
+        col_map = {
+            "status": "status",
+            "installed_asset_id": "installed_asset_id",
+            "install_output": "install_output",
+            "used_by_intent_ids": "used_by_intent_ids_json",
+            "resolved_at": "resolved_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for key, val in fields.items():
+            if key not in col_map:
+                continue
+            col = col_map[key]
+            if key == "used_by_intent_ids":
+                val = json.dumps(val)
+            updates.append(f"{col} = ?")
+            params.append(val)
+        if not updates:
+            return await self.get_goal_install_request(install_id)
+        params.append(install_id)
+        async with self._write_lock:
+            await self.conn.execute(
+                f"UPDATE goal_install_requests SET {', '.join(updates)} WHERE id = ?", params
+            )
+            await self.conn.commit()
+        return await self.get_goal_install_request(install_id)
+
+    async def delete_proposed_install_requests(self, campaign_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "DELETE FROM goal_install_requests WHERE campaign_id = ? AND status = 'proposed'",
+                (campaign_id,),
+            )
+            await self.conn.commit()

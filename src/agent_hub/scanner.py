@@ -1090,6 +1090,44 @@ def scan_workspace(config: HubConfig) -> tuple[list[RepoInfo], list[AssetInfo]]:
                             seen_asset_paths.add(key)
                             assets.append(asset)
 
+    # Central config-installed Skills & Subagents (~/.config/agent-hub/skills & agents)
+    # Always scanned even when include_global_dirs=False so Goal-installed capabilities are immediately discoverable.
+    cfg_skills_dir = config.config_dir / "skills"
+    if cfg_skills_dir.is_dir():
+        for child in sorted(cfg_skills_dir.iterdir()):
+            if child.name.startswith(".") or _is_ignored(child, ignore_dirs, ignore_globs):
+                continue
+            if child.is_dir() or child.is_symlink():
+                key = str(child)
+                if key not in seen_asset_paths:
+                    asset = _scan_skill_dir(
+                        child,
+                        repo_id=None,
+                        repo_name="Central Registry",
+                        scope="global",
+                        now=now,
+                    )
+                    if asset is not None:
+                        seen_asset_paths.add(key)
+                        assets.append(asset)
+    cfg_agents_dir = config.config_dir / "agents"
+    if cfg_agents_dir.is_dir():
+        for child in sorted(cfg_agents_dir.iterdir()):
+            if child.suffix.lower() != ".md":
+                continue
+            key = str(child)
+            if key not in seen_asset_paths:
+                asset = _scan_subagent_file(
+                    child,
+                    repo_id=None,
+                    repo_name="Central Registry",
+                    scope="global",
+                    now=now,
+                )
+                if asset is not None:
+                    seen_asset_paths.add(key)
+                    assets.append(asset)
+
     # Central engine registry overrides (~/.config/agent-hub/engines/*.yaml, etc.)
     repo_by_path = {r.path: r for r in repos}
     for reg_dir in config.registry_dirs:
