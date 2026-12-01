@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -42,6 +44,12 @@ class ExecutionPlan:
     initial_prompt_display: str = ""
     composed_prompt: str | None = None
     extra_ro_dirs: list[Path] = field(default_factory=list)
+    extra_rw_dirs: list[Path] = field(default_factory=list)
+    extra_allowlist_hosts: list[str] = field(default_factory=list)
+    extra_explicit_env_keys: set[str] = field(default_factory=set)
+    run_mode: str = "direct"
+    brain_id: str | None = None
+    cli_command: str | None = None
     resolved_inputs: dict[str, Any] = field(default_factory=dict)
 
 
@@ -524,3 +532,362 @@ def build_coding_cli_followup_plan(
 
     rendered_args = [_render_token(tok, {"prompt": effective_prompt}) for tok in drv.stream_args]
     return [exe] + prefix_args + rendered_args, drv.stream_format, used_native_resume
+
+
+def build_custom_cli_direct_plan(
+    req: RunRequest,
+    *,
+    work_dir: Path,
+    artifact_dir: Path,
+) -> ExecutionPlan:
+    """Build a direct (non-agent) execution plan for an ad-hoc Custom Local CLI."""
+    from agent_hub.runner.providers import SHELL_META_RE, validate_cli_binary
+
+    if not req.cli_command:
+        raise ValueError("cli_command is required for Custom Local CLI runs")
+    exe = validate_cli_binary(req.cli_command)
+    extra_args = [a.strip() for a in req.cli_base_args if a.strip()]
+    for a in extra_args:
+        if SHELL_META_RE.search(a):
+            raise ValueError(f"Unsafe character in CLI argument: {a!r}")
+    ctx = {
+        "target_repo": str(work_dir),
+        "artifact_dir": str(artifact_dir),
+    }
+    rendered = [_render_token(a, ctx) for a in extra_args]
+    argv = [str(exe), *rendered]
+    extra_ro: list[Path] = []
+    if not str(exe).startswith(("/usr/", "/bin/", "/sbin/")):
+        extra_ro.append(exe.parent)
+
+    return ExecutionPlan(
+        asset_name=f"CLI: {exe.name}",
+        adapter="cli-engine",
+        run_mode="direct",
+        runner_cli=None,
+        cli_command=str(exe),
+        cwd=work_dir,
+        command_argv=argv,
+        exec_mode=req.exec_mode or "stream",
+        isolation_mode=req.isolation_mode or "worktree",
+        load_engine_dotenv=False,
+        load_target_dotenv=req.load_target_dotenv,
+        extra_ro_dirs=extra_ro,
+        resolved_inputs={
+            "cli_command": req.cli_command,
+            "cli_base_args": req.cli_base_args,
+            "run_mode": "direct",
+        },
+    )
+
+
+def _resolve_engine_cli_entry(
+    asset: AssetInfo,
+    *,
+    work_dir: Path,
+    artifact_dir: Path,
+) -> tuple[str, Path, list[str], Path, list[Path]]:
+    """Extract (cli_name, executable, base_args, cli_cwd, extra_ro_dirs) from a cli-engine AssetInfo."""
+    from agent_hub.runner.providers import validate_cli_binary
+
+    engine_def = EngineDefinition.model_validate(asset.metadata)
+    if not engine_def.command:
+        raise ValueError(f"CLI Engine '{asset.name}' has an empty command")
+    engine_cwd = Path(engine_def.cwd).expanduser().resolve() if engine_def.cwd else Path(asset.path).parent.resolve()
+    if "{{target_repo}}" in str(engine_def.cwd or ""):
+        engine_cwd = work_dir
+
+    exe = validate_cli_binary(engine_def.command[0])
+    # Preserve static leading args (e.g. `lint_repo.py` when argv[0] is `/usr/bin/python3`),
+    # stopping before template-only dynamic input placeholders so the agent can pass arguments freely.
+    base_args: list[str] = []
+    for tok in engine_def.command[1:]:
+        if "{{" in tok:
+            if tok == "{{inputs.target_repo}}":
+                base_args.append("{{target_repo}}")
+            elif tok == "{{run.artifact_dir}}":
+                base_args.append("{{artifact_dir}}")
+            continue
+        base_args.append(tok)
+
+    ro_dirs: list[Path] = []
+    if engine_cwd.is_dir() and engine_cwd != work_dir.resolve():
+        ro_dirs.append(engine_cwd)
+    if not str(exe).startswith(("/usr/", "/bin/", "/sbin/")):
+        ro_dirs.append(exe.parent)
+
+    return engine_def.id, exe, base_args, engine_cwd, ro_dirs
+
+
+def build_cli_agent_plan(
+    config: HubConfig,
+    *,
+    asset: AssetInfo | None,
+    ephemeral_assets: list[AssetInfo],
+    req: RunRequest,
+    brain: Any,
+    run_id: str,
+    run_dir: Path,
+    work_dir: Path,
+    artifact_dir: Path,
+) -> ExecutionPlan:
+    """Build an agentic execution plan wrapping any CLI Engine or Custom Local CLI.
+
+    Supports both:
+      - `brain.kind == "model-api"`: built-in provider-agnostic tool-calling loop (`cli_agent_runner.py`)
+      - `brain.kind == "coding-cli"`: delegates to an installed coding CLI (`agy`, `claude`, `gemini`, etc.)
+    """
+    from agent_hub.runner.providers import SHELL_META_RE, probe_cli_binary, validate_cli_binary
+
+    extra_ro: list[Path] = []
+    allowed_clis: dict[str, dict[str, Any]] = {}
+
+    if asset is not None and asset.kind == "cli-engine":
+        primary_name, primary_exe, primary_base_args, primary_cwd, eng_ro = _resolve_engine_cli_entry(
+            asset, work_dir=work_dir, artifact_dir=artifact_dir
+        )
+        display_name = f"{asset.name} (Agent)"
+        extra_ro.extend(eng_ro)
+        # Probe help using the concrete script if argv[0] is python3 + script.py
+        probe_base = [a for a in primary_base_args if "{{" not in a]
+        probe_info = probe_cli_binary(str(primary_exe), probe_base[:1] if probe_base and primary_exe.name.startswith("python") else [])
+        allowed_clis[primary_name] = {
+            "executable": str(primary_exe),
+            "base_args": primary_base_args,
+            "cwd": str(primary_cwd),
+            "description": asset.description or f"CLI Engine {asset.name}",
+            "help_text": probe_info.help_text,
+        }
+        cli_cmd_display = " ".join([str(primary_exe), *probe_base])
+    elif req.cli_command:
+        primary_exe = validate_cli_binary(req.cli_command)
+        primary_name = primary_exe.name
+        display_name = f"{primary_name} (CLI Agent)"
+        primary_base_args = [a.strip() for a in req.cli_base_args if a.strip()]
+        for a in primary_base_args:
+            if SHELL_META_RE.search(a):
+                raise ValueError(f"Unsafe character in CLI argument: {a!r}")
+        if not str(primary_exe).startswith(("/usr/", "/bin/", "/sbin/")):
+            extra_ro.append(primary_exe.parent)
+        probe_info = probe_cli_binary(str(primary_exe), primary_base_args)
+        allowed_clis[primary_name] = {
+            "executable": str(primary_exe),
+            "base_args": primary_base_args,
+            "cwd": str(work_dir),
+            "description": f"Local CLI tool '{primary_name}'",
+            "help_text": probe_info.help_text,
+        }
+        cli_cmd_display = " ".join([str(primary_exe), *primary_base_args])
+    else:
+        raise ValueError("Provide either a CLI Engine asset or cli_command when run_mode='agent'")
+
+    # Optional companion CLI allowlist (strict discrete argv, never sh -c)
+    for comp in req.companion_clis:
+        c_raw = comp.strip()
+        if not c_raw:
+            continue
+        c_exe = validate_cli_binary(c_raw)
+        c_name = c_exe.name
+        if c_name not in allowed_clis:
+            if not str(c_exe).startswith(("/usr/", "/bin/", "/sbin/")):
+                extra_ro.append(c_exe.parent)
+            allowed_clis[c_name] = {
+                "executable": str(c_exe),
+                "base_args": [],
+                "cwd": str(work_dir),
+                "description": f"Companion CLI '{c_name}'",
+                "help_text": "",
+            }
+
+    goal_text = req.prompt.strip() or (
+        f"Use '{primary_name}' to inspect this repository, summarize findings clearly, "
+        "and save a concise report to the artifact directory."
+    )
+    edit_rule = (
+        "You MAY edit files inside the isolated Git worktree to fix issues and re-run the CLI to verify."
+        if req.allow_edits
+        else "READ-ONLY ANALYSIS MODE: Do NOT modify any repository files. Only run the CLI, inspect files, and write reports to the artifact directory."
+    )
+    help_section = (
+        f"CLI `--help` reference for `{primary_name}`:\n```\n{allowed_clis[primary_name]['help_text'][:2200]}\n```"
+        if allowed_clis[primary_name].get("help_text")
+        else f"Primary CLI binary: `{cli_cmd_display}`"
+    )
+    companion_note = (
+        f"Allowed companion CLIs: {', '.join(k for k in allowed_clis if k != primary_name)}."
+        if len(allowed_clis) > 1
+        else f"Strict single-CLI mode: ONLY `{primary_name}` is permitted via run_cli."
+    )
+
+    # Path A: Coding CLI Brain (claude / agy / gemini / codex)
+    if brain.kind == "coding-cli":
+        cli_prompt_sections = [
+            f"You are operating in Agent Hub **CLI-as-Agent** mode wrapping the local CLI `{primary_name}` (`{cli_cmd_display}`).",
+            edit_rule,
+            companion_note,
+            help_section,
+            f"User Goal:\n{goal_text}",
+        ]
+        wrapped_req = req.model_copy(
+            update={
+                "runner_cli": brain.coding_cli_id,
+                "model": brain.model or req.model,
+                "prompt": "\n\n---\n\n".join(cli_prompt_sections),
+                "keep_session_open": True if req.exec_mode != "pty" else False,
+            }
+        )
+        # Pass asset=None so coding CLI doesn't try to read agent-hub.yaml as a SKILL.md
+        plan = build_coding_cli_plan(
+            config,
+            None,
+            ephemeral_assets,
+            wrapped_req,
+            work_dir=work_dir,
+            artifact_dir=artifact_dir,
+        )
+        plan.asset_name = display_name
+        plan.run_mode = "agent"
+        plan.brain_id = brain.id
+        plan.cli_command = cli_cmd_display
+        plan.initial_prompt_display = goal_text
+        for d in extra_ro:
+            if d not in plan.extra_ro_dirs:
+                plan.extra_ro_dirs.append(d)
+        plan.resolved_inputs.update(
+            {
+                "run_mode": "agent",
+                "brain_id": brain.id,
+                "cli_command": cli_cmd_display,
+                "allow_edits": req.allow_edits,
+                "companion_clis": req.companion_clis,
+            }
+        )
+        return plan
+
+    # Path B: Built-in Provider-Agnostic Model API Brain (cli_agent_runner.py)
+    agent_state_dir = (run_dir / "agent_state").resolve()
+    agent_state_dir.mkdir(parents=True, exist_ok=True)
+    spec_path = agent_state_dir / "spec.json"
+
+    system_prompt = "\n\n".join(
+        [
+            "You are Agent Hub's sandboxed CLI Agent. Accomplish the user's goal methodically using your tools.",
+            f"Target workspace (isolated worktree): {work_dir}",
+            f"Artifact output directory: {artifact_dir} (save reports/deliverables via write_artifact)",
+            edit_rule,
+            companion_note,
+            help_section,
+            "Workflow guidelines:\n"
+            "1. Start by running the primary CLI tool via `run_cli` (or listing files if needed).\n"
+            "2. Inspect relevant files with `read_file` before making any edits.\n"
+            "3. If edits are allowed and you fix issues, re-run the CLI to verify the fix succeeded.\n"
+            "4. Save a clean summary report with `write_artifact` when helpful.\n"
+            "5. If you need user confirmation or clarification, call `ask_user` with a concise question.\n"
+            "6. When done, respond with a concise final summary.",
+        ]
+    )
+
+    session_id = f"cliagent-{run_id}"
+    spec_payload = {
+        "session_id": session_id,
+        "provider": brain.provider,
+        "base_url": brain.base_url,
+        "model": brain.model,
+        "env_var": brain.env_var,
+        "work_dir": str(work_dir),
+        "artifact_dir": str(artifact_dir),
+        "allow_edits": bool(req.allow_edits),
+        "max_steps": int(req.max_steps),
+        "primary_cli_name": primary_name,
+        "allowed_clis": allowed_clis,
+        "system_prompt": system_prompt,
+        "goal_prompt": goal_text,
+    }
+    spec_path.write_text(json.dumps(spec_payload, indent=2), encoding="utf-8")
+
+    runner_script = Path(__file__).resolve().parent / "cli_agent_runner.py"
+    runner_py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+    extra_ro.append(runner_script.parent)
+
+    allow_hosts: list[str] = []
+    if brain.api_host:
+        allow_hosts.append(brain.api_host)
+    explicit_keys: set[str] = set()
+    if brain.env_var:
+        explicit_keys.add(brain.env_var)
+
+    # Deduplicate RO dirs
+    dedup_ro: list[Path] = []
+    seen_ro: set[Path] = set()
+    for d in extra_ro:
+        rd = d.resolve()
+        if rd not in seen_ro and rd.is_dir():
+            seen_ro.add(rd)
+            dedup_ro.append(rd)
+
+    return ExecutionPlan(
+        asset_name=display_name,
+        adapter="cli-agent",
+        run_mode="agent",
+        runner_cli=None,
+        brain_id=brain.id,
+        cli_command=cli_cmd_display,
+        cwd=work_dir,
+        command_argv=[runner_py, str(runner_script), "--spec", str(spec_path)],
+        exec_mode="stream",
+        isolation_mode=req.isolation_mode or "worktree",
+        load_engine_dotenv=False,
+        load_target_dotenv=req.load_target_dotenv,
+        stream_format="stream-json",
+        keep_session_open=bool(req.keep_session_open),
+        initial_prompt_display=goal_text,
+        composed_prompt=f"{system_prompt}\n\n---\n\nUser Goal:\n{goal_text}",
+        extra_ro_dirs=dedup_ro,
+        extra_rw_dirs=[agent_state_dir],
+        extra_allowlist_hosts=allow_hosts,
+        extra_explicit_env_keys=explicit_keys,
+        resolved_inputs={
+            "run_mode": "agent",
+            "brain_id": brain.id,
+            "model": brain.model,
+            "cli_command": cli_cmd_display,
+            "allow_edits": req.allow_edits,
+            "max_steps": req.max_steps,
+            "companion_clis": req.companion_clis,
+            "prompt": goal_text,
+        },
+    )
+
+
+def build_cli_agent_resume_plan(run_dir: Path, message: str) -> tuple[list[str], str, list[Path], list[str], set[str]]:
+    """Build argv + sandbox hints to resume an existing `cli-agent` multi-turn session."""
+    spec_path = (run_dir / "agent_state" / "spec.json").resolve()
+    if not spec_path.is_file():
+        raise ValueError("CLI agent session spec not found for resume")
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    runner_script = Path(__file__).resolve().parent / "cli_agent_runner.py"
+    runner_py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+    argv = [runner_py, str(runner_script), "--spec", str(spec_path), "--resume-message", message]
+
+    ro_dirs: list[Path] = [runner_script.parent]
+    for entry in (spec.get("allowed_clis") or {}).values():
+        exe = Path(str(entry.get("executable") or ""))
+        if exe.is_file() and not str(exe).startswith(("/usr/", "/bin/", "/sbin/")):
+            ro_dirs.append(exe.parent)
+        cdir = Path(str(entry.get("cwd") or ""))
+        if cdir.is_dir():
+            ro_dirs.append(cdir)
+
+    allow_hosts: list[str] = []
+    base_url = spec.get("base_url")
+    if base_url:
+        from agent_hub.runner.providers import _host_from_url
+        h = _host_from_url(str(base_url))
+        if h:
+            allow_hosts.append(h)
+
+    explicit_keys: set[str] = set()
+    if spec.get("env_var"):
+        explicit_keys.add(str(spec["env_var"]))
+
+    return argv, "stream-json", ro_dirs, allow_hosts, explicit_keys

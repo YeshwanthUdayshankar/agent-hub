@@ -132,11 +132,63 @@ class RunnerAdapterInfo(BaseModel):
     supports_stream: bool = True
 
 
+class BrainInfo(BaseModel):
+    id: str  # e.g. "cli:claude", "cli:agy", "api:anthropic", "api:openai", "api:gemini", "api:openrouter", "api:ollama"
+    kind: Literal["coding-cli", "model-api"]
+    provider: str  # "coding-cli" | "anthropic" | "openai" | "gemini" | "openrouter" | "openai-compat"
+    name: str
+    available: bool
+    reason: str = ""
+    default_model: str | None = None
+    models: list[str] = Field(default_factory=list)
+    base_url: str | None = None
+    env_var: str | None = None
+    api_host: str | None = None
+    executable: str | None = None
+
+
+class BrainsResponse(BaseModel):
+    brains: list[BrainInfo] = Field(default_factory=list)
+    recommended_brain_id: str | None = None
+
+
+class CliProbeRequest(BaseModel):
+    binary: str = Field(min_length=1)
+    base_args: list[str] = Field(default_factory=list)
+
+
+class CliProbeResponse(BaseModel):
+    binary: str
+    resolved_path: str | None = None
+    available: bool = False
+    version: str | None = None
+    help_text: str = ""
+    error: str | None = None
+
+
+class RegisterCliToolRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1)
+    binary: str = Field(min_length=1)
+    description: str = ""
+    base_args: list[str] = Field(default_factory=list)
+    default_isolation: IsolationMode = "worktree"
+    mutates_target: bool = True
+    default_agent_goal: str = ""
+
+
 class RunRequest(BaseModel):
     asset_id: str | None = None
-    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    adapter: Literal["cli-engine", "coding-cli", "cli-agent"] = "coding-cli"
+    run_mode: Literal["direct", "agent"] = "direct"
     runner_cli: str | None = None
+    brain_id: str | None = None
     model: str | None = None
+    cli_command: str | None = None
+    cli_base_args: list[str] = Field(default_factory=list)
+    companion_clis: list[str] = Field(default_factory=list)
+    allow_edits: bool = True
+    max_steps: int = Field(default=10, ge=1, le=50)
     target_repo_id: str | None = None
     target_path: str | None = None
     prompt: str = ""
@@ -225,7 +277,10 @@ class RunRecord(BaseModel):
     asset_id: str | None = None
     asset_name: str
     adapter: str
+    run_mode: Literal["direct", "agent"] = "direct"
     runner_cli: str | None = None
+    brain_id: str | None = None
+    cli_command: str | None = None
     target_repo_id: str | None = None
     target_path: str
     isolation_mode: IsolationMode

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { X, Play, Terminal, GitBranch, Shield, ShieldCheck, Lock, Eye, AlertTriangle, Bookmark, ChevronDown, ChevronRight } from "lucide-react";
+import { X, Play, Terminal, GitBranch, Shield, ShieldCheck, Lock, Eye, AlertTriangle, Bookmark, ChevronDown, ChevronRight, Sparkles, Search, CheckCircle2 } from "lucide-react";
 import { api } from "../api";
 import type {
   AssetInfo,
+  BrainInfo,
+  CliProbeResponse,
   EngineInputSpec,
   EnvProfileSummary,
   ExecMode,
@@ -58,13 +60,28 @@ export function RunModal({
     [runnableAssets, selectedAssetId]
   );
 
+  const isCustomCli = selectedAssetId === "__custom_cli__";
   const isCliEngine = selectedAsset?.kind === "cli-engine";
+  const isCliCapable = isCliEngine || isCustomCli;
   const engineMeta = isCliEngine ? (selectedAsset.metadata as Record<string, unknown>) : null;
   const engineInputs = (engineMeta?.inputs || {}) as Record<string, EngineInputSpec>;
   const engineExec = (engineMeta?.execution || {}) as {
     mode?: ExecMode;
     default_isolation?: IsolationMode;
   };
+
+  const [runMode, setRunMode] = useState<"direct" | "agent">("direct");
+  const isCliAsAgent = isCliCapable && runMode === "agent";
+  const [cliCommand, setCliCommand] = useState("");
+  const [cliBaseArgsText, setCliBaseArgsText] = useState("");
+  const [companionClisText, setCompanionClisText] = useState("");
+  const [allowEdits, setAllowEdits] = useState(true);
+  const [maxSteps, setMaxSteps] = useState(10);
+  const [brainId, setBrainId] = useState("auto");
+  const [brains, setBrains] = useState<BrainInfo[]>([]);
+  const [recommendedBrainId, setRecommendedBrainId] = useState<string | null>(null);
+  const [probingCli, setProbingCli] = useState(false);
+  const [cliProbe, setCliProbe] = useState<CliProbeResponse | null>(null);
 
   const availableRunners = runners.filter((r) => r.available);
   const [runnerCli, setRunnerCli] = useState<string>(availableRunners[0]?.id || runners[0]?.id || "agy");
@@ -111,6 +128,34 @@ export function RunModal({
       }
     })();
   }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const res = await api.brains(envProfile || undefined);
+        setBrains(res.brains);
+        setRecommendedBrainId(res.recommended_brain_id);
+      } catch {
+        // ignore
+      }
+    })();
+  }, [envProfile]);
+
+  const handleProbeCustomCli = async () => {
+    if (!cliCommand.trim()) return;
+    setProbingCli(true);
+    setError(null);
+    try {
+      const baseArgs = cliBaseArgsText.trim().split(/\s+/).filter(Boolean);
+      const res = await api.probeCliTool({ binary: cliCommand.trim(), base_args: baseArgs });
+      setCliProbe(res);
+      if (!res.available) setError(res.error || `CLI '${cliCommand.trim()}' not found`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingCli(false);
+    }
+  };
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
   const [templateSavedNotice, setTemplateSavedNotice] = useState<string | null>(null);
@@ -167,10 +212,19 @@ export function RunModal({
 
   const handleAssetChange = (id: string) => {
     setSelectedAssetId(id);
+    setCliProbe(null);
+    if (id === "__custom_cli__") {
+      setRunMode("agent");
+      setExecMode("stream");
+      setIsolation("worktree");
+      setSecurityProfile("safe_sandbox");
+      return;
+    }
     const next = runnableAssets.find((a) => a.id === id);
     if (next?.kind === "cli-engine") {
       const m = next.metadata as Record<string, unknown>;
       const ex = (m.execution || {}) as { mode?: ExecMode; default_isolation?: IsolationMode };
+      setRunMode("direct");
       setExecMode(ex.mode || "stream");
       setIsolation(ex.default_isolation || "direct");
       setSecurityProfile("monitored");
@@ -181,9 +235,23 @@ export function RunModal({
       }
       setInputs(nextInputs);
     } else {
+      setRunMode("direct");
       setExecMode("stream");
       setIsolation("worktree");
       setSecurityProfile("safe_sandbox");
+    }
+  };
+
+  const handleRunModeChange = (mode: "direct" | "agent") => {
+    setRunMode(mode);
+    if (mode === "agent") {
+      setExecMode("stream");
+      setIsolation("worktree");
+      setSecurityProfile("safe_sandbox");
+    } else if (isCliEngine) {
+      setExecMode(engineExec.mode || "stream");
+      setIsolation(engineExec.default_isolation || "direct");
+      setSecurityProfile("monitored");
     }
   };
 
@@ -199,21 +267,51 @@ export function RunModal({
         .split(/[\n,]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const parsedBaseArgs = cliBaseArgsText
+        .trim()
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedCompanions = companionClisText
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      if (isCustomCli && !cliCommand.trim()) {
+        setError("Enter a local CLI binary name or executable path (e.g. ruff, pytest, eslint).");
+        setSubmitting(false);
+        return;
+      }
+
+      const effAdapter: "cli-engine" | "coding-cli" | "cli-agent" = isCliAsAgent
+        ? "cli-agent"
+        : isCliCapable
+        ? "cli-engine"
+        : "coding-cli";
+
       const run = await api.startRun({
-        asset_id: selectedAssetId || null,
-        adapter: isCliEngine ? "cli-engine" : "coding-cli",
-        runner_cli: isCliEngine ? null : runnerCli,
-        model: !isCliEngine && modelOverride.trim() ? modelOverride.trim() : null,
+        asset_id: isCustomCli ? null : selectedAssetId || null,
+        adapter: effAdapter,
+        run_mode: isCliAsAgent ? "agent" : "direct",
+        runner_cli: effAdapter === "coding-cli" ? runnerCli : null,
+        brain_id: isCliAsAgent ? brainId : null,
+        model: (effAdapter === "coding-cli" || isCliAsAgent) && modelOverride.trim() ? modelOverride.trim() : null,
+        cli_command: isCustomCli ? cliCommand.trim() : null,
+        cli_base_args: isCustomCli ? parsedBaseArgs : [],
+        companion_clis: isCliAsAgent ? parsedCompanions : [],
+        allow_edits: isCliAsAgent ? allowEdits : true,
+        max_steps: isCliAsAgent ? maxSteps : 10,
         target_repo_id: targetRepoId || null,
         prompt,
-        inputs: isCliEngine ? inputs : {},
-        ephemeral_asset_ids: isCliEngine ? [] : ephemeralIds,
+        inputs: isCliEngine && !isCliAsAgent ? inputs : {},
+        ephemeral_asset_ids: isCliEngine && !isCliAsAgent ? [] : ephemeralIds,
         isolation_mode: isolation,
-        exec_mode: execMode,
+        exec_mode: isCliAsAgent ? "stream" : execMode,
         env_profile: envProfile || null,
         load_target_dotenv: loadTargetDotenv,
-        auto_approve: isCliEngine ? false : autoApprove,
-        keep_session_open: !isCliEngine && execMode === "stream" ? keepSessionOpen : false,
+        auto_approve: effAdapter === "coding-cli" || isCliAsAgent ? autoApprove : false,
+        keep_session_open:
+          (effAdapter === "coding-cli" || isCliAsAgent) && execMode === "stream" ? keepSessionOpen : false,
         security_profile: securityProfile,
         network_allowlist: securityProfile === "safe_sandbox" ? parsedAllowlist : [],
         cli_auth_passthrough: cliAuthPassthrough,
@@ -280,6 +378,7 @@ export function RunModal({
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
               >
                 <option value="">Freeform Coding Agent Task</option>
+                <option value="__custom_cli__">Custom Local CLI (Any Binary)</option>
                 {runnableAssets.map((a) => (
                   <option key={a.id} value={a.id}>
                     [{a.kind}] {a.name} ({a.repo_name || a.scope})
@@ -304,8 +403,203 @@ export function RunModal({
             </div>
           </div>
 
+          {/* CLI Direct vs CLI-as-Agent mode switcher */}
+          {isCliCapable && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">CLI Execution Mode</span>
+                <span className="text-[11px] text-slate-400">
+                  {isCliAsAgent
+                    ? "Goal-driven agent loop using any available cloud or local model"
+                    : "Deterministic single-shot CLI run (zero LLM cost)"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleRunModeChange("direct")}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                    runMode === "direct"
+                      ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                      : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  }`}
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  Run as CLI (Direct)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRunModeChange("agent")}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                    runMode === "agent"
+                      ? "border-violet-500 bg-violet-500/15 text-violet-200"
+                      : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Run as Agent (Goal-Driven)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Custom Local CLI binary & args */}
+          {isCustomCli && (
+            <div className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
+              <div className="text-xs font-semibold text-emerald-300">Custom Local CLI Binary</div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={cliCommand}
+                  onChange={(e) => setCliCommand(e.target.value)}
+                  placeholder="Binary name or path (e.g. ruff, pytest, eslint, trivy, /usr/bin/python3)"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleProbeCustomCli}
+                  disabled={probingCli || !cliCommand.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-700/60 bg-sky-950/50 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  {probingCli ? "Probing..." : "Probe --help"}
+                </button>
+              </div>
+              <input
+                type="text"
+                value={cliBaseArgsText}
+                onChange={(e) => setCliBaseArgsText(e.target.value)}
+                placeholder="Optional base arguments (e.g. check --output-format concise)"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+              />
+              {cliProbe?.available && (
+                <div className="rounded border border-emerald-800/50 bg-emerald-950/25 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                  <div className="flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className="font-mono">{cliProbe.resolved_path}</span>
+                    {cliProbe.version && <span className="text-slate-400">· {cliProbe.version}</span>}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Adapter-specific section */}
-          {isCliEngine ? (
+          {isCliAsAgent ? (
+            <div className="space-y-3 rounded-lg border border-violet-800/50 bg-violet-950/15 p-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-violet-200">
+                  CLI Agent Configuration · {isCustomCli ? cliCommand || "Custom CLI" : selectedAsset?.name}
+                </span>
+                <span className="text-[11px] text-violet-300/75">
+                  Auto-probes --help · Safe Sandbox enforced
+                </span>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Model / Brain (Any Available Cloud, Local API, or Coding CLI)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBrainId("auto")}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      brainId === "auto"
+                        ? "border-violet-400 bg-violet-500/20 text-violet-100"
+                        : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                    }`}
+                  >
+                    Auto{recommendedBrainId ? ` (${recommendedBrainId})` : ""}
+                  </button>
+                  {brains.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      disabled={!b.available}
+                      title={b.reason}
+                      onClick={() => setBrainId(b.id)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                        brainId === b.id && b.available
+                          ? "border-violet-400 bg-violet-500/20 text-violet-100"
+                          : b.available
+                          ? "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600"
+                          : "border-slate-800 bg-slate-950/40 text-slate-600 cursor-not-allowed"
+                      }`}
+                    >
+                      {b.name.replace(" (Coding CLI)", " CLI").replace(" (Local OpenAI-Compatible)", "")}
+                      {b.available ? "" : " (unavailable)"}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Direct API brains use keys from your shell or selected Env Profile; Coding CLI brains reuse your installed CLI runtime.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Model Override (optional)
+                  </label>
+                  <input
+                    value={modelOverride}
+                    onChange={(e) => setModelOverride(e.target.value)}
+                    placeholder="Default model (e.g. gpt-4.1, claude-sonnet-4-5, gemini-2.5-pro)"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Max Agent Steps
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={maxSteps}
+                    onChange={(e) => setMaxSteps(Math.max(1, Math.min(50, Number(e.target.value) || 10)))}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Goal / Task Prompt
+                </label>
+                <textarea
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="Describe the goal (e.g. Run the linter, fix safe errors in the worktree, re-run until clean, and save a summary report)..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Companion CLI Allowlist (optional)
+                  </label>
+                  <input
+                    value={companionClisText}
+                    onChange={(e) => setCompanionClisText(e.target.value)}
+                    placeholder="Strict single-CLI by default (e.g. pytest, git)"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                  />
+                </div>
+                <label className="mt-5 flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowEdits}
+                    onChange={(e) => setAllowEdits(e.target.checked)}
+                  />
+                  <span>Allow edits in isolated worktree (uncheck for read-only analysis)</span>
+                </label>
+              </div>
+            </div>
+          ) : isCliEngine ? (
             <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/60 p-3.5">
               <div className="text-xs font-semibold text-sky-300">
                 CLI Engine Parameters · {selectedAsset.name}
@@ -365,7 +659,7 @@ export function RunModal({
                 <p className="text-xs text-slate-500">No extra parameters required for this engine.</p>
               )}
             </div>
-          ) : (
+          ) : isCustomCli ? null : (
             <div className="space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -634,7 +928,7 @@ export function RunModal({
             </label>
           </div>
 
-          {!isCliEngine && (
+          {(!isCliCapable || isCliAsAgent) && (
             <div className="space-y-2">
               {execMode === "stream" && (
                 <label className="flex items-start gap-2 rounded-lg border border-sky-800/50 bg-sky-950/20 px-3 py-2.5 text-xs text-sky-200 cursor-pointer">

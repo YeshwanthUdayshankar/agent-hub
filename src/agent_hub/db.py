@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,10 @@ CREATE TABLE IF NOT EXISTS runs (
   asset_id TEXT,
   asset_name TEXT NOT NULL,
   adapter TEXT NOT NULL,
+  run_mode TEXT NOT NULL DEFAULT 'direct',
   runner_cli TEXT,
+  brain_id TEXT,
+  cli_command TEXT,
   target_repo_id TEXT,
   target_path TEXT NOT NULL,
   isolation_mode TEXT NOT NULL,
@@ -151,6 +155,7 @@ class HubDatabase:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+        self._write_lock = asyncio.Lock()
 
     async def connect(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -195,6 +200,14 @@ class HubDatabase:
             await self._conn.execute(
                 "ALTER TABLE runs ADD COLUMN blocked_actions_count INTEGER NOT NULL DEFAULT 0"
             )
+        if "run_mode" not in run_cols:
+            await self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'direct'"
+            )
+        if "brain_id" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN brain_id TEXT")
+        if "cli_command" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN cli_command TEXT")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -209,13 +222,13 @@ class HubDatabase:
         return self._conn
 
     async def replace_catalog(self, repos: list[RepoInfo], assets: list[AssetInfo]) -> None:
-        async with self.conn.execute("BEGIN"):
-            await self.conn.execute("DELETE FROM assets")
-            await self.conn.execute("DELETE FROM repos")
+        async with self._write_lock:
+            # Upsert first, then prune stale IDs so concurrent reads (e.g. POST /api/runs during
+            # a background rescan) never observe an empty assets/repos table mid-scan.
             for repo in repos:
                 await self.conn.execute(
                     """
-                    INSERT INTO repos (id, name, path, is_git, git_branch, git_dirty, git_remote, stack_json, readme_excerpt, last_scanned_at)
+                    INSERT OR REPLACE INTO repos (id, name, path, is_git, git_branch, git_dirty, git_remote, stack_json, readme_excerpt, last_scanned_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -234,7 +247,7 @@ class HubDatabase:
             for asset in assets:
                 await self.conn.execute(
                     """
-                    INSERT INTO assets (id, kind, name, description, repo_id, repo_name, scope, path, content_sha256, symlink_target, symlink_broken, metadata_json, last_scanned_at)
+                    INSERT OR REPLACE INTO assets (id, kind, name, description, repo_id, repo_name, scope, path, content_sha256, symlink_target, symlink_broken, metadata_json, last_scanned_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
@@ -253,7 +266,19 @@ class HubDatabase:
                         asset.last_scanned_at,
                     ),
                 )
-        await self.conn.commit()
+            asset_ids = [a.id for a in assets]
+            if asset_ids:
+                placeholders = ",".join("?" for _ in asset_ids)
+                await self.conn.execute(f"DELETE FROM assets WHERE id NOT IN ({placeholders})", asset_ids)
+            else:
+                await self.conn.execute("DELETE FROM assets")
+            repo_ids = [r.id for r in repos]
+            if repo_ids:
+                placeholders = ",".join("?" for _ in repo_ids)
+                await self.conn.execute(f"DELETE FROM repos WHERE id NOT IN ({placeholders})", repo_ids)
+            else:
+                await self.conn.execute("DELETE FROM repos")
+            await self.conn.commit()
 
     async def list_repos(self) -> list[RepoInfo]:
         counts_cur = await self.conn.execute(
@@ -444,21 +469,25 @@ class HubDatabase:
         await self.conn.execute(
             """
             INSERT INTO runs (
-              id, asset_id, asset_name, adapter, runner_cli, target_repo_id, target_path,
+              id, asset_id, asset_name, adapter, run_mode, runner_cli, brain_id, cli_command,
+              target_repo_id, target_path,
               isolation_mode, worktree_path, worktree_branch, exec_mode, status,
               command_argv_json, inputs_json, env_profile, exit_code, log_path,
               artifact_dir, langfuse_url, session_id, turn_count, awaiting_input_prompt,
               total_tokens, total_cost_usd, security_profile, network_policy,
               sandbox_backend, security_alerts_count, blocked_actions_count,
               started_at, finished_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run.id,
                 run.asset_id,
                 run.asset_name,
                 run.adapter,
+                run.run_mode,
                 run.runner_cli,
+                run.brain_id,
+                run.cli_command,
                 run.target_repo_id,
                 run.target_path,
                 run.isolation_mode,
@@ -582,7 +611,10 @@ class HubDatabase:
             asset_id=r["asset_id"],
             asset_name=r["asset_name"],
             adapter=r["adapter"],
+            run_mode=r["run_mode"] or "direct",
             runner_cli=r["runner_cli"],
+            brain_id=r["brain_id"],
+            cli_command=r["cli_command"],
             target_repo_id=r["target_repo_id"],
             target_path=r["target_path"],
             isolation_mode=r["isolation_mode"],

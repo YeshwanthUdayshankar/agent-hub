@@ -2,6 +2,8 @@ import type {
   ArtifactItem,
   AssetInfo,
   AssetLinkInfo,
+  BrainsResponse,
+  CliProbeResponse,
   DataSharedResponse,
   DirectoryBrowseResponse,
   EnvProfileSummary,
@@ -204,6 +206,32 @@ export const api = {
   deleteSchedule: (id: string) =>
     request<{ deleted: string }>(`/api/schedules/${id}`, { method: "DELETE" }),
   runs: () => request<RunRecord[]>("/api/runs"),
+  brains: (envProfile?: string) => {
+    const qs = envProfile ? `?env_profile=${encodeURIComponent(envProfile)}` : "";
+    return request<BrainsResponse>(`/api/brains${qs}`);
+  },
+  probeCliTool: (payload: { binary: string; base_args?: string[] }) =>
+    request<CliProbeResponse>("/api/cli-tools/probe", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  registerCliTool: (payload: {
+    id?: string | null;
+    name: string;
+    binary: string;
+    description?: string;
+    base_args?: string[];
+    default_isolation?: IsolationMode;
+    mutates_target?: boolean;
+    default_agent_goal?: string;
+  }) =>
+    request<{ asset: AssetInfo | null; asset_id: string; manifest_path: string; scan: { repos: number; assets: number } }>(
+      "/api/cli-tools",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   securityCapabilities: () => request<SecurityCapabilities>("/api/security/capabilities"),
   runDetail: (id: string) =>
     request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
@@ -226,9 +254,16 @@ export const api = {
     request<RunRecord>(`/api/runs/${id}/finish`, { method: "POST" }),
   startRun: (payload: {
     asset_id?: string | null;
-    adapter: "cli-engine" | "coding-cli";
+    adapter: "cli-engine" | "coding-cli" | "cli-agent";
+    run_mode?: "direct" | "agent";
     runner_cli?: string | null;
+    brain_id?: string | null;
     model?: string | null;
+    cli_command?: string | null;
+    cli_base_args?: string[];
+    companion_clis?: string[];
+    allow_edits?: boolean;
+    max_steps?: number;
     target_repo_id?: string | null;
     target_path?: string | null;
     prompt?: string;

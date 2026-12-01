@@ -94,8 +94,10 @@ def main() -> int:
     env = dict(os.environ)
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
         env[key] = proxy_url
-    env.setdefault("NO_PROXY", "127.0.0.1,localhost")
-    env.setdefault("no_proxy", "127.0.0.1,localhost")
+    # Do NOT bypass proxy for 127.0.0.1/localhost inside `--unshare-net`: host loopback services
+    # (e.g. Ollama on host 127.0.0.1:11434) are only reachable through the UDS allowlist proxy!
+    env["NO_PROXY"] = ""
+    env["no_proxy"] = ""
 
     # Preserve only inherited trace-pipe FDs referenced as `/dev/fd/<N>` (e.g. `strace -o
     # /dev/fd/13`). Everything else (including our listening socket) stays closed in the child.

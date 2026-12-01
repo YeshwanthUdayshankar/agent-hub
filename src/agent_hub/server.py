@@ -29,9 +29,13 @@ from agent_hub.linker import (
 from agent_hub.models import (
     AttachAssetRequest,
     BootstrapRepoRequest,
+    BrainsResponse,
+    CliProbeRequest,
+    CliProbeResponse,
     DirectoryBrowseItem,
     DirectoryBrowseResponse,
     HealthStatus,
+    RegisterCliToolRequest,
     RunInputRequest,
     RunRequest,
     ScheduleCreateRequest,
@@ -49,6 +53,7 @@ from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
 from agent_hub.runner.orchestrator import RunOrchestrator
+from agent_hub.runner.providers import detect_brains, probe_cli_binary, register_cli_tool
 from agent_hub.runner.sandbox import detect_security_capabilities
 from agent_hub.scanner import WorkspaceWatcher, scan_workspace
 from agent_hub.scheduler import CronSchedule, ScheduleRunner, compute_next_run_iso, local_now
@@ -207,6 +212,29 @@ def create_app(config: HubConfig) -> FastAPI:
             onboarding_completed=config.onboarding_completed,
             suggested_dirs=suggest_workspace_dirs(config.roots),
         )
+
+    @app.get("/api/brains", response_model=BrainsResponse)
+    async def get_brains(env_profile: str | None = Query(default=None)) -> BrainsResponse:
+        return await asyncio.to_thread(detect_brains, config, env_profile=env_profile)
+
+    @app.post("/api/cli-tools/probe", response_model=CliProbeResponse)
+    async def post_probe_cli_tool(req: CliProbeRequest) -> CliProbeResponse:
+        return await asyncio.to_thread(probe_cli_binary, req.binary, req.base_args)
+
+    @app.post("/api/cli-tools")
+    async def post_register_cli_tool(req: RegisterCliToolRequest):
+        try:
+            asset_id, manifest_path = await asyncio.to_thread(register_cli_tool, config, req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        scan_counts = await do_scan()
+        asset = await db.get_asset(asset_id)
+        return {
+            "asset": asset.model_dump() if asset else None,
+            "asset_id": asset_id,
+            "manifest_path": str(manifest_path),
+            "scan": scan_counts,
+        }
 
     @app.get("/api/workspace/config", response_model=WorkspaceConfigInfo)
     async def get_workspace_config() -> WorkspaceConfigInfo:

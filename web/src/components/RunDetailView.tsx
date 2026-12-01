@@ -335,7 +335,7 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
 
   const isRunning = run?.status === "running" || run?.status === "queued";
   const isAwaitingInput = run?.status === "awaiting_input";
-  const isCodingCli = run?.adapter === "coding-cli";
+  const isCodingCli = run?.adapter === "coding-cli" || run?.adapter === "cli-agent";
 
   // Default coding-cli stream runs to Activity & Chat; cli-engine runs to Raw Log
   const effectiveOutputMode: "activity" | "raw" =
@@ -601,6 +601,16 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
               {run.runner_cli && (
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-sky-300">
                   {run.runner_cli}
+                </span>
+              )}
+              {run.brain_id && (
+                <span className="rounded border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 font-mono text-[11px] text-violet-300">
+                  brain:{run.brain_id}
+                </span>
+              )}
+              {run.run_mode === "agent" && (
+                <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                  CLI-as-Agent
                 </span>
               )}
               {isCodingCli && (

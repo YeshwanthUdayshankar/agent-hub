@@ -77,6 +77,14 @@ class HubConfig(BaseModel):
     def runners_config_path(self) -> Path:
         return self.config_dir / "runners.yaml"
 
+    @property
+    def providers_config_path(self) -> Path:
+        return self.config_dir / "providers.yaml"
+
+    @property
+    def user_engines_dir(self) -> Path:
+        return self.config_dir / "engines"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.runs_dir.mkdir(parents=True, exist_ok=True)

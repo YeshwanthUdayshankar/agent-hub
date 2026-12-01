@@ -30,9 +30,12 @@ from agent_hub.models import (
 )
 from agent_hub.runner.adapters import (
     ExecutionPlan,
+    build_cli_agent_plan,
+    build_cli_agent_resume_plan,
     build_cli_engine_plan,
     build_coding_cli_followup_plan,
     build_coding_cli_plan,
+    build_custom_cli_direct_plan,
 )
 from agent_hub.runner.data_ledger import (
     build_data_shared_response,
@@ -46,6 +49,7 @@ from agent_hub.runner.env_redactor import (
     collect_explicit_env_keys,
 )
 from agent_hub.runner.os_audit import OsAuditCollector, read_os_audit
+from agent_hub.runner.providers import resolve_brain
 from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, EgressAllowlistProxy
 from agent_hub.runner.sandbox import (
     SandboxPlan,
@@ -355,8 +359,19 @@ class RunOrchestrator:
         events_path = _events_file_for(log_path)
         events_path.touch()
 
-        # Determine adapter
-        adapter_kind = "cli-engine" if (asset and asset.kind == "cli-engine") else req.adapter
+        # Determine adapter & mode
+        is_cli_as_agent = req.run_mode == "agent" and (
+            (asset is not None and asset.kind == "cli-engine")
+            or bool(req.cli_command)
+            or req.adapter == "cli-agent"
+        )
+        is_custom_cli_direct = req.run_mode == "direct" and bool(req.cli_command) and asset is None
+        if is_cli_as_agent:
+            adapter_kind = "cli-agent"
+        elif is_custom_cli_direct or (asset and asset.kind == "cli-engine"):
+            adapter_kind = "cli-engine"
+        else:
+            adapter_kind = req.adapter
 
         # Decide isolation & build plan
         prelim_isolation = req.isolation_mode
@@ -394,7 +409,42 @@ class RunOrchestrator:
                     f"Target '{target_path}' is not a Git repository with commits; running in direct mode."
                 )
 
-        if adapter_kind == "cli-engine":
+        if is_cli_as_agent:
+            preview_env, _ = build_run_env(
+                self.config,
+                run_id=run_id,
+                target_path=target_path,
+                artifact_dir=artifact_dir,
+                load_target_dotenv=req.load_target_dotenv,
+                env_profile=req.env_profile,
+            )
+            brain = resolve_brain(
+                self.config,
+                brain_id=req.brain_id,
+                env=preview_env,
+                env_profile=req.env_profile,
+                model_override=req.model,
+            )
+            plan = build_cli_agent_plan(
+                self.config,
+                asset=asset,
+                ephemeral_assets=ephemeral_assets,
+                req=req,
+                brain=brain,
+                run_id=run_id,
+                run_dir=run_dir,
+                work_dir=effective_target,
+                artifact_dir=artifact_dir,
+            )
+            plan.isolation_mode = prelim_isolation
+        elif is_custom_cli_direct:
+            plan = build_custom_cli_direct_plan(
+                req,
+                work_dir=effective_target,
+                artifact_dir=artifact_dir,
+            )
+            plan.isolation_mode = prelim_isolation
+        elif adapter_kind == "cli-engine":
             if asset is None:
                 raise ValueError("cli-engine adapter requires an asset_id")
             plan = build_cli_engine_plan(
@@ -434,25 +484,31 @@ class RunOrchestrator:
             load_target_dotenv=plan.load_target_dotenv,
             env_profile=req.env_profile,
         )
+        explicit_env_keys |= set(plan.extra_explicit_env_keys)
 
-        # Default security profile: Safe Sandbox for coding agents/skills, Monitored for CLI engines
+        # Default security profile: Safe Sandbox for coding agents / CLI-as-agent, Monitored for direct CLI engines
         eff_sec_profile: SecurityProfile = (
             req.security_profile
             if req.security_profile is not None
-            else ("safe_sandbox" if plan.adapter == "coding-cli" else "monitored")
+            else ("safe_sandbox" if plan.adapter in ("coding-cli", "cli-agent") else "monitored")
         )
         eff_net_policy: NetworkPolicy = req.network_policy or default_network_policy_for(eff_sec_profile)
         eff_allowlist = list(req.network_allowlist) if req.network_allowlist else list(DEFAULT_LLM_ALLOWLIST)
+        for h in plan.extra_allowlist_hosts:
+            if h and h not in eff_allowlist:
+                eff_allowlist.append(h)
 
         # Persist security preferences in inputs so follow-up turns inherit the exact same policy
         stored_inputs = dict(plan.resolved_inputs)
         stored_inputs["security_profile"] = eff_sec_profile
-        if req.network_allowlist:
-            stored_inputs["network_allowlist"] = req.network_allowlist
+        if req.network_allowlist or plan.extra_allowlist_hosts:
+            stored_inputs["network_allowlist"] = eff_allowlist
         if req.scrub_env is not None:
             stored_inputs["scrub_env"] = req.scrub_env
         if plan.adapter == "coding-cli":
             stored_inputs["cli_auth_passthrough"] = req.cli_auth_passthrough
+        if plan.adapter in ("coding-cli", "cli-agent"):
+            stored_inputs["keep_session_open"] = plan.keep_session_open
 
         langfuse_url = build_langfuse_session_url(self.config.langfuse_base_url, run_id)
         record = RunRecord(
@@ -460,7 +516,10 @@ class RunOrchestrator:
             asset_id=asset.id if asset else None,
             asset_name=plan.asset_name,
             adapter=plan.adapter,
+            run_mode="agent" if plan.run_mode == "agent" else "direct",
             runner_cli=plan.runner_cli,
+            brain_id=plan.brain_id,
+            cli_command=plan.cli_command,
             target_repo_id=target_repo_id,
             target_path=str(target_path),
             isolation_mode=plan.isolation_mode,
@@ -497,9 +556,10 @@ class RunOrchestrator:
                 stream_format=plan.stream_format,
                 keep_session_open=plan.keep_session_open,
                 banner_text=self._build_startup_banner(record, plan, redactor, startup_notes),
-                user_turn_text=plan.initial_prompt_display if plan.adapter == "coding-cli" else None,
+                user_turn_text=plan.initial_prompt_display if plan.adapter in ("coding-cli", "cli-agent") else None,
                 composed_prompt=plan.composed_prompt,
                 extra_ro_dirs=list(plan.extra_ro_dirs),
+                extra_rw_dirs=list(plan.extra_rw_dirs),
                 explicit_env_keys=explicit_env_keys,
                 security_profile=eff_sec_profile,
                 network_policy=eff_net_policy,
@@ -536,9 +596,9 @@ class RunOrchestrator:
                 return run
             raise ValueError("Run is currently executing a turn; wait for it to pause/finish or cancel it first.")
 
-        if run.adapter != "coding-cli":
-            raise ValueError("Follow-up multi-turn input is supported for coding-agent runs and active PTY sessions.")
-        if not run.runner_cli:
+        if run.adapter not in ("coding-cli", "cli-agent"):
+            raise ValueError("Follow-up multi-turn input is supported for coding-agent / CLI-agent runs and active PTY sessions.")
+        if run.adapter == "coding-cli" and not run.runner_cli:
             raise ValueError("Run has no coding CLI runner associated.")
 
         target_path = Path(run.target_path).resolve()
@@ -555,6 +615,10 @@ class RunOrchestrator:
 
         # Collect external asset + artifact dirs so follow-up turns keep read/write access
         extra_dirs: list[Path] = []
+        extra_rw_dirs: list[Path] = []
+        resume_allow_hosts: list[str] = []
+        resume_explicit_keys: set[str] = set()
+
         if run.asset_id:
             asset = await self.db.get_asset(run.asset_id)
             if asset is not None:
@@ -563,23 +627,32 @@ class RunOrchestrator:
         artifact_dir.mkdir(parents=True, exist_ok=True)
         extra_dirs.append(artifact_dir)
 
-        effective_auto_approve = (
-            auto_approve if auto_approve is not None else bool(run.inputs.get("auto_approve", False))
-        )
-        model = str(run.inputs.get("model")) if run.inputs.get("model") else None
-        transcript_ctx = "" if run.session_id else self._build_transcript_context(run)
+        if run.adapter == "cli-agent":
+            run_dir = Path(run.log_path).parent
+            argv, stream_format, cli_ro, resume_allow_hosts, resume_explicit_keys = build_cli_agent_resume_plan(
+                run_dir, clean_msg
+            )
+            extra_dirs.extend(cli_ro)
+            extra_rw_dirs.append((run_dir / "agent_state").resolve())
+            used_native_resume = True
+        else:
+            effective_auto_approve = (
+                auto_approve if auto_approve is not None else bool(run.inputs.get("auto_approve", False))
+            )
+            model = str(run.inputs.get("model")) if run.inputs.get("model") else None
+            transcript_ctx = "" if run.session_id else self._build_transcript_context(run)
 
-        argv, stream_format, used_native_resume = build_coding_cli_followup_plan(
-            self.config,
-            runner_cli=run.runner_cli,
-            message=clean_msg,
-            work_dir=effective_work_dir,
-            session_id=run.session_id,
-            auto_approve=effective_auto_approve,
-            model=model,
-            extra_dirs=extra_dirs,
-            transcript_context=transcript_ctx,
-        )
+            argv, stream_format, used_native_resume = build_coding_cli_followup_plan(
+                self.config,
+                runner_cli=run.runner_cli or "",
+                message=clean_msg,
+                work_dir=effective_work_dir,
+                session_id=run.session_id,
+                auto_approve=effective_auto_approve,
+                model=model,
+                extra_dirs=extra_dirs,
+                transcript_context=transcript_ctx,
+            )
 
         env, redactor = build_run_env(
             self.config,
@@ -595,12 +668,16 @@ class RunOrchestrator:
             load_target_dotenv=False,
             env_profile=run.env_profile,
         )
+        explicit_env_keys |= resume_explicit_keys
         eff_sec_profile: SecurityProfile = run.security_profile or "safe_sandbox"
         eff_net_policy: NetworkPolicy = run.network_policy or default_network_policy_for(eff_sec_profile)
         raw_al = run.inputs.get("network_allowlist")
         eff_allowlist = (
             [str(x) for x in raw_al] if isinstance(raw_al, list) and raw_al else list(DEFAULT_LLM_ALLOWLIST)
         )
+        for h in resume_allow_hosts:
+            if h and h not in eff_allowlist:
+                eff_allowlist.append(h)
         scrub_val = run.inputs.get("scrub_env")
         eff_scrub = bool(scrub_val) if isinstance(scrub_val, bool) else None
         eff_cli_auth = bool(run.inputs.get("cli_auth_passthrough", True))
@@ -668,6 +745,7 @@ class RunOrchestrator:
                 user_turn_text=clean_msg,
                 composed_prompt=clean_msg,
                 extra_ro_dirs=extra_ro_dirs,
+                extra_rw_dirs=extra_rw_dirs,
                 explicit_env_keys=explicit_env_keys,
                 security_profile=eff_sec_profile,
                 network_policy=eff_net_policy,
@@ -764,6 +842,7 @@ class RunOrchestrator:
         user_turn_text: str | None = None,
         composed_prompt: str | None = None,
         extra_ro_dirs: list[Path] | None = None,
+        extra_rw_dirs: list[Path] | None = None,
         explicit_env_keys: set[str] | None = None,
         security_profile: SecurityProfile = "monitored",
         network_policy: NetworkPolicy | None = None,
@@ -838,6 +917,7 @@ class RunOrchestrator:
                     artifact_dir=artifact_dir,
                     run_dir=run_dir,
                     extra_ro_dirs=ro_dirs,
+                    extra_rw_dirs=extra_rw_dirs,
                     full_env=env,
                     explicit_profile_keys=explicit_env_keys or set(),
                     security_profile=security_profile,
@@ -856,7 +936,7 @@ class RunOrchestrator:
                     runtime_mount_paths = [
                         Path(m.path)
                         for m in sandbox_plan.mounts
-                        if m.role in ("cli_binary", "cli_auth", "proxy", "home", "worktree_git")
+                        if m.role in ("cli_binary", "cli_auth", "proxy", "home", "worktree_git", "agent_state")
                         and "(" not in m.path
                     ]
                     audit_collector.add_runtime_dirs(runtime_mount_paths)
@@ -961,7 +1041,7 @@ class RunOrchestrator:
                     final_status = "cancelled"
                 elif exit_code == 0:
                     if (
-                        record.adapter == "coding-cli"
+                        record.adapter in ("coding-cli", "cli-agent")
                         and active.exec_mode == "stream"
                         and (keep_session_open or (formatter is not None and formatter.asked_question))
                     ):

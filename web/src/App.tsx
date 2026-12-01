@@ -30,6 +30,7 @@ import { api, wsUrl } from "./api";
 import type {
   AssetInfo,
   AssetLinkInfo,
+  BrainInfo,
   EnvProfileSummary,
   HealthStatus,
   RepoInfo,
@@ -39,6 +40,7 @@ import type {
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
 import { BootstrapModal } from "./components/BootstrapModal";
+import { RegisterCliModal } from "./components/RegisterCliModal";
 import { RelationshipMap } from "./components/RelationshipMap";
 import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
@@ -70,6 +72,8 @@ export function App() {
   const [schedules, setSchedules] = useState<ScheduleRecord[]>([]);
   const [allLinks, setAllLinks] = useState<AssetLinkInfo[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
+  const [brains, setBrains] = useState<BrainInfo[]>([]);
+  const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
   const [runStatusFilter, setRunStatusFilter] = useState<
@@ -102,7 +106,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -111,6 +115,7 @@ export function App() {
       api.schedules(),
       api.links(),
       api.envProfiles(),
+      api.brains().catch(() => ({ brains: [], recommended_brain_id: null })),
     ]);
     setHealth(h);
     setRepos(r);
@@ -120,6 +125,7 @@ export function App() {
     setSchedules(sc);
     setAllLinks(lnk);
     setEnvProfiles(ep);
+    setBrains(br.brains);
   }, []);
 
   useEffect(() => {
@@ -769,6 +775,26 @@ export function App() {
             )
           ) : isCatalogSection ? (
             <div className="space-y-3">
+              {section === "engines" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/40 px-4 py-3">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Local CLI Engines &amp; Registered CLI Tools
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Run any CLI directly (zero LLM cost) or toggle <strong>Run as Agent</strong> to wrap it with any available cloud or local model.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRegisterCli(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Register Local CLI
+                  </button>
+                </div>
+              )}
               {(section === "skills" || section === "subagents") && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
@@ -1485,6 +1511,44 @@ export function App() {
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="font-semibold text-white">
+                    Available Model Brains (Cloud APIs, Local Endpoints &amp; Coding CLIs)
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {brains.filter((b) => b.available).length} ready
+                  </span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {brains.map((b) => (
+                    <div
+                      key={b.id}
+                      className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-200">{b.name}</div>
+                        <div className="truncate font-mono text-[10px] text-slate-500">{b.id}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-400">{b.reason}</div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          b.available
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-slate-800 text-slate-500"
+                        }`}
+                      >
+                        {b.available ? "Ready" : "Unavailable"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11px] text-slate-400">
+                  Add custom OpenAI-compatible, Anthropic, or Gemini endpoints in{" "}
+                  <code className="text-sky-300">~/.config/agent-hub/providers.yaml</code>.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-white">Langfuse Integration</span>
                   <span className="flex items-center gap-1 text-slate-300">
@@ -1513,6 +1577,20 @@ export function App() {
           onSuccess={() => {
             void refreshAll();
             if (selectedAssetId) void refreshSelectedAsset(selectedAssetId);
+          }}
+        />
+      )}
+
+      {showRegisterCli && (
+        <RegisterCliModal
+          onClose={() => setShowRegisterCli(false)}
+          onRegistered={(asset) => {
+            setShowRegisterCli(false);
+            void refreshAll();
+            if (asset) {
+              setSection("engines");
+              setSelectedAssetId(asset.id);
+            }
           }}
         />
       )}

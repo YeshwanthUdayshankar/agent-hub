@@ -325,6 +325,7 @@ def build_sandbox_plan(
     artifact_dir: Path,
     run_dir: Path,
     extra_ro_dirs: list[Path],
+    extra_rw_dirs: list[Path] | None = None,
     full_env: dict[str, str],
     explicit_profile_keys: set[str],
     security_profile: SecurityProfile,
@@ -484,6 +485,9 @@ def build_sandbox_plan(
         # Mount external skills / subagents / instructions / engine dir RO
         for ro_dir in extra_ro_dirs:
             _add_mount(ro_dir, "ro", "skill")
+        # Mount optional agent state dirs RW (e.g. cli-agent conversation state inside run_dir)
+        for rw_dir in extra_rw_dirs or []:
+            _add_mount(rw_dir, "rw", "agent_state")
 
         # Mount CLI binary directories RO (e.g. ~/.local/bin, ~/.local/share/claude, .venv)
         for bin_dir in _resolve_binary_mount_dirs(argv):

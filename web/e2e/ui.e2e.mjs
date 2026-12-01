@@ -617,10 +617,45 @@ engines:
     await snap("19-data-shared.png");
     console.log("✓ Flow 15: Safe Sandbox security scorecard, OS Interactions & Data Shared provenance UI verified");
 
+    // 16. Register Local CLI Tool + Run Any CLI as an Agent (Goal-Driven Mode)
+    await page.locator("aside").getByRole("button", { name: /CLI Engines/i }).click();
+    await page.getByRole("button", { name: /Register Local CLI/i }).click();
+    await page.getByText("Register Local CLI Tool").waitFor();
+    await page.getByPlaceholder(/e\.g\. ruff, pytest/i).fill("/usr/bin/python3");
+    await page.getByRole("button", { name: /Probe --help/i }).click();
+    await page.getByText("Resolved:").waitFor({ timeout: 8000 });
+    await page.getByPlaceholder("e.g. Ruff Linter").fill("Python CLI Helper");
+    await page.getByRole("button", { name: /Register CLI Tool/i }).click();
+    await page.getByText("Python CLI Helper").first().waitFor({ timeout: 10000 });
+
+    // Launch registered CLI Engine in "Run as Agent (Goal-Driven)" mode using available brain
+    await page.getByRole("button", { name: /Run Anything/i }).click();
+    await page.getByText("Run Agent / Skill / Engine").waitFor();
+    const assetSelect16 = page.locator("select", {
+      has: page.locator("option", { hasText: "Custom Local CLI (Any Binary)" }),
+    });
+    const pyHelperOpt = await assetSelect16
+      .locator("option", { hasText: "Python CLI Helper" })
+      .first()
+      .getAttribute("value");
+    await assetSelect16.selectOption(pyHelperOpt);
+    await page.getByRole("button", { name: /Run as Agent \(Goal-Driven\)/i }).click();
+    await page.getByText(/CLI Agent Configuration/i).waitFor();
+    await page.getByRole("button", { name: /Mock AGY.*CLI/i }).click();
+    await page
+      .getByPlaceholder(/Describe the goal/i)
+      .fill("Check beta-app with Python CLI Helper and report.");
+    await snap("20-cli-as-agent-modal.png");
+    await page.getByRole("button", { name: "Launch Run" }).click();
+    await page.getByText("CLI-as-Agent").first().waitFor({ timeout: 15000 });
+    await page.getByText("brain:cli:agy").first().waitFor({ timeout: 15000 });
+    await page.locator("span.rounded-full", { hasText: /^awaiting input$/ }).waitFor({ timeout: 15000 });
+    console.log("✓ Flow 16: Register Local CLI, --help probe & Run Any CLI as Agent (Goal-Driven) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 15 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 16 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

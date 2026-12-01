@@ -319,12 +319,44 @@ export interface RunEvent {
   data: Record<string, unknown>;
 }
 
+export interface BrainInfo {
+  id: string;
+  kind: "coding-cli" | "model-api";
+  provider: string;
+  name: string;
+  available: boolean;
+  reason: string;
+  default_model: string | null;
+  models: string[];
+  base_url: string | null;
+  env_var: string | null;
+  api_host: string | null;
+  executable: string | null;
+}
+
+export interface BrainsResponse {
+  brains: BrainInfo[];
+  recommended_brain_id: string | null;
+}
+
+export interface CliProbeResponse {
+  binary: string;
+  resolved_path: string | null;
+  available: boolean;
+  version: string | null;
+  help_text: string;
+  error: string | null;
+}
+
 export interface RunRecord {
   id: string;
   asset_id: string | null;
   asset_name: string;
   adapter: string;
+  run_mode?: "direct" | "agent";
   runner_cli: string | null;
+  brain_id?: string | null;
+  cli_command?: string | null;
   target_repo_id: string | null;
   target_path: string;
   isolation_mode: IsolationMode;
