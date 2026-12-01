@@ -553,6 +553,9 @@ class GoalCreateRequest(BaseModel):
     max_intents: int = Field(default=12, ge=1, le=50)
     max_parallel_workers: int = Field(default=2, ge=1, le=6)
     max_steps_per_worker: int = Field(default=10, ge=1, le=30)
+    max_tokens_budget: int | None = Field(default=None, ge=100)
+    max_duration_seconds: int | None = Field(default=None, ge=10)
+    auto_resume: bool = True
 
 
 class GoalContinueRequest(BaseModel):
@@ -653,6 +656,9 @@ class GoalCampaignRecord(BaseModel):
     max_intents: int = 12
     max_parallel_workers: int = 2
     max_steps_per_worker: int = 10
+    max_tokens_budget: int | None = None
+    max_duration_seconds: int | None = None
+    auto_resume: bool = True
     campaign_worktrees: dict[str, dict[str, str]] = Field(default_factory=dict)
     planner_summary: str = ""
     final_report_md: str = ""
@@ -687,6 +693,11 @@ class GoalIntentRecord(BaseModel):
     allow_edits: bool = True
     is_adaptive: bool = False
     status: GoalIntentStatus = "proposed"
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    verification_status: Literal["pending", "verified", "failed", "skipped"] = "pending"
+    verification_notes: str = ""
+    claimed_at: str | None = None
+    lease_expires_at: str | None = None
     run_id: str | None = None
     brain_used: str | None = None
     result_summary: str = ""
@@ -714,7 +725,18 @@ class GoalEventRecord(BaseModel):
     campaign_id: str
     seq: int
     ts: str
-    kind: Literal["planner", "approval", "worker", "fact", "failover", "replan", "error", "complete"]
+    kind: Literal[
+        "planner",
+        "approval",
+        "worker",
+        "fact",
+        "verify",
+        "budget",
+        "failover",
+        "replan",
+        "error",
+        "complete",
+    ]
     title: str
     detail: str = ""
     data: dict[str, Any] = Field(default_factory=dict)
@@ -737,3 +759,50 @@ class GoalDetailResponse(BaseModel):
     brain_pool_status: list[dict[str, Any]] = Field(default_factory=list)
     worktree_diffs: list[dict[str, Any]] = Field(default_factory=list)
     checkpoints: list[GoalCheckpointInfo] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# MCP Consumer & Workspace Knowledge Store Models
+# ---------------------------------------------------------------------------
+
+
+class McpServerCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    transport: Literal["stdio", "http"] = "stdio"
+    command: list[str] = Field(default_factory=list)
+    url: str | None = None
+    env_profile: str | None = None
+    network_allowlist: list[str] = Field(default_factory=list)
+    description: str = ""
+    enabled: bool = True
+
+
+class McpServerRecord(BaseModel):
+    id: str
+    name: str
+    transport: Literal["stdio", "http"] = "stdio"
+    command: list[str] = Field(default_factory=list)
+    url: str | None = None
+    env_profile: str | None = None
+    network_allowlist: list[str] = Field(default_factory=list)
+    description: str = ""
+    enabled: bool = True
+    tools: list[dict[str, Any]] = Field(default_factory=list)
+    last_synced_at: str | None = None
+    last_error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class WorkspaceKnowledgeRecord(BaseModel):
+    id: str
+    anchor: str
+    kind: str = "verified_fact"
+    title: str
+    detail: str = ""
+    source_campaign_id: str | None = None
+    source_goal_title: str = ""
+    confidence: Literal["high", "medium", "low"] = "high"
+    tags: list[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str

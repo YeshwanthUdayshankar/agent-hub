@@ -94,6 +94,8 @@ export function GoalsView({
   const [envProfile, setEnvProfile] = useState("");
   const [allowEdits, setAllowEdits] = useState(true);
   const [autoApproveAdaptive, setAutoApproveAdaptive] = useState(false);
+  const [autoResume, setAutoResume] = useState(true);
+  const [tokenBudget, setTokenBudget] = useState("");
   const [maxParallel, setMaxParallel] = useState(2);
   const [maxIntents, setMaxIntents] = useState(12);
   const [selectedBrains, setSelectedBrains] = useState<string[]>([]);
@@ -123,6 +125,8 @@ export function GoalsView({
         security_profile: securityProfile,
         allow_edits: allowEdits,
         auto_approve_adaptive: autoApproveAdaptive,
+        auto_resume: autoResume,
+        max_tokens_budget: tokenBudget.trim() ? Math.max(100, Number(tokenBudget) || 0) : null,
         max_parallel_workers: maxParallel,
         max_intents: maxIntents,
       });
@@ -280,6 +284,26 @@ export function GoalsView({
                   />
                   <span>Auto-approve adaptive follow-up steps</span>
                 </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoResume}
+                    onChange={(e) => setAutoResume(e.target.checked)}
+                  />
+                  <span>Auto-resume after restart</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-2 pt-0.5 text-[11px] text-slate-400">
+                <span>Token Budget (optional):</span>
+                <input
+                  type="number"
+                  min={100}
+                  step={5000}
+                  value={tokenBudget}
+                  onChange={(e) => setTokenBudget(e.target.value)}
+                  placeholder="Unlimited"
+                  className="w-28 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] text-white placeholder:text-slate-500"
+                />
               </div>
             </div>
 

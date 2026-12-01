@@ -25,10 +25,15 @@ import os
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+# Ensure sibling stdlib-only llm_client.py is importable both standalone & inside bwrap
+_RUNNER_DIR = str(Path(__file__).resolve().parent)
+if _RUNNER_DIR not in sys.path:
+    sys.path.insert(0, _RUNNER_DIR)
+
+from llm_client import call_llm as _call_llm_shared  # noqa: E402
 
 MAX_CLI_OUTPUT_CHARS = 8000
 MAX_FILE_READ_CHARS = 16000
@@ -414,252 +419,6 @@ def _execute_tool(
 # ---------------------------------------------------------------------------
 
 
-def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 90.0) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:800]
-        raise RuntimeError(f"LLM API HTTP {exc.code}: {err_body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"LLM API connection failed ({url}): {exc.reason}") from exc
-
-
-def _call_openai_compat(
-    *,
-    base_url: str,
-    model: str,
-    api_key: str | None,
-    system_prompt: str,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]],
-) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    oai_msgs: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    for m in messages:
-        role = m["role"]
-        if role == "user":
-            oai_msgs.append({"role": "user", "content": m["content"]})
-        elif role == "assistant":
-            entry: dict[str, Any] = {"role": "assistant", "content": m.get("content") or ""}
-            if m.get("tool_calls"):
-                entry["tool_calls"] = [
-                    {
-                        "id": tc["id"],
-                        "type": "function",
-                        "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
-                    }
-                    for tc in m["tool_calls"]
-                ]
-            oai_msgs.append(entry)
-        elif role == "tool":
-            oai_msgs.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": m["tool_call_id"],
-                    "name": m["name"],
-                    "content": m["content"],
-                }
-            )
-
-    oai_tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": t["name"],
-                "description": t["description"],
-                "parameters": t["parameters"],
-            },
-        }
-        for t in tools
-    ]
-    headers: dict[str, str] = {}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    data = _http_post_json(
-        base_url,
-        {"model": model, "messages": oai_msgs, "tools": oai_tools, "tool_choice": "auto"},
-        headers,
-    )
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"Empty LLM response: {json.dumps(data)[:400]}")
-    msg = choices[0].get("message") or {}
-    text = str(msg.get("content") or "")
-    parsed_calls: list[dict[str, Any]] = []
-    for idx, tc in enumerate(msg.get("tool_calls") or []):
-        fn = tc.get("function") or {}
-        raw_arg = fn.get("arguments") or "{}"
-        try:
-            arg_obj = json.loads(raw_arg) if isinstance(raw_arg, str) else dict(raw_arg)
-        except Exception:
-            arg_obj = {}
-        parsed_calls.append(
-            {
-                "id": str(tc.get("id") or f"call_{idx}"),
-                "name": str(fn.get("name") or ""),
-                "arguments": arg_obj,
-            }
-        )
-    u = data.get("usage") or {}
-    usage = {
-        "input_tokens": int(u.get("prompt_tokens") or 0),
-        "output_tokens": int(u.get("completion_tokens") or 0),
-        "total_tokens": int(u.get("total_tokens") or ((u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0))),
-    }
-    return text, parsed_calls, usage
-
-
-def _call_anthropic(
-    *,
-    base_url: str,
-    model: str,
-    api_key: str | None,
-    system_prompt: str,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]],
-) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    ant_msgs: list[dict[str, Any]] = []
-    for m in messages:
-        role = m["role"]
-        if role == "user":
-            ant_msgs.append({"role": "user", "content": m["content"]})
-        elif role == "assistant":
-            blocks: list[dict[str, Any]] = []
-            if m.get("content"):
-                blocks.append({"type": "text", "text": m["content"]})
-            for tc in m.get("tool_calls") or []:
-                blocks.append({"type": "tool_use", "id": tc["id"], "name": tc["name"], "input": tc["arguments"]})
-            ant_msgs.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
-        elif role == "tool":
-            block = {
-                "type": "tool_result",
-                "tool_use_id": m["tool_call_id"],
-                "content": m["content"],
-                "is_error": bool(m.get("is_error", False)),
-            }
-            if ant_msgs and ant_msgs[-1]["role"] == "user" and isinstance(ant_msgs[-1]["content"], list):
-                ant_msgs[-1]["content"].append(block)
-            else:
-                ant_msgs.append({"role": "user", "content": [block]})
-
-    ant_tools = [
-        {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
-        for t in tools
-    ]
-    headers = {"anthropic-version": "2023-06-01"}
-    if api_key:
-        headers["x-api-key"] = api_key
-    data = _http_post_json(
-        base_url,
-        {
-            "model": model,
-            "max_tokens": 4096,
-            "system": system_prompt,
-            "messages": ant_msgs,
-            "tools": ant_tools,
-        },
-        headers,
-    )
-    texts: list[str] = []
-    parsed_calls: list[dict[str, Any]] = []
-    for block in data.get("content") or []:
-        btype = block.get("type")
-        if btype == "text":
-            texts.append(str(block.get("text") or ""))
-        elif btype == "tool_use":
-            parsed_calls.append(
-                {
-                    "id": str(block.get("id") or f"call_{len(parsed_calls)}"),
-                    "name": str(block.get("name") or ""),
-                    "arguments": dict(block.get("input") or {}),
-                }
-            )
-    u = data.get("usage") or {}
-    in_tok = int(u.get("input_tokens") or 0)
-    out_tok = int(u.get("output_tokens") or 0)
-    return "\n".join(texts).strip(), parsed_calls, {
-        "input_tokens": in_tok,
-        "output_tokens": out_tok,
-        "total_tokens": in_tok + out_tok,
-    }
-
-
-def _call_gemini(
-    *,
-    base_url: str,
-    model: str,
-    api_key: str | None,
-    system_prompt: str,
-    messages: list[dict[str, Any]],
-    tools: list[dict[str, Any]],
-) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    contents: list[dict[str, Any]] = []
-    for m in messages:
-        role = m["role"]
-        if role == "user":
-            contents.append({"role": "user", "parts": [{"text": m["content"]}]})
-        elif role == "assistant":
-            parts: list[dict[str, Any]] = []
-            if m.get("content"):
-                parts.append({"text": m["content"]})
-            for tc in m.get("tool_calls") or []:
-                parts.append({"functionCall": {"name": tc["name"], "args": tc["arguments"]}})
-            contents.append({"role": "model", "parts": parts or [{"text": ""}]})
-        elif role == "tool":
-            part = {
-                "functionResponse": {
-                    "name": m["name"],
-                    "response": {"output": m["content"], "is_error": bool(m.get("is_error", False))},
-                }
-            }
-            if contents and contents[-1]["role"] == "user" and any("functionResponse" in p for p in contents[-1]["parts"]):
-                contents[-1]["parts"].append(part)
-            else:
-                contents.append({"role": "user", "parts": [part]})
-
-    url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
-    headers: dict[str, str] = {}
-    if api_key:
-        headers["x-goog-api-key"] = api_key
-    data = _http_post_json(
-        url,
-        {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "tools": [{"functionDeclarations": tools}],
-        },
-        headers,
-    )
-    cands = data.get("candidates") or []
-    if not cands:
-        raise RuntimeError(f"Empty Gemini response: {json.dumps(data)[:400]}")
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    texts: list[str] = []
-    parsed_calls: list[dict[str, Any]] = []
-    for idx, p in enumerate(parts):
-        if "text" in p:
-            texts.append(str(p["text"]))
-        elif "functionCall" in p:
-            fc = p["functionCall"]
-            parsed_calls.append(
-                {
-                    "id": f"gem_call_{idx}",
-                    "name": str(fc.get("name") or ""),
-                    "arguments": dict(fc.get("args") or {}),
-                }
-            )
-    u = data.get("usageMetadata") or {}
-    in_tok = int(u.get("promptTokenCount") or 0)
-    out_tok = int(u.get("candidatesTokenCount") or 0)
-    return "\n".join(texts).strip(), parsed_calls, {
-        "input_tokens": in_tok,
-        "output_tokens": out_tok,
-        "total_tokens": int(u.get("totalTokenCount") or (in_tok + out_tok)),
-    }
-
-
 def _call_llm(
     *,
     provider: str,
@@ -670,25 +429,8 @@ def _call_llm(
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]],
 ) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    if provider == "anthropic":
-        return _call_anthropic(
-            base_url=base_url,
-            model=model,
-            api_key=api_key,
-            system_prompt=system_prompt,
-            messages=messages,
-            tools=tools,
-        )
-    if provider == "gemini":
-        return _call_gemini(
-            base_url=base_url,
-            model=model,
-            api_key=api_key,
-            system_prompt=system_prompt,
-            messages=messages,
-            tools=tools,
-        )
-    return _call_openai_compat(
+    return _call_llm_shared(
+        provider=provider,
         base_url=base_url,
         model=model,
         api_key=api_key,

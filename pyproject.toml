@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-hub"
 version = "0.2.0"
-description = "Local-first multi-repo control plane UI for discovering, sharing, and running AI agents, skills, and CLI engines across local repositories."
+description = "Local-first, sandboxed goal runner that orchestrates your AI agents, CLI tools, skills, and MCP servers with reviewable plans, permission gates, and full audit trails."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"

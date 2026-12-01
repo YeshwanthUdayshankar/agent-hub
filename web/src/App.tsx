@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Boxes,
   FolderGit2,
@@ -45,7 +45,9 @@ import { BootstrapModal } from "./components/BootstrapModal";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
-import { RelationshipMap } from "./components/RelationshipMap";
+const RelationshipMap = lazy(() =>
+  import("./components/RelationshipMap").then((m) => ({ default: m.RelationshipMap }))
+);
 import { RunModal } from "./components/RunModal";
 import { RunDetailView } from "./components/RunDetailView";
 import { ScheduleModal } from "./components/ScheduleModal";
@@ -140,12 +142,86 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const applyHash = () => {
+      const h = window.location.hash.replace(/^#\/?/, "");
+      if (!h) return;
+      const parts = h.split("/").filter(Boolean);
+      const valid: Section[] = [
+        "dashboard",
+        "goals",
+        "graph",
+        "repos",
+        "skills",
+        "subagents",
+        "engines",
+        "instructions",
+        "templates",
+        "schedules",
+        "runs",
+        "settings",
+      ];
+      if (parts[0] && valid.includes(parts[0] as Section)) {
+        setSection(parts[0] as Section);
+        if (parts[0] === "goals") setSelectedGoalId(parts[1] || null);
+        if (parts[0] === "runs") setSelectedRunId(parts[1] || null);
+        if (parts[0] === "repos") setSelectedRepoId(parts[1] || null);
+      }
+    };
+    applyHash();
+    window.addEventListener("hashchange", applyHash);
+    return () => window.removeEventListener("hashchange", applyHash);
+  }, []);
+
+  useEffect(() => {
+    let targetHash = `#/${section}`;
+    if (section === "goals" && selectedGoalId) targetHash = `#/goals/${selectedGoalId}`;
+    else if (section === "runs" && selectedRunId) targetHash = `#/runs/${selectedRunId}`;
+    else if (section === "repos" && selectedRepoId) targetHash = `#/repos/${selectedRepoId}`;
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(null, "", targetHash);
+    }
+  }, [section, selectedGoalId, selectedRunId, selectedRepoId]);
+
+  const wsDebounceRef = useRef<number | null>(null);
+  useEffect(() => {
     void refreshAll();
     const ws = new WebSocket(wsUrl("/api/events"));
-    ws.onmessage = () => {
-      void refreshAll();
+    ws.onmessage = (ev) => {
+      let msgType = "";
+      let msgStatus = "";
+      try {
+        const parsed = JSON.parse(ev.data as string) as { type?: string; status?: string };
+        msgType = parsed.type || "";
+        msgStatus = parsed.status || "";
+      } catch {
+        // fallback to full refresh
+      }
+      if (wsDebounceRef.current !== null) window.clearTimeout(wsDebounceRef.current);
+      wsDebounceRef.current = window.setTimeout(() => {
+        wsDebounceRef.current = null;
+        if (msgStatus.startsWith("goal:")) {
+          void api.goals().then(setGoals).catch(() => {});
+          void api.health().then(setHealth).catch(() => {});
+        } else if (msgType === "run_updated" && msgStatus !== "catalog_updated") {
+          void api.runs().then(setRuns).catch(() => {});
+          void api.health().then(setHealth).catch(() => {});
+        } else if (msgType === "catalog_updated" || msgStatus === "catalog_updated") {
+          void Promise.all([api.repos(), api.assets(), api.links()])
+            .then(([r, a, lnk]) => {
+              setRepos(r);
+              setAssets(a);
+              setAllLinks(lnk);
+            })
+            .catch(() => {});
+        } else {
+          void refreshAll();
+        }
+      }, 200);
     };
-    return () => ws.close();
+    return () => {
+      if (wsDebounceRef.current !== null) window.clearTimeout(wsDebounceRef.current);
+      ws.close();
+    };
   }, [refreshAll]);
 
   // Automatically guide first-time users to choose folders to monitor
@@ -570,30 +646,38 @@ export function App() {
               </div>
             </div>
           ) : section === "graph" ? (
-            <RelationshipMap
-              repos={repos}
-              assets={assets}
-              links={allLinks}
-              schedules={schedules}
-              runs={runs}
-              runners={health?.runners || []}
-              onOpenRepo={(repoId) => {
-                setSelectedRepoId(repoId);
-                setSection("repos");
-              }}
-              onOpenAsset={(asset) => {
-                setSelectedAssetId(asset.id);
-                const sectionMap: Record<AssetInfo["kind"], Section> = {
-                  skill: "skills",
-                  subagent: "subagents",
-                  "cli-engine": "engines",
-                  instruction: "instructions",
-                };
-                setSection(sectionMap[asset.kind]);
-              }}
-              onRunAsset={(asset) => setRunModalCtx({ asset })}
-              onAttachAsset={(asset) => setAttachAsset(asset)}
-            />
+            <Suspense
+              fallback={
+                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-xs text-slate-400">
+                  Loading Relationship Map...
+                </div>
+              }
+            >
+              <RelationshipMap
+                repos={repos}
+                assets={assets}
+                links={allLinks}
+                schedules={schedules}
+                runs={runs}
+                runners={health?.runners || []}
+                onOpenRepo={(repoId) => {
+                  setSelectedRepoId(repoId);
+                  setSection("repos");
+                }}
+                onOpenAsset={(asset) => {
+                  setSelectedAssetId(asset.id);
+                  const sectionMap: Record<AssetInfo["kind"], Section> = {
+                    skill: "skills",
+                    subagent: "subagents",
+                    "cli-engine": "engines",
+                    instruction: "instructions",
+                  };
+                  setSection(sectionMap[asset.kind]);
+                }}
+                onRunAsset={(asset) => setRunModalCtx({ asset })}
+                onAttachAsset={(asset) => setAttachAsset(asset)}
+              />
+            </Suspense>
           ) : section === "goals" ? (
             selectedGoalId ? (
               <GoalDetailView

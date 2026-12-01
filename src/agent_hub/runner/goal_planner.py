@@ -5,8 +5,6 @@ import json
 import re
 import shutil
 import subprocess
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,8 +18,10 @@ from agent_hub.models import (
     GoalFactRecord,
     GoalInstallRequestRecord,
     GoalIntentRecord,
+    McpServerRecord,
     RepoInfo,
     RunRecord,
+    WorkspaceKnowledgeRecord,
 )
 from agent_hub.runner.adapters import load_cli_drivers
 from agent_hub.runner.capability_installer import (
@@ -30,6 +30,7 @@ from agent_hub.runner.capability_installer import (
     list_installable_capabilities,
     sanitize_network_hosts,
 )
+from agent_hub.runner.llm_client import call_llm
 from agent_hub.runner.providers import ModelPool, ResolvedBrain
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -68,6 +69,7 @@ class PlannedIntentSpec:
     run_mode: str = "agent"  # "direct" | "agent"
     target_repo_id: str | None = None
     allow_edits: bool = True
+    acceptance_criteria: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -133,19 +135,6 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"Could not extract JSON object from Planner output: {txt[:300]}")
 
 
-def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 60.0) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Connection failed ({url}): {exc.reason}") from exc
-
-
 def _call_single_brain_reasoning(
     config: HubConfig,
     brain: ResolvedBrain,
@@ -158,64 +147,20 @@ def _call_single_brain_reasoning(
         api_key = env.get(brain.env_var) if brain.env_var else None
         base_url = str(brain.base_url or "")
         model = str(brain.model or "default")
-
-        if brain.provider == "anthropic":
-            headers = {"anthropic-version": "2023-06-01"}
-            if api_key:
-                headers["x-api-key"] = api_key
-            data = _post_json(
-                base_url,
-                {
-                    "model": model,
-                    "max_tokens": 2500,
-                    "system": system_prompt,
-                    "messages": [{"role": "user", "content": user_prompt}],
-                },
-                headers,
-            )
-            texts = [str(b.get("text") or "") for b in (data.get("content") or []) if b.get("type") == "text"]
-            u = data.get("usage") or {}
-            toks = int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)
-            return "\n".join(texts).strip(), toks
-
-        if brain.provider == "gemini":
-            url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
-            headers = {"x-goog-api-key": api_key} if api_key else {}
-            data = _post_json(
-                url,
-                {
-                    "systemInstruction": {"parts": [{"text": system_prompt}]},
-                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-                headers,
-            )
-            cands = data.get("candidates") or []
-            parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
-            texts = [str(p.get("text") or "") for p in parts if "text" in p]
-            u = data.get("usageMetadata") or {}
-            toks = int(u.get("totalTokenCount") or 0)
-            return "\n".join(texts).strip(), toks
-
-        # OpenAI / OpenRouter / Ollama / OpenAI-compatible
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        data = _post_json(
-            base_url,
-            {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.2,
-            },
-            headers,
+        text, _calls, usage = call_llm(
+            provider=brain.provider,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            system_prompt=system_prompt,
+            messages=[{"role": "user", "content": user_prompt}],
+            tools=None,
+            temperature=0.2,
+            max_tokens=2500,
+            json_mode=True,
+            timeout=60.0,
         )
-        choices = data.get("choices") or []
-        content = str((choices[0].get("message") or {}).get("content") or "") if choices else ""
-        u = data.get("usage") or {}
-        toks = int(u.get("total_tokens") or ((u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0)))
-        return content.strip(), toks
+        return text.strip(), int(usage.get("total_tokens") or 0)
 
     # Fallback: Coding CLI brain in pure-reasoning text-only prompt (no tools needed)
     drivers = {d.id: d for d in load_cli_drivers(config)}
@@ -321,6 +266,7 @@ def build_capability_catalog(
     target_repos: list[RepoInfo],
     assets: list[AssetInfo],
     allowed_asset_kinds: list[str],
+    mcp_servers: list[McpServerRecord] | None = None,
 ) -> dict[str, Any]:
     allowed_kinds = set(allowed_asset_kinds or ["cli-engine", "subagent", "skill"])
     cap_assets: list[dict[str, Any]] = []
@@ -336,6 +282,22 @@ def build_capability_catalog(
                 "description": (a.description or "")[:180],
             }
         )
+    mcp_tools: list[dict[str, Any]] = []
+    for srv in mcp_servers or []:
+        if not srv.enabled:
+            continue
+        for t in srv.tools:
+            tname = str(t.get("name") or "").strip()
+            if not tname:
+                continue
+            mcp_tools.append(
+                {
+                    "id": f"mcp:{srv.id}:{tname}",
+                    "server_name": srv.name,
+                    "tool_name": tname,
+                    "description": str(t.get("description") or "")[:180],
+                }
+            )
     installable = [
         c for c in list_installable_capabilities(assets) if not c.get("already_installed")
     ]
@@ -351,6 +313,7 @@ def build_capability_catalog(
             for r in target_repos
         ],
         "available_capabilities": cap_assets[:45],
+        "mcp_tools": mcp_tools[:40],
         "installable_capabilities_requiring_permission": [
             {
                 "capability_id": c["id"],
@@ -372,6 +335,8 @@ def _build_dual_graph_snapshot(
     assets: list[AssetInfo],
     intents: list[GoalIntentRecord],
     facts: list[GoalFactRecord],
+    mcp_servers: list[McpServerRecord] | None = None,
+    workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
 ) -> dict[str, Any]:
     facts_by_anchor: dict[str, list[dict[str, Any]]] = {}
     for f in facts[-60:]:
@@ -398,8 +363,22 @@ def _build_dual_graph_snapshot(
             "allow_edits": campaign.allow_edits,
             "security_profile": campaign.security_profile,
             "max_intents_remaining": max(0, campaign.max_intents - len(intents)),
+            "max_tokens_budget": campaign.max_tokens_budget,
+            "tokens_used_so_far": campaign.total_tokens,
         },
-        "catalog": build_capability_catalog(target_repos, assets, campaign.allowed_asset_kinds),
+        "catalog": build_capability_catalog(
+            target_repos, assets, campaign.allowed_asset_kinds, mcp_servers=mcp_servers
+        ),
+        "workspace_memory": [
+            {
+                "anchor": k.anchor,
+                "kind": k.kind,
+                "title": k.title,
+                "detail": k.detail[:260],
+                "source_goal": k.source_goal_title,
+            }
+            for k in (workspace_knowledge or [])[:15]
+        ],
         "action_graph_intents": [
             {
                 "id": it.id,
@@ -414,6 +393,9 @@ def _build_dual_graph_snapshot(
                 "allow_edits": it.allow_edits,
                 "depends_on": it.depends_on,
                 "status": it.status,
+                "acceptance_criteria": it.acceptance_criteria,
+                "verification_status": it.verification_status,
+                "verification_notes": it.verification_notes[:200],
                 "result_summary": it.result_summary[:300],
             }
             for it in intents
@@ -440,14 +422,22 @@ def _parse_planned_intents(
         raw_repo = str(item.get("target_repo_id") or "").strip()
         repo_id: str | None = raw_repo if raw_repo and raw_repo in allowed_repo_ids else None
         asset_id = item.get("assigned_asset_id")
-        if asset_id and str(asset_id) not in assets_by_id:
-            asset_id = None
+        asset_id_str = str(asset_id).strip() if asset_id else None
+        if asset_id_str and not asset_id_str.startswith("mcp:") and asset_id_str not in assets_by_id:
+            asset_id_str = None
         cli_cmd = str(item.get("cli_command") or "").strip() or None
         raw_mode = str(item.get("run_mode") or "agent").strip().lower()
-        run_mode = "direct" if raw_mode == "direct" and asset_id and assets_by_id[str(asset_id)].kind == "cli-engine" else "agent"
+        run_mode = (
+            "direct"
+            if raw_mode == "direct"
+            and asset_id_str
+            and (asset_id_str.startswith("mcp:") or assets_by_id[asset_id_str].kind == "cli-engine")
+            else "agent"
+        )
         step_edits = bool(item.get("allow_edits", allow_edits_global)) and allow_edits_global
         deps = [str(d) for d in (item.get("depends_on") or []) if d]
         comps = [str(c).strip() for c in (item.get("companion_clis") or []) if str(c).strip()]
+        criteria = [str(c).strip()[:200] for c in (item.get("acceptance_criteria") or []) if str(c).strip()]
         specs.append(
             PlannedIntentSpec(
                 ref_id=ref_id,
@@ -455,12 +445,13 @@ def _parse_planned_intents(
                 objective=objective,
                 anchor=anchor,
                 depends_on_refs=deps,
-                assigned_asset_id=str(asset_id) if asset_id else None,
+                assigned_asset_id=asset_id_str,
                 cli_command=cli_cmd,
                 companion_clis=comps,
                 run_mode=run_mode,
                 target_repo_id=repo_id,
                 allow_edits=step_edits,
+                acceptance_criteria=criteria,
             )
         )
     return specs
@@ -575,12 +566,20 @@ def generate_goal_plan(
     assets: list[AssetInfo],
     existing_intents: list[GoalIntentRecord] | None = None,
     existing_facts: list[GoalFactRecord] | None = None,
+    mcp_servers: list[McpServerRecord] | None = None,
+    workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
     revision_feedback: str | None = None,
     on_failover: Callable[[str, str, str], None] | None = None,
 ) -> PlannerPlanResult:
     """Stateless Strategist Planner: reads catalog + goal and proposes a structured Intent DAG."""
     snapshot = _build_dual_graph_snapshot(
-        campaign, target_repos, assets, existing_intents or [], existing_facts or []
+        campaign,
+        target_repos,
+        assets,
+        existing_intents or [],
+        existing_facts or [],
+        mcp_servers=mcp_servers,
+        workspace_knowledge=workspace_knowledge,
     )
     system_prompt = (
         "You are the Strategist Planner in Agent Hub's ARTEX-inspired Dual-Graph Goal Orchestrator.\n"
@@ -625,7 +624,8 @@ def generate_goal_plan(
         '      "cli_command": null,\n'
         '      "run_mode": "direct or agent",\n'
         '      "target_repo_id": "repo_... (optional; set null for repo-free / standalone goals)",\n'
-        '      "allow_edits": false\n'
+        '      "allow_edits": false,\n'
+        '      "acceptance_criteria": ["Concrete verifiable check proving this step succeeded"]\n'
         "    }\n"
         "  ]\n"
         "}"
@@ -1098,3 +1098,41 @@ def distill_worker_run_to_facts(
         )
 
     return facts, summary_one_line
+
+
+def verify_intent_outcome(
+    *,
+    intent: GoalIntentRecord,
+    run_status: str,
+    exit_code: int | None,
+    artifacts: list[ArtifactItem],
+    diff_files: list[str],
+    facts: list[GoalFactRecord],
+    summary_line: str,
+) -> tuple[str, str]:
+    """Deterministic Verifier pass checking Worker outputs against step acceptance_criteria.
+    Returns (verification_status, verification_notes).
+    """
+    if run_status != "succeeded":
+        return "failed", f"Worker exited with status={run_status} (exit_code={exit_code})."
+
+    criteria = [c.strip() for c in intent.acceptance_criteria if c.strip()]
+    if not criteria:
+        return "verified", f"Worker succeeded (exit={exit_code}); {len(facts)} fact(s) distilled."
+
+    combined_text = " ".join(
+        [summary_line, *(f.title + " " + f.detail for f in facts)]
+    ).lower()
+    failures: list[str] = []
+    for crit in criteria:
+        cl = crit.lower()
+        if any(kw in cl for kw in ("modify file", "patch ", "edit ", "create diff", "update file")) and intent.allow_edits:
+            if not diff_files and not artifacts:
+                failures.append(f"Criterion '{crit}' expected file changes/artifacts, but none were produced.")
+        if any(kw in cl for kw in ("zero errors", "0 errors", "all tests pass", "pytest pass")):
+            if "assertionerror" in combined_text or "traceback (most recent call last)" in combined_text:
+                failures.append(f"Criterion '{crit}' failed: output contains test/runtime failure trace.")
+
+    if failures:
+        return "failed", " | ".join(failures)[:600]
+    return "verified", f"Passed {len(criteria)} acceptance check(s); {len(facts)} fact(s), {len(diff_files)} diff file(s), {len(artifacts)} artifact(s)."

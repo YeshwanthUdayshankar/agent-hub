@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Square,
@@ -41,7 +41,9 @@ import type {
   RunRecord,
   WorktreeDiffInfo,
 } from "../types";
-import { PtyTerminal } from "./PtyTerminal";
+const PtyTerminal = lazy(() =>
+  import("./PtyTerminal").then((m) => ({ default: m.PtyTerminal }))
+);
 import { OsAuditPanel } from "./OsAuditPanel";
 import { DataSharedPanel } from "./DataSharedPanel";
 
@@ -917,14 +919,22 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
           )}
 
           {run.exec_mode === "pty" && ptyViewMode === "terminal" ? (
-            <PtyTerminal
-              runId={run.id}
-              onExit={() => {
-                void refreshDetail();
-                void fetchSnapshots();
-                onUpdated();
-              }}
-            />
+            <Suspense
+              fallback={
+                <div className="rounded-xl border border-slate-800 bg-slate-950 p-6 text-xs text-slate-400">
+                  Loading interactive terminal...
+                </div>
+              }
+            >
+              <PtyTerminal
+                runId={run.id}
+                onExit={() => {
+                  void refreshDetail();
+                  void fetchSnapshots();
+                  onUpdated();
+                }}
+              />
+            </Suspense>
           ) : (
             <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
               {/* Live Output diagnostic toolbar */}

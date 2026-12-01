@@ -15,10 +15,12 @@ from agent_hub.models import (
     GoalFactRecord,
     GoalInstallRequestRecord,
     GoalIntentRecord,
+    McpServerRecord,
     RepoInfo,
     RunRecord,
     ScheduleRecord,
     TemplateRecord,
+    WorkspaceKnowledgeRecord,
 )
 
 SCHEMA_SQL = """
@@ -169,6 +171,9 @@ CREATE TABLE IF NOT EXISTS goal_campaigns (
   max_intents INTEGER NOT NULL DEFAULT 12,
   max_parallel_workers INTEGER NOT NULL DEFAULT 2,
   max_steps_per_worker INTEGER NOT NULL DEFAULT 10,
+  max_tokens_budget INTEGER,
+  max_duration_seconds INTEGER,
+  auto_resume INTEGER NOT NULL DEFAULT 1,
   campaign_worktrees_json TEXT NOT NULL DEFAULT '{}',
   planner_summary TEXT NOT NULL DEFAULT '',
   final_report_md TEXT NOT NULL DEFAULT '',
@@ -200,6 +205,11 @@ CREATE TABLE IF NOT EXISTS goal_intents (
   allow_edits INTEGER NOT NULL DEFAULT 1,
   is_adaptive INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'proposed',
+  acceptance_criteria_json TEXT NOT NULL DEFAULT '[]',
+  verification_status TEXT NOT NULL DEFAULT 'pending',
+  verification_notes TEXT NOT NULL DEFAULT '',
+  claimed_at TEXT,
+  lease_expires_at TEXT,
   run_id TEXT,
   brain_used TEXT,
   result_summary TEXT NOT NULL DEFAULT '',
@@ -259,6 +269,43 @@ CREATE TABLE IF NOT EXISTS goal_install_requests (
   resolved_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  transport TEXT NOT NULL DEFAULT 'stdio',
+  command_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT,
+  env_profile TEXT,
+  network_allowlist_json TEXT NOT NULL DEFAULT '[]',
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  tools_json TEXT NOT NULL DEFAULT '[]',
+  last_synced_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_knowledge (
+  id TEXT PRIMARY KEY,
+  anchor TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'verified_fact',
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  source_campaign_id TEXT,
+  source_goal_title TEXT NOT NULL DEFAULT '',
+  confidence TEXT NOT NULL DEFAULT 'high',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
@@ -269,7 +316,61 @@ CREATE INDEX IF NOT EXISTS idx_goal_intents_campaign ON goal_intents(campaign_id
 CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, anchor);
 CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_goal_installs_campaign ON goal_install_requests(campaign_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_workspace_knowledge_anchor ON workspace_knowledge(anchor, updated_at DESC);
 """
+
+
+# Ordered, idempotent schema migrations (version, name, list of (table, column, sql_type_def))
+MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
+    (
+        1,
+        "legacy_schedules_and_runs_columns",
+        [
+            ("schedules", "auto_approve", "INTEGER NOT NULL DEFAULT 0"),
+            ("schedules", "template_id", "TEXT"),
+            ("runs", "session_id", "TEXT"),
+            ("runs", "turn_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("runs", "awaiting_input_prompt", "TEXT"),
+            ("runs", "total_tokens", "INTEGER"),
+            ("runs", "total_cost_usd", "REAL"),
+            ("runs", "security_profile", "TEXT NOT NULL DEFAULT 'monitored'"),
+            ("runs", "network_policy", "TEXT"),
+            ("runs", "sandbox_backend", "TEXT"),
+            ("runs", "security_alerts_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("runs", "blocked_actions_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("runs", "run_mode", "TEXT NOT NULL DEFAULT 'direct'"),
+            ("runs", "brain_id", "TEXT"),
+            ("runs", "cli_command", "TEXT"),
+        ],
+    ),
+    (
+        2,
+        "goal_phases_history_trust_and_vetted_installs",
+        [
+            ("goal_campaigns", "phase", "INTEGER NOT NULL DEFAULT 1"),
+            ("goal_campaigns", "parent_campaign_id", "TEXT"),
+            ("goal_campaigns", "goal_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("goal_campaigns", "snapshot_path", "TEXT"),
+            ("goal_intents", "phase", "INTEGER NOT NULL DEFAULT 1"),
+            ("goal_facts", "trust", "TEXT NOT NULL DEFAULT 'trusted'"),
+            ("goal_install_requests", "vetted", "INTEGER NOT NULL DEFAULT 1"),
+        ],
+    ),
+    (
+        3,
+        "goal_budgets_auto_resume_verifier_and_leases",
+        [
+            ("goal_campaigns", "max_tokens_budget", "INTEGER"),
+            ("goal_campaigns", "max_duration_seconds", "INTEGER"),
+            ("goal_campaigns", "auto_resume", "INTEGER NOT NULL DEFAULT 1"),
+            ("goal_intents", "acceptance_criteria_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("goal_intents", "verification_status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("goal_intents", "verification_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("goal_intents", "claimed_at", "TEXT"),
+            ("goal_intents", "lease_expires_at", "TEXT"),
+        ],
+    ),
+]
 
 
 class HubDatabase:
@@ -278,90 +379,40 @@ class HubDatabase:
         self._conn: aiosqlite.Connection | None = None
         self._write_lock = asyncio.Lock()
 
+    async def _ensure_column(self, table: str, column: str, col_def: str) -> None:
+        cur = await self.conn.execute(f"PRAGMA table_info({table})")
+        cols = {r["name"] for r in await cur.fetchall()}
+        if column not in cols:
+            await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+    async def _apply_migrations(self) -> None:
+        from datetime import UTC, datetime
+
+        cur = await self.conn.execute("SELECT version FROM schema_migrations")
+        applied = {int(r["version"]) for r in await cur.fetchall()}
+        now_iso = datetime.now(UTC).isoformat()
+        for version, name, columns in MIGRATIONS:
+            if version in applied:
+                continue
+            for table, col, col_def in columns:
+                await self._ensure_column(table, col, col_def)
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (version, name, now_iso),
+            )
+        await self.conn.commit()
+
+    async def get_schema_version(self) -> int:
+        cur = await self.conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations")
+        r = await cur.fetchone()
+        return int(r["v"]) if r else 0
+
     async def connect(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(str(self.db_path))
         self._conn.row_factory = aiosqlite.Row
         await self._conn.executescript(SCHEMA_SQL)
-        # Lightweight forward-compatible column migrations
-        cur = await self._conn.execute("PRAGMA table_info(schedules)")
-        cols = {r["name"] for r in await cur.fetchall()}
-        if "auto_approve" not in cols:
-            await self._conn.execute(
-                "ALTER TABLE schedules ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0"
-            )
-        if "template_id" not in cols:
-            await self._conn.execute("ALTER TABLE schedules ADD COLUMN template_id TEXT")
-
-        run_cur = await self._conn.execute("PRAGMA table_info(runs)")
-        run_cols = {r["name"] for r in await run_cur.fetchall()}
-        if "session_id" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN session_id TEXT")
-        if "turn_count" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN turn_count INTEGER NOT NULL DEFAULT 1")
-        if "awaiting_input_prompt" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN awaiting_input_prompt TEXT")
-        if "total_tokens" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN total_tokens INTEGER")
-        if "total_cost_usd" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN total_cost_usd REAL")
-        if "security_profile" not in run_cols:
-            await self._conn.execute(
-                "ALTER TABLE runs ADD COLUMN security_profile TEXT NOT NULL DEFAULT 'monitored'"
-            )
-        if "network_policy" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN network_policy TEXT")
-        if "sandbox_backend" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN sandbox_backend TEXT")
-        if "security_alerts_count" not in run_cols:
-            await self._conn.execute(
-                "ALTER TABLE runs ADD COLUMN security_alerts_count INTEGER NOT NULL DEFAULT 0"
-            )
-        if "blocked_actions_count" not in run_cols:
-            await self._conn.execute(
-                "ALTER TABLE runs ADD COLUMN blocked_actions_count INTEGER NOT NULL DEFAULT 0"
-            )
-        if "run_mode" not in run_cols:
-            await self._conn.execute(
-                "ALTER TABLE runs ADD COLUMN run_mode TEXT NOT NULL DEFAULT 'direct'"
-            )
-        if "brain_id" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN brain_id TEXT")
-        if "cli_command" not in run_cols:
-            await self._conn.execute("ALTER TABLE runs ADD COLUMN cli_command TEXT")
-
-        goal_cur = await self._conn.execute("PRAGMA table_info(goal_campaigns)")
-        goal_cols = {r["name"] for r in await goal_cur.fetchall()}
-        if "phase" not in goal_cols:
-            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN phase INTEGER NOT NULL DEFAULT 1")
-        if "parent_campaign_id" not in goal_cols:
-            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN parent_campaign_id TEXT")
-        if "goal_history_json" not in goal_cols:
-            await self._conn.execute(
-                "ALTER TABLE goal_campaigns ADD COLUMN goal_history_json TEXT NOT NULL DEFAULT '[]'"
-            )
-        if "snapshot_path" not in goal_cols:
-            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN snapshot_path TEXT")
-
-        intent_cur = await self._conn.execute("PRAGMA table_info(goal_intents)")
-        intent_cols = {r["name"] for r in await intent_cur.fetchall()}
-        if "phase" not in intent_cols:
-            await self._conn.execute("ALTER TABLE goal_intents ADD COLUMN phase INTEGER NOT NULL DEFAULT 1")
-
-        fact_cur = await self._conn.execute("PRAGMA table_info(goal_facts)")
-        fact_cols = {r["name"] for r in await fact_cur.fetchall()}
-        if "trust" not in fact_cols:
-            await self._conn.execute(
-                "ALTER TABLE goal_facts ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted'"
-            )
-
-        inst_cur = await self._conn.execute("PRAGMA table_info(goal_install_requests)")
-        inst_cols = {r["name"] for r in await inst_cur.fetchall()}
-        if "vetted" not in inst_cols:
-            await self._conn.execute(
-                "ALTER TABLE goal_install_requests ADD COLUMN vetted INTEGER NOT NULL DEFAULT 1"
-            )
-        await self._conn.commit()
+        await self._apply_migrations()
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -1062,6 +1113,9 @@ class HubDatabase:
             max_intents=int(r["max_intents"]),
             max_parallel_workers=int(r["max_parallel_workers"]),
             max_steps_per_worker=int(r["max_steps_per_worker"]),
+            max_tokens_budget=r["max_tokens_budget"] if "max_tokens_budget" in r.keys() else None,
+            max_duration_seconds=r["max_duration_seconds"] if "max_duration_seconds" in r.keys() else None,
+            auto_resume=bool(r["auto_resume"]) if "auto_resume" in r.keys() else True,
             campaign_worktrees=json.loads(r["campaign_worktrees_json"] or "{}"),
             planner_summary=r["planner_summary"] or "",
             final_report_md=r["final_report_md"] or "",
@@ -1097,6 +1151,15 @@ class HubDatabase:
             allow_edits=bool(r["allow_edits"]),
             is_adaptive=bool(r["is_adaptive"]),
             status=r["status"],
+            acceptance_criteria=json.loads(r["acceptance_criteria_json"] or "[]")
+            if "acceptance_criteria_json" in r.keys()
+            else [],
+            verification_status=(r["verification_status"] or "pending")
+            if "verification_status" in r.keys()
+            else "pending",
+            verification_notes=(r["verification_notes"] or "") if "verification_notes" in r.keys() else "",
+            claimed_at=r["claimed_at"] if "claimed_at" in r.keys() else None,
+            lease_expires_at=r["lease_expires_at"] if "lease_expires_at" in r.keys() else None,
             run_id=r["run_id"],
             brain_used=r["brain_used"],
             result_summary=r["result_summary"] or "",
@@ -1141,9 +1204,10 @@ class HubDatabase:
                   target_repo_ids_json, allowed_asset_kinds_json,
                   brain_pool_json, model_override, env_profile, security_profile, network_allowlist_json,
                   allow_edits, auto_approve_adaptive, max_intents, max_parallel_workers,
-                  max_steps_per_worker, campaign_worktrees_json, planner_summary, final_report_md,
+                  max_steps_per_worker, max_tokens_budget, max_duration_seconds, auto_resume,
+                  campaign_worktrees_json, planner_summary, final_report_md,
                   error_message, total_tokens, created_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     g.id,
@@ -1166,6 +1230,9 @@ class HubDatabase:
                     g.max_intents,
                     g.max_parallel_workers,
                     g.max_steps_per_worker,
+                    g.max_tokens_budget,
+                    g.max_duration_seconds,
+                    int(g.auto_resume),
                     json.dumps(g.campaign_worktrees),
                     g.planner_summary,
                     g.final_report_md,
@@ -1224,6 +1291,9 @@ class HubDatabase:
             "allow_edits": "allow_edits",
             "auto_approve_adaptive": "auto_approve_adaptive",
             "max_intents": "max_intents",
+            "max_tokens_budget": "max_tokens_budget",
+            "max_duration_seconds": "max_duration_seconds",
+            "auto_resume": "auto_resume",
             "campaign_worktrees": "campaign_worktrees_json",
             "planner_summary": "planner_summary",
             "final_report_md": "final_report_md",
@@ -1240,7 +1310,7 @@ class HubDatabase:
             col = col_map[key]
             if key in ("brain_pool", "campaign_worktrees", "goal_history", "network_allowlist"):
                 val = json.dumps(val)
-            elif key in ("auto_approve_adaptive", "allow_edits"):
+            elif key in ("auto_approve_adaptive", "allow_edits", "auto_resume"):
                 val = int(bool(val))
             updates.append(f"{col} = ?")
             params.append(val)
@@ -1269,9 +1339,11 @@ class HubDatabase:
                   id, campaign_id, seq, phase, title, objective, anchor, dedup_key, depends_on_json,
                   assigned_asset_id, assigned_asset_name, assigned_asset_kind, cli_command,
                   companion_clis_json, run_mode, target_repo_id, target_repo_name,
-                  allow_edits, is_adaptive, status, run_id, brain_used, result_summary,
+                  allow_edits, is_adaptive, status, acceptance_criteria_json,
+                  verification_status, verification_notes, claimed_at, lease_expires_at,
+                  run_id, brain_used, result_summary,
                   created_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     intent.id,
@@ -1294,6 +1366,11 @@ class HubDatabase:
                     int(intent.allow_edits),
                     int(intent.is_adaptive),
                     intent.status,
+                    json.dumps(intent.acceptance_criteria),
+                    intent.verification_status,
+                    intent.verification_notes,
+                    intent.claimed_at,
+                    intent.lease_expires_at,
                     intent.run_id,
                     intent.brain_used,
                     intent.result_summary,
@@ -1324,6 +1401,11 @@ class HubDatabase:
             "assigned_asset_name": "assigned_asset_name",
             "assigned_asset_kind": "assigned_asset_kind",
             "run_mode": "run_mode",
+            "acceptance_criteria": "acceptance_criteria_json",
+            "verification_status": "verification_status",
+            "verification_notes": "verification_notes",
+            "claimed_at": "claimed_at",
+            "lease_expires_at": "lease_expires_at",
             "run_id": "run_id",
             "brain_used": "brain_used",
             "result_summary": "result_summary",
@@ -1337,6 +1419,8 @@ class HubDatabase:
             col = col_map[key]
             if key == "allow_edits":
                 val = int(bool(val))
+            elif key == "acceptance_criteria":
+                val = json.dumps(val)
             updates.append(f"{col} = ?")
             params.append(val)
         if not updates:
@@ -1527,4 +1611,134 @@ class HubDatabase:
                 "DELETE FROM goal_install_requests WHERE campaign_id = ? AND status = 'proposed'",
                 (campaign_id,),
             )
+            await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # MCP Servers Registry
+    # ------------------------------------------------------------------
+    def _row_to_mcp_server(self, r: aiosqlite.Row) -> McpServerRecord:
+        return McpServerRecord(
+            id=r["id"],
+            name=r["name"],
+            transport=r["transport"] or "stdio",
+            command=json.loads(r["command_json"] or "[]"),
+            url=r["url"],
+            env_profile=r["env_profile"],
+            network_allowlist=json.loads(r["network_allowlist_json"] or "[]"),
+            description=r["description"] or "",
+            enabled=bool(r["enabled"]),
+            tools=json.loads(r["tools_json"] or "[]"),
+            last_synced_at=r["last_synced_at"],
+            last_error=r["last_error"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_mcp_server(self, srv: McpServerRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT OR REPLACE INTO mcp_servers (
+                  id, name, transport, command_json, url, env_profile, network_allowlist_json,
+                  description, enabled, tools_json, last_synced_at, last_error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    srv.id,
+                    srv.name,
+                    srv.transport,
+                    json.dumps(srv.command),
+                    srv.url,
+                    srv.env_profile,
+                    json.dumps(srv.network_allowlist),
+                    srv.description,
+                    int(srv.enabled),
+                    json.dumps(srv.tools),
+                    srv.last_synced_at,
+                    srv.last_error,
+                    srv.created_at,
+                    srv.updated_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_mcp_servers(self) -> list[McpServerRecord]:
+        cur = await self.conn.execute("SELECT * FROM mcp_servers ORDER BY name ASC")
+        return [self._row_to_mcp_server(r) for r in await cur.fetchall()]
+
+    async def get_mcp_server(self, server_id: str) -> McpServerRecord | None:
+        cur = await self.conn.execute("SELECT * FROM mcp_servers WHERE id = ?", (server_id,))
+        r = await cur.fetchone()
+        return self._row_to_mcp_server(r) if r is not None else None
+
+    async def delete_mcp_server(self, server_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,))
+            await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Workspace Knowledge Store (cross-goal verified memory)
+    # ------------------------------------------------------------------
+    def _row_to_knowledge(self, r: aiosqlite.Row) -> WorkspaceKnowledgeRecord:
+        return WorkspaceKnowledgeRecord(
+            id=r["id"],
+            anchor=r["anchor"],
+            kind=r["kind"] or "verified_fact",
+            title=r["title"],
+            detail=r["detail"] or "",
+            source_campaign_id=r["source_campaign_id"],
+            source_goal_title=r["source_goal_title"] or "",
+            confidence=r["confidence"] or "high",
+            tags=json.loads(r["tags_json"] or "[]"),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_workspace_knowledge(self, item: WorkspaceKnowledgeRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT OR REPLACE INTO workspace_knowledge (
+                  id, anchor, kind, title, detail, source_campaign_id, source_goal_title,
+                  confidence, tags_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    item.id,
+                    item.anchor,
+                    item.kind,
+                    item.title,
+                    item.detail,
+                    item.source_campaign_id,
+                    item.source_goal_title,
+                    item.confidence,
+                    json.dumps(item.tags),
+                    item.created_at,
+                    item.updated_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_workspace_knowledge(
+        self, query: str | None = None, limit: int = 50
+    ) -> list[WorkspaceKnowledgeRecord]:
+        if query and query.strip():
+            like = f"%{query.strip().lower()}%"
+            cur = await self.conn.execute(
+                """
+                SELECT * FROM workspace_knowledge
+                WHERE LOWER(title) LIKE ? OR LOWER(detail) LIKE ? OR LOWER(anchor) LIKE ? OR LOWER(tags_json) LIKE ?
+                ORDER BY updated_at DESC LIMIT ?
+                """,
+                (like, like, like, like, limit),
+            )
+        else:
+            cur = await self.conn.execute(
+                "SELECT * FROM workspace_knowledge ORDER BY updated_at DESC LIMIT ?", (limit,)
+            )
+        return [self._row_to_knowledge(r) for r in await cur.fetchall()]
+
+    async def delete_workspace_knowledge(self, item_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM workspace_knowledge WHERE id = ?", (item_id,))
             await self.conn.commit()

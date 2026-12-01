@@ -279,10 +279,11 @@ def _wrap_in_bwrap_if_available(argv: list[str], writable_dirs: list[Path]) -> l
     """Run package installation with read-only host FS when bubblewrap is available,
     restricting writes strictly to the isolated tool venv and /tmp."""
     caps = detect_security_capabilities()
-    if not caps.bwrap_works or not caps.bwrap_path:
+    bwrap_exe = shutil.which("bwrap")
+    if not caps.bwrap_works or not bwrap_exe:
         return argv
     bwrap_argv: list[str] = [
-        caps.bwrap_path,
+        bwrap_exe,
         "--die-with-parent",
         "--ro-bind",
         "/",

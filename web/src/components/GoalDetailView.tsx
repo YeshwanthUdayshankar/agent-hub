@@ -937,6 +937,22 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                       <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
                         {it.status}
                       </span>
+                      {it.verification_status === "verified" && (
+                        <span
+                          title={it.verification_notes || "Verified by Verifier"}
+                          className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                        >
+                          verified
+                        </span>
+                      )}
+                      {it.verification_status === "failed" && (
+                        <span
+                          title={it.verification_notes || "Verification failed"}
+                          className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] text-rose-300"
+                        >
+                          verification failed
+                        </span>
+                      )}
                       {it.is_adaptive && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                           Adaptive

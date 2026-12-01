@@ -140,6 +140,20 @@ def doctor(
     )
 
 
+@app.command()
+def mcp(
+    server_url: str = typer.Option(
+        "http://127.0.0.1:8765/api/mcp",
+        "--url",
+        help="Local Agent Hub MCP HTTP endpoint URL.",
+    ),
+) -> None:
+    """Run Agent Hub as a stdio MCP server (for Claude Code, agy, Gemini CLI, Cursor)."""
+    from agent_hub.mcp_server import run_stdio_bridge
+
+    raise typer.Exit(code=run_stdio_bridge(server_url=server_url))
+
+
 @service_app.command("install")
 def service_install(
     root: list[Path] = typer.Option(

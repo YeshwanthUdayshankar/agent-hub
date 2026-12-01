@@ -482,6 +482,9 @@ export interface GoalCampaignRecord {
   max_intents: number;
   max_parallel_workers: number;
   max_steps_per_worker: number;
+  max_tokens_budget?: number | null;
+  max_duration_seconds?: number | null;
+  auto_resume?: boolean;
   campaign_worktrees: Record<string, Record<string, string>>;
   planner_summary: string;
   final_report_md: string;
@@ -516,6 +519,9 @@ export interface GoalIntentRecord {
   allow_edits: boolean;
   is_adaptive: boolean;
   status: GoalIntentStatus;
+  acceptance_criteria?: string[];
+  verification_status?: "pending" | "verified" | "failed" | "skipped";
+  verification_notes?: string;
   run_id: string | null;
   brain_used: string | null;
   result_summary: string;
@@ -543,7 +549,17 @@ export interface GoalEventRecord {
   campaign_id: string;
   seq: number;
   ts: string;
-  kind: "planner" | "approval" | "worker" | "fact" | "failover" | "replan" | "error" | "complete";
+  kind:
+    | "planner"
+    | "approval"
+    | "worker"
+    | "fact"
+    | "verify"
+    | "budget"
+    | "failover"
+    | "replan"
+    | "error"
+    | "complete";
   title: string;
   detail: string;
   data: Record<string, unknown>;
@@ -616,4 +632,35 @@ export interface GoalDetailResponse {
   brain_pool_status: GoalBrainPoolItem[];
   worktree_diffs: GoalWorktreeDiff[];
   checkpoints: GoalCheckpointInfo[];
+}
+
+export interface McpServerRecord {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string[];
+  url: string | null;
+  env_profile: string | null;
+  network_allowlist: string[];
+  description: string;
+  enabled: boolean;
+  tools: { name: string; description?: string; inputSchema?: Record<string, unknown> }[];
+  last_synced_at: string | null;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceKnowledgeRecord {
+  id: string;
+  anchor: string;
+  kind: string;
+  title: string;
+  detail: string;
+  source_campaign_id: string | null;
+  source_goal_title: string;
+  confidence: "high" | "medium" | "low";
+  tags: string[];
+  created_at: string;
+  updated_at: string;
 }

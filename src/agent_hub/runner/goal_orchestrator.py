@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -8,6 +9,7 @@ import shutil
 import uuid
 from collections.abc import Coroutine
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from agent_hub.models import (
     GoalIntentUpdateRequest,
     GoalTraceMatch,
     RunRequest,
+    WorkspaceKnowledgeRecord,
 )
 from agent_hub.runner.capability_installer import (
     install_capability_request,
@@ -42,7 +45,9 @@ from agent_hub.runner.goal_planner import (
     evaluate_graph_wakeup,
     generate_goal_plan,
     render_execution_plan_markdown,
+    verify_intent_outcome,
 )
+from agent_hub.runner.mcp_client import call_mcp_tool
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import ModelPool, resolve_brain_pool
 from agent_hub.runner.worktree import (
@@ -144,7 +149,8 @@ class GoalOrchestrator:
         return d
 
     async def recover_interrupted_campaigns(self) -> int:
-        """On server startup, cleanly pause any campaign interrupted mid-run/planning and persist a recovery snapshot."""
+        """On server startup, release expired intent leases and either auto-resume
+        interrupted campaigns (when auto_resume=True) or pause cleanly with a recovery snapshot."""
         recovered = 0
         campaigns = await self.db.list_goals(limit=500)
         for c in campaigns:
@@ -152,17 +158,95 @@ class GoalOrchestrator:
                 intents = await self.db.list_goal_intents(c.id)
                 for it in intents:
                     if it.status in ("queued", "running"):
-                        await self.db.update_goal_intent(it.id, status="approved")
-                await self.db.update_goal(c.id, status="paused", updated_at=utc_now_iso())
-                await self._emit_event(
-                    c.id,
-                    "planner",
-                    "Recovered interrupted campaign after server restart",
-                    "State and execution plan preserved; click Resume or Continue with a Further Goal when ready.",
-                )
-                await self._save_campaign_snapshot(c.id, checkpoint_label=f"phase-{c.phase}-recovered")
+                        await self.db.update_goal_intent(
+                            it.id, status="approved", claimed_at=None, lease_expires_at=None
+                        )
+                if c.auto_resume:
+                    pool, _ = await self._build_pool_for_campaign(c)
+                    act = _ActiveCampaign(campaign_id=c.id, pool=pool)
+                    self._active[c.id] = act
+                    if c.status == "planning":
+                        await self._emit_event(
+                            c.id,
+                            "planner",
+                            "Auto-resumed interrupted planning pass after server restart",
+                            "Continuing plan generation from saved state.",
+                        )
+                        self._spawn_task(self._run_planning_pass(c.id), name=f"goal-recover-plan-{c.id}")
+                    else:
+                        await self._emit_event(
+                            c.id,
+                            "planner",
+                            "Auto-resumed interrupted campaign after server restart",
+                            "Released stale worker leases and resumed durable dispatch loop.",
+                        )
+                        act.loop_task = self._spawn_task(
+                            self._campaign_loop(c.id), name=f"goal-recover-loop-{c.id}"
+                        )
+                    await self._save_campaign_snapshot(c.id, checkpoint_label=f"phase-{c.phase}-auto-resumed")
+                else:
+                    await self.db.update_goal(c.id, status="paused", updated_at=utc_now_iso())
+                    await self._emit_event(
+                        c.id,
+                        "planner",
+                        "Recovered interrupted campaign after server restart (paused)",
+                        "auto_resume is disabled; click Resume or Continue with a Further Goal when ready.",
+                    )
+                    await self._save_campaign_snapshot(c.id, checkpoint_label=f"phase-{c.phase}-recovered")
                 recovered += 1
         return recovered
+
+    def _check_budget_exceeded(self, campaign: GoalCampaignRecord) -> str | None:
+        if campaign.max_tokens_budget and campaign.total_tokens >= campaign.max_tokens_budget:
+            return (
+                f"Token budget exhausted ({campaign.total_tokens:,} / {campaign.max_tokens_budget:,} tokens). "
+                "Increase budget or review progress before resuming."
+            )
+        if campaign.max_duration_seconds:
+            try:
+                started = datetime.fromisoformat(campaign.created_at)
+                elapsed = (datetime.now(UTC) - started).total_seconds()
+                if elapsed >= campaign.max_duration_seconds:
+                    return (
+                        f"Wall-clock time budget exhausted ({int(elapsed)}s / {campaign.max_duration_seconds}s). "
+                        "Review progress before resuming."
+                    )
+            except Exception:
+                pass
+        return None
+
+    async def _index_campaign_knowledge(self, campaign_id: str) -> int:
+        """Promote trusted, high-confidence verified facts into the cross-goal Workspace Knowledge Store."""
+        campaign = await self.db.get_goal(campaign_id)
+        if campaign is None:
+            return 0
+        facts = await self.db.list_goal_facts(campaign_id)
+        now = utc_now_iso()
+        count = 0
+        for f in facts:
+            if f.trust != "trusted" or f.confidence != "high":
+                continue
+            if f.kind not in ("verified_fact", "finding", "diff_summary"):
+                continue
+            wk_key = f"{f.anchor.lower()}|{f.title.lower()}"
+            wk_id = f"wk_{hashlib.sha256(wk_key.encode('utf-8')).hexdigest()[:12]}"
+            await self.db.upsert_workspace_knowledge(
+                WorkspaceKnowledgeRecord(
+                    id=wk_id,
+                    anchor=f.anchor,
+                    kind=f.kind,
+                    title=f.title,
+                    detail=f.detail[:1200],
+                    source_campaign_id=campaign.id,
+                    source_goal_title=campaign.title,
+                    confidence=f.confidence,
+                    tags=[f.anchor, f.kind],
+                    created_at=f.created_at,
+                    updated_at=now,
+                )
+            )
+            count += 1
+        return count
 
     def _compute_worktree_diffs(self, campaign: GoalCampaignRecord) -> list[dict[str, Any]]:
         diffs: list[dict[str, Any]] = []
@@ -408,6 +492,8 @@ class GoalOrchestrator:
             repo = all_repos.get(spec.target_repo_id) if spec.target_repo_id else None
 
             deps = [ref_to_id[d] for d in spec.depends_on_refs if d in ref_to_id]
+            is_mcp = bool(spec.assigned_asset_id and spec.assigned_asset_id.startswith("mcp:"))
+            mcp_label = spec.assigned_asset_id.split(":", 2)[-1] if is_mcp and spec.assigned_asset_id else ""
             rec = GoalIntentRecord(
                 id=intent_id,
                 campaign_id=campaign.id,
@@ -418,9 +504,13 @@ class GoalOrchestrator:
                 anchor=spec.anchor,
                 dedup_key=dkey,
                 depends_on=deps,
-                assigned_asset_id=asset.id if asset else None,
-                assigned_asset_name=asset.name if asset else (spec.cli_command or "Workspace Agent"),
-                assigned_asset_kind=asset.kind if asset else ("cli-agent" if spec.cli_command else "coding-cli"),
+                assigned_asset_id=spec.assigned_asset_id if is_mcp else (asset.id if asset else None),
+                assigned_asset_name=f"MCP: {mcp_label}"
+                if is_mcp
+                else (asset.name if asset else (spec.cli_command or "Workspace Agent")),
+                assigned_asset_kind="mcp-tool"
+                if is_mcp
+                else (asset.kind if asset else ("cli-agent" if spec.cli_command else "coding-cli")),
                 cli_command=spec.cli_command,
                 companion_clis=list(spec.companion_clis),
                 run_mode="direct" if spec.run_mode == "direct" else "agent",
@@ -429,6 +519,7 @@ class GoalOrchestrator:
                 allow_edits=bool(spec.allow_edits and campaign.allow_edits),
                 is_adaptive=is_adaptive,
                 status=initial_status,  # type: ignore[arg-type]
+                acceptance_criteria=list(spec.acceptance_criteria),
                 created_at=now,
             )
             await self.db.add_goal_intent(rec)
@@ -695,6 +786,9 @@ class GoalOrchestrator:
             max_intents=req.max_intents,
             max_parallel_workers=req.max_parallel_workers,
             max_steps_per_worker=req.max_steps_per_worker,
+            max_tokens_budget=req.max_tokens_budget,
+            max_duration_seconds=req.max_duration_seconds,
+            auto_resume=req.auto_resume,
             created_at=now,
             updated_at=now,
         )
@@ -915,6 +1009,8 @@ class GoalOrchestrator:
             else all_repos_list
         )
         assets = await self.db.list_assets()
+        mcp_servers = await self.db.list_mcp_servers()
+        ws_knowledge = await self.db.list_workspace_knowledge(limit=15)
         existing_intents = await self.db.list_goal_intents(campaign_id)
         existing_facts = await self.db.list_goal_facts(campaign_id)
 
@@ -934,6 +1030,8 @@ class GoalOrchestrator:
                 assets=assets,
                 existing_intents=existing_intents,
                 existing_facts=existing_facts,
+                mcp_servers=mcp_servers,
+                workspace_knowledge=ws_knowledge,
                 revision_feedback=revision_feedback,
                 on_failover=_on_failover,
             )
@@ -1214,14 +1312,30 @@ class GoalOrchestrator:
                     if task.done():
                         act.worker_tasks.pop(iid, None)
 
+                # Enforce campaign token / wall-clock budget before dispatching new work
+                budget_msg = self._check_budget_exceeded(campaign)
+                if budget_msg and not act.worker_tasks:
+                    await self.db.update_goal(campaign_id, status="paused", updated_at=utc_now_iso())
+                    await self._emit_event(
+                        campaign_id,
+                        "budget",
+                        "Campaign budget reached — paused for review",
+                        budget_msg,
+                    )
+                    await self._save_campaign_snapshot(
+                        campaign_id, checkpoint_label=f"phase-{campaign.phase}-budget"
+                    )
+                    self._publish_campaign(campaign_id, {"type": "status", "status": "paused"})
+                    continue
+
                 intents = await self.db.list_goal_intents(campaign_id)
                 by_id = {it.id: it for it in intents}
                 completed_or_skipped = {
                     it.id for it in intents if it.status in ("completed", "skipped")
                 }
 
-                # 1. Dispatch ready approved intents up to max_parallel_workers
-                slots = max(0, campaign.max_parallel_workers - len(act.worker_tasks))
+                # 1. Dispatch ready approved intents up to max_parallel_workers (with durable DB lease)
+                slots = 0 if budget_msg else max(0, campaign.max_parallel_workers - len(act.worker_tasks))
                 dispatched_any = False
                 for it in intents:
                     if slots <= 0:
@@ -1231,9 +1345,14 @@ class GoalOrchestrator:
                     # Check all dependencies satisfied
                     if any(dep_id not in completed_or_skipped for dep_id in it.depends_on if dep_id in by_id):
                         continue
-                    await self.db.update_goal_intent(it.id, status="queued")
-                    act.worker_tasks[it.id] = asyncio.create_task(
-                        self._execute_intent_worker(campaign_id, it.id)
+                    claim_ts = utc_now_iso()
+                    lease_exp = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+                    await self.db.update_goal_intent(
+                        it.id, status="queued", claimed_at=claim_ts, lease_expires_at=lease_exp
+                    )
+                    act.worker_tasks[it.id] = self._spawn_task(
+                        self._execute_intent_worker(campaign_id, it.id),
+                        name=f"goal-worker-{it.id}",
                     )
                     slots -= 1
                     dispatched_any = True
@@ -1287,6 +1406,7 @@ class GoalOrchestrator:
                                 finished_at=utc_now_iso(),
                             )
                             await self._emit_event(campaign_id, "complete", "Goal achieved", "All steps completed.")
+                            await self._index_campaign_knowledge(campaign_id)
                             await self._save_campaign_snapshot(
                                 campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
                             )
@@ -1423,6 +1543,7 @@ class GoalOrchestrator:
                 res.reasoning,
                 {"brain_used": res.brain_used, "phase": campaign.phase},
             )
+            await self._index_campaign_knowledge(campaign_id)
             await self._save_campaign_snapshot(
                 campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
             )
@@ -1483,6 +1604,88 @@ class GoalOrchestrator:
         cdir = self._campaign_dir(campaign.id)
         traces_dir = cdir / "traces"
         scratch_ws = cdir / "workspace"
+
+        # Tiered Executor: fast direct MCP tool invocation (zero heavy coding-CLI overhead)
+        if intent.assigned_asset_id and intent.assigned_asset_id.startswith("mcp:"):
+            parts = intent.assigned_asset_id.split(":", 2)
+            if len(parts) == 3:
+                _, srv_id, tool_name = parts
+                await self.db.update_goal_intent(intent.id, status="running", brain_used="mcp-direct")
+                await self._emit_event(
+                    campaign.id,
+                    "worker",
+                    f"Step #{intent.seq} invoked MCP tool '{tool_name}'",
+                    intent.objective[:240],
+                    {"intent_id": intent.id, "mcp_server_id": srv_id, "tool_name": tool_name},
+                )
+                try:
+                    srv = await self.db.get_mcp_server(srv_id)
+                    if srv is None:
+                        raise FileNotFoundError(f"MCP server not found: {srv_id}")
+                    output_text, is_err = await asyncio.to_thread(
+                        call_mcp_tool, self.config, srv, tool_name, {"query": intent.objective}
+                    )
+                    trace_file = traces_dir / f"step_{intent.seq:02d}_{intent.id}_mcp.log"
+                    trace_file.write_text(output_text, encoding="utf-8")
+                    is_untrusted = bool(srv.network_allowlist or srv.transport == "http")
+                    fact = GoalFactRecord(
+                        id=f"fact_{uuid.uuid4().hex[:8]}",
+                        campaign_id=campaign.id,
+                        source_intent_id=intent.id,
+                        anchor=intent.anchor,
+                        kind="blocker" if is_err else "verified_fact",
+                        confidence="high",
+                        trust="untrusted" if is_untrusted else "trusted",
+                        title=f"MCP {srv.name}/{tool_name}: {'error' if is_err else 'completed'}",
+                        detail=output_text[:1200],
+                        evidence_ref=f"mcp:{srv.id}/{tool_name}",
+                        created_at=utc_now_iso(),
+                    )
+                    await self.db.add_goal_fact(fact)
+                    ver_st, ver_notes = verify_intent_outcome(
+                        intent=intent,
+                        run_status="failed" if is_err else "succeeded",
+                        exit_code=1 if is_err else 0,
+                        artifacts=[],
+                        diff_files=[],
+                        facts=[fact],
+                        summary_line=output_text.splitlines()[0][:240] if output_text else tool_name,
+                    )
+                    final_st = "failed" if (is_err or ver_st == "failed") else "completed"
+                    await self.db.update_goal_intent(
+                        intent.id,
+                        status=final_st,
+                        verification_status=ver_st,
+                        verification_notes=ver_notes,
+                        claimed_at=None,
+                        lease_expires_at=None,
+                        result_summary=(output_text.splitlines()[0] if output_text else "MCP tool finished")[:240],
+                        finished_at=utc_now_iso(),
+                    )
+                    await self._emit_event(
+                        campaign.id,
+                        "fact",
+                        f"Step #{intent.seq} {final_st} via MCP ({ver_st})",
+                        ver_notes,
+                        {"intent_id": intent.id, "verification_status": ver_st},
+                    )
+                    await self._save_campaign_snapshot(campaign.id)
+                except Exception as exc:
+                    await self.db.update_goal_intent(
+                        intent.id,
+                        status="failed",
+                        verification_status="failed",
+                        verification_notes=str(exc)[:400],
+                        claimed_at=None,
+                        lease_expires_at=None,
+                        result_summary=f"MCP error: {exc}"[:240],
+                        finished_at=utc_now_iso(),
+                    )
+                    await self._emit_event(campaign.id, "error", f"Step #{intent.seq} MCP call failed", str(exc))
+                finally:
+                    act.needs_wakeup_eval = True
+                    act.wake_ev.set()
+                return
 
         # Refresh campaign for shared worktree info (if this intent targets a Git repo)
         latest_campaign = await self.db.get_goal(campaign.id) or campaign
@@ -1663,10 +1866,23 @@ class GoalOrchestrator:
             for fact in facts:
                 await self.db.add_goal_fact(fact)
 
-            intent_status = "completed" if final_run.status == "succeeded" else "failed"
+            ver_status, ver_notes = verify_intent_outcome(
+                intent=intent,
+                run_status=final_run.status,
+                exit_code=final_run.exit_code,
+                artifacts=artifacts,
+                diff_files=diff_files,
+                facts=facts,
+                summary_line=summary_line,
+            )
+            intent_status = "completed" if (final_run.status == "succeeded" and ver_status != "failed") else "failed"
             await self.db.update_goal_intent(
                 intent.id,
                 status=intent_status,
+                verification_status=ver_status,
+                verification_notes=ver_notes,
+                claimed_at=None,
+                lease_expires_at=None,
                 result_summary=summary_line,
                 finished_at=utc_now_iso(),
             )
@@ -1680,10 +1896,15 @@ class GoalOrchestrator:
                     )
             await self._emit_event(
                 campaign.id,
-                "fact",
-                f"Step #{intent.seq} {intent_status} — {len(facts)} fact(s) committed to Knowledge Graph",
-                summary_line,
-                {"intent_id": intent.id, "run_id": final_run.id, "facts_added": len(facts)},
+                "verify" if ver_status == "failed" else "fact",
+                f"Step #{intent.seq} {intent_status} ({ver_status}) — {len(facts)} fact(s) committed",
+                f"{ver_notes} | {summary_line}"[:500],
+                {
+                    "intent_id": intent.id,
+                    "run_id": final_run.id,
+                    "facts_added": len(facts),
+                    "verification_status": ver_status,
+                },
             )
             await self._save_campaign_snapshot(campaign.id)
         except Exception as exc:

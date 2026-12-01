@@ -317,6 +317,9 @@ export const api = {
     max_intents?: number;
     max_parallel_workers?: number;
     max_steps_per_worker?: number;
+    max_tokens_budget?: number | null;
+    max_duration_seconds?: number | null;
+    auto_resume?: boolean;
   }) =>
     request<GoalCampaignRecord>("/api/goals", {
       method: "POST",
@@ -405,4 +408,27 @@ export const api = {
     request<{ discarded: boolean }>(`/api/goals/${campaignId}/worktree/discard`, {
       method: "POST",
     }),
+  mcpServers: () => request<import("./types").McpServerRecord[]>("/api/mcp-servers"),
+  createMcpServer: (payload: {
+    name: string;
+    transport: "stdio" | "http";
+    command?: string[];
+    url?: string | null;
+    network_allowlist?: string[];
+    description?: string;
+  }) =>
+    request<import("./types").McpServerRecord>("/api/mcp-servers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncMcpServer: (id: string) =>
+    request<import("./types").McpServerRecord>(`/api/mcp-servers/${id}/sync`, { method: "POST" }),
+  deleteMcpServer: (id: string) =>
+    request<{ deleted: string }>(`/api/mcp-servers/${id}`, { method: "DELETE" }),
+  workspaceKnowledge: (q?: string) =>
+    request<import("./types").WorkspaceKnowledgeRecord[]>(
+      `/api/knowledge${q ? `?q=${encodeURIComponent(q)}` : ""}`
+    ),
+  deleteWorkspaceKnowledge: (id: string) =>
+    request<{ deleted: string }>(`/api/knowledge/${id}`, { method: "DELETE" }),
 };
