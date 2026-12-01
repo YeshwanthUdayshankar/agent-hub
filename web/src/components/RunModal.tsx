@@ -20,6 +20,7 @@ import type {
 interface Props {
   initialAsset?: AssetInfo | null;
   initialRepoId?: string | null;
+  initialRunMode?: "direct" | "agent";
   repos: RepoInfo[];
   assets: AssetInfo[];
   templates: TemplateRecord[];
@@ -33,6 +34,7 @@ interface Props {
 export function RunModal({
   initialAsset,
   initialRepoId,
+  initialRunMode,
   repos,
   assets,
   templates,
@@ -70,7 +72,9 @@ export function RunModal({
     default_isolation?: IsolationMode;
   };
 
-  const [runMode, setRunMode] = useState<"direct" | "agent">("direct");
+  const [runMode, setRunMode] = useState<"direct" | "agent">(
+    initialRunMode === "agent" ? "agent" : "direct"
+  );
   const isCliAsAgent = isCliCapable && runMode === "agent";
   const [cliCommand, setCliCommand] = useState("");
   const [cliBaseArgsText, setCliBaseArgsText] = useState("");
@@ -98,10 +102,10 @@ export function RunModal({
   });
   const [ephemeralIds, setEphemeralIds] = useState<string[]>([]);
   const [isolation, setIsolation] = useState<IsolationMode>(
-    isCliEngine ? engineExec.default_isolation || "direct" : "worktree"
+    isCliEngine && initialRunMode !== "agent" ? engineExec.default_isolation || "direct" : "worktree"
   );
   const [execMode, setExecMode] = useState<ExecMode>(
-    isCliEngine ? engineExec.mode || "stream" : "stream"
+    isCliEngine && initialRunMode !== "agent" ? engineExec.mode || "stream" : "stream"
   );
   const [envProfile, setEnvProfile] = useState<string>("");
   const [loadTargetDotenv, setLoadTargetDotenv] = useState(false);
@@ -109,7 +113,7 @@ export function RunModal({
   const [modelOverride, setModelOverride] = useState("");
   const [keepSessionOpen, setKeepSessionOpen] = useState(true);
   const [securityProfile, setSecurityProfile] = useState<SecurityProfile>(
-    isCliEngine ? "monitored" : "safe_sandbox"
+    isCliEngine && initialRunMode !== "agent" ? "monitored" : "safe_sandbox"
   );
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
   const [showSandboxDetails, setShowSandboxDetails] = useState(false);

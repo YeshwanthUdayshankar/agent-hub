@@ -76,6 +76,7 @@ export function App() {
   const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
+  const [agentKindFilter, setAgentKindFilter] = useState<"all" | "subagent" | "cli-engine">("all");
   const [runStatusFilter, setRunStatusFilter] = useState<
     "all" | "active" | "awaiting_input" | "failed" | "succeeded"
   >("all");
@@ -103,6 +104,7 @@ export function App() {
   const [runModalCtx, setRunModalCtx] = useState<{
     asset?: AssetInfo | null;
     repoId?: string | null;
+    runMode?: "direct" | "agent";
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
@@ -243,12 +245,12 @@ export function App() {
   const filteredCatalogItems = useMemo(() => {
     const kindMap: Partial<Record<Section, string>> = {
       skills: "skill",
-      subagents: "subagent",
       engines: "cli-engine",
       instructions: "instruction",
     };
     const wantKind = kindMap[section];
-    const isGroupableTab = section === "skills" || section === "subagents";
+    const isAgentsTab = section === "subagents";
+    const isGroupableTab = section === "skills" || isAgentsTab;
     const sourceGroups =
       isGroupableTab && groupDuplicates
         ? assetGroups
@@ -256,7 +258,12 @@ export function App() {
 
     return sourceGroups.filter((g) => {
       const a = g.canonical;
-      if (wantKind && a.kind !== wantKind) return false;
+      if (isAgentsTab) {
+        if (a.kind !== "subagent" && a.kind !== "cli-engine") return false;
+        if (agentKindFilter !== "all" && a.kind !== agentKindFilter) return false;
+      } else if (wantKind && a.kind !== wantKind) {
+        return false;
+      }
       if (isGroupableTab && scopeFilter !== "all") {
         if (!g.scopes.includes(scopeFilter)) return false;
       }
@@ -272,7 +279,7 @@ export function App() {
       }
       return true;
     });
-  }, [assetGroups, assets, section, query, scopeFilter, groupDuplicates]);
+  }, [assetGroups, assets, section, query, scopeFilter, groupDuplicates, agentKindFilter]);
 
   const selectedGroup = useMemo(() => {
     if (!selectedAssetId) return null;
@@ -309,7 +316,7 @@ export function App() {
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
     { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
-    { id: "subagents", label: "Subagents", icon: Bot, count: counts.subagent },
+    { id: "subagents", label: "Agents", icon: Bot, count: counts.subagent + counts["cli-engine"] },
     { id: "engines", label: "CLI Engines", icon: Cpu, count: counts["cli-engine"] },
     { id: "instructions", label: "Instructions", icon: FileText, count: counts.instruction },
     { id: "templates", label: "Templates", icon: Bookmark, count: templates.length },
@@ -468,7 +475,7 @@ export function App() {
                 {[
                   { label: "Repositories", value: repos.length, icon: FolderGit2, color: "text-sky-400", target: "repos" as Section },
                   { label: "Skills (SKILL.md)", value: counts.skill, icon: Sparkles, color: "text-amber-400", target: "skills" as Section },
-                  { label: "Subagents", value: counts.subagent, icon: Bot, color: "text-violet-400", target: "subagents" as Section },
+                  { label: "Agents", value: counts.subagent + counts["cli-engine"], icon: Bot, color: "text-violet-400", target: "subagents" as Section },
                   { label: "CLI Engines", value: counts["cli-engine"], icon: Cpu, color: "text-emerald-400", target: "engines" as Section },
                 ].map((c) => {
                   const Icon = c.icon;
@@ -797,38 +804,79 @@ export function App() {
               )}
               {(section === "skills" || section === "subagents") && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                    {(["all", "repo", "workspace", "global"] as const).map((sc) => (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {section === "subagents" && (
+                      <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                        {(
+                          [
+                            ["all", `All Agents (${counts.subagent + counts["cli-engine"]})`],
+                            ["subagent", `Subagents (${counts.subagent})`],
+                            ["cli-engine", `CLI Agents (${counts["cli-engine"]})`],
+                          ] as const
+                        ).map(([val, lbl]) => (
+                          <button
+                            key={val}
+                            onClick={() => setAgentKindFilter(val)}
+                            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                              agentKindFilter === val
+                                ? "bg-violet-500/20 text-violet-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                      {(["all", "repo", "workspace", "global"] as const).map((sc) => (
+                        <button
+                          key={sc}
+                          onClick={() => setScopeFilter(sc)}
+                          className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition ${
+                            scopeFilter === sc
+                              ? "bg-sky-500/20 text-sky-200"
+                              : "text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {sc === "all" ? "All Scopes" : sc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {section === "subagents" && (
                       <button
-                        key={sc}
-                        onClick={() => setScopeFilter(sc)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition ${
-                          scopeFilter === sc
-                            ? "bg-sky-500/20 text-sky-200"
-                            : "text-slate-400 hover:text-slate-200"
+                        type="button"
+                        onClick={() => setShowRegisterCli(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Register Local CLI
+                      </button>
+                    )}
+                    <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                      <button
+                        onClick={() => setGroupDuplicates(true)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                          groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
                         }`}
                       >
-                        {sc === "all" ? "All Scopes" : sc}
+                        Grouped (Canonical)
                       </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                    <button
-                      onClick={() => setGroupDuplicates(true)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                        groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      Grouped (Canonical)
-                    </button>
-                    <button
-                      onClick={() => setGroupDuplicates(false)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                        !groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      All Instances ({assets.filter((a) => a.kind === (section === "skills" ? "skill" : "subagent")).length})
-                    </button>
+                      <button
+                        onClick={() => setGroupDuplicates(false)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                          !groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        All Instances (
+                        {section === "skills"
+                          ? assets.filter((a) => a.kind === "skill").length
+                          : assets.filter((a) => a.kind === "subagent" || a.kind === "cli-engine").length}
+                        )
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -856,6 +904,16 @@ export function App() {
                       </div>
                       <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
+                        {section === "subagents" && a.kind === "cli-engine" && (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                            CLI Agent
+                          </span>
+                        )}
+                        {section === "subagents" && a.kind === "subagent" && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            Subagent
+                          </span>
+                        )}
                         {Boolean(a.metadata?.auto_detected) && (
                           <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
                             Auto-detected CLI
@@ -925,11 +983,19 @@ export function App() {
                             <Link2 className="h-3.5 w-3.5" /> Attach to Repos
                           </button>
                         )}
+                        {selectedAsset.kind === "cli-engine" && (
+                          <button
+                            onClick={() => setRunModalCtx({ asset: selectedAsset, runMode: "agent" })}
+                            className="flex items-center gap-1.5 rounded-lg border border-violet-500/60 bg-violet-500/15 px-3 py-1.5 text-xs font-semibold text-violet-200 hover:bg-violet-500/25"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" /> Run as Agent
+                          </button>
+                        )}
                         <button
                           onClick={() => setRunModalCtx({ asset: selectedAsset })}
                           className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                         >
-                          <Play className="h-3.5 w-3.5" /> Run...
+                          <Play className="h-3.5 w-3.5" /> {selectedAsset.kind === "cli-engine" ? "Run CLI..." : "Run..."}
                         </button>
                       </div>
                     </div>
@@ -1650,6 +1716,7 @@ export function App() {
         <RunModal
           initialAsset={runModalCtx.asset}
           initialRepoId={runModalCtx.repoId}
+          initialRunMode={runModalCtx.runMode}
           repos={repos}
           assets={canonicalAssets}
           templates={templates}

@@ -361,10 +361,13 @@ engines:
     );
     console.log("✓ Flow 4: Cross-repo Copy/Pin attach verified on disk & UI");
 
-    // 5. Subagents, Instructions & Search
-    await page.locator("aside").getByRole("button", { name: /Subagents/i }).click();
+    // 5. Agents (Subagents + CLI Engines unified), Instructions & Search
+    await page.locator("aside").getByRole("button", { name: /^Agents/i }).click();
     await page.getByRole("button", { name: /code-reviewer/i }).first().click();
     await page.locator("pre").getByText("Inspect diffs carefully.").waitFor();
+    // Verify CLI engines also show up under Agents with CLI Agent badge + Run as Agent button
+    await page.getByRole("button", { name: /Demo Mutate Engine/i }).first().click();
+    await page.getByRole("button", { name: /Run as Agent/i }).waitFor();
     await page.locator("aside").getByRole("button", { name: /Instructions/i }).click();
     await page.getByRole("button", { name: /AGENTS\.md/i }).first().click();
     await page.locator("pre").getByText("Always run pytest before merging.").waitFor();
@@ -372,7 +375,7 @@ engines:
     await searchInput.fill("no-such-item-xyz");
     await page.getByText("No matching items found.").waitFor();
     await searchInput.fill("");
-    console.log("✓ Flow 5: Subagents, Instructions, and global search verified");
+    console.log("✓ Flow 5: Agents (Subagents + CLI Engines), Instructions, and global search verified");
 
     // 6. Bootstrap New Repo Wizard
     await page.getByRole("button", { name: /New Repo/i }).click();
