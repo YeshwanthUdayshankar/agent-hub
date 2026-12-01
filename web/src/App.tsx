@@ -609,7 +609,6 @@ export function App() {
               />
             ) : (
               <GoalsView
-                repos={repos}
                 brains={brains}
                 envProfiles={envProfiles}
                 goals={goals}

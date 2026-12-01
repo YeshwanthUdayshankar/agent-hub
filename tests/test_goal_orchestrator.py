@@ -307,12 +307,11 @@ async def test_goal_orchestrator_plan_approval_failover_dual_graph_and_trace_sea
                 target = next(r for r in repos if r["name"] == "target-app")
                 repo_id_box[0] = target["id"]
 
-                # 1. Create Goal -> Planner generates plan (failing over from 429 primary to backup!)
+                # 1. Create Goal WITHOUT target_repo_ids -> Planner sees all repos/assets and fails over 429 -> backup!
                 created = await client.post(
                     "/api/goals",
                     json={
                         "goal_prompt": "Audit target-app with Tiny Lint, fix issues, and verify clean.",
-                        "target_repo_ids": [target["id"]],
                         "brain_pool": ["api:primary-429", "api:backup-ok"],
                         "env_profile": "goal-keys",
                         "security_profile": "safe_sandbox",
@@ -386,3 +385,70 @@ async def test_goal_orchestrator_plan_approval_failover_dual_graph_and_trace_sea
         srv_429.server_close()
         srv_ok.shutdown()
         srv_ok.server_close()
+
+
+@pytest.mark.asyncio
+async def test_goal_orchestrator_repo_free_standalone_goal(tmp_path: Path) -> None:
+    """Goals with zero repositories execute cleanly in an isolated campaign workspace."""
+    ws = tmp_path / "empty_ws"
+    ws.mkdir()
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    tiny_lint = _make_tiny_linter(tools_dir)
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    cfg.ensure_dirs()
+
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
+            reg = await client.post(
+                "/api/cli-tools",
+                json={"name": "Tiny Lint", "binary": str(tiny_lint), "base_args": ["check"]},
+            )
+            assert reg.status_code == 200
+            assert (await client.get("/api/repos")).json() == []
+
+            created = await client.post(
+                "/api/goals",
+                json={
+                    "goal_prompt": "Run Tiny Lint in a standalone workspace and verify clean.",
+                    "brain_pool": ["none"],
+                    "security_profile": "safe_sandbox",
+                    "allow_edits": False,
+                },
+            )
+            assert created.status_code == 200, created.text
+            goal_id = created.json()["id"]
+
+            detail: dict[str, Any] = {}
+            for _ in range(80):
+                detail = (await client.get(f"/api/goals/{goal_id}")).json()
+                if detail["campaign"]["status"] in ("awaiting_approval", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["campaign"]["status"] == "awaiting_approval", detail
+            assert len(detail["intents"]) >= 1
+            assert detail["intents"][0]["target_repo_id"] is None
+            assert detail["intents"][0]["target_repo_name"] == "Isolated Workspace"
+
+            app_res = await client.post(f"/api/goals/{goal_id}/approve", json={})
+            assert app_res.status_code == 200
+
+            for _ in range(100):
+                detail = (await client.get(f"/api/goals/{goal_id}")).json()
+                if detail["campaign"]["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["campaign"]["status"] == "succeeded", detail
+            assert detail["intents"][0]["status"] == "completed"
+            assert detail["worktree_diffs"] == []

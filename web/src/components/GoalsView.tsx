@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Target,
   Sparkles,
@@ -11,7 +11,6 @@ import {
   Clock,
   AlertTriangle,
   Pause,
-  GitBranch,
   Layers,
   Loader2,
 } from "lucide-react";
@@ -21,12 +20,10 @@ import type {
   EnvProfileSummary,
   GoalCampaignRecord,
   GoalStatus,
-  RepoInfo,
   SecurityProfile,
 } from "../types";
 
 interface Props {
-  repos: RepoInfo[];
   brains: BrainInfo[];
   envProfiles: EnvProfileSummary[];
   goals: GoalCampaignRecord[];
@@ -36,19 +33,19 @@ interface Props {
 
 const GOAL_PRESETS = [
   {
-    label: "Lint & Auto-Fix Repo",
+    label: "Lint & Auto-Fix",
     prompt:
-      "Run available linters on the target repository, identify all errors and warnings, apply safe fixes in the isolated worktree, re-run checks to confirm zero errors, and write a summary report.",
+      "Use available linters and agents to scan for errors and warnings, apply safe fixes in an isolated worktree, re-run checks to confirm zero errors, and write a summary report.",
   },
   {
     label: "Security & Hygiene Audit",
     prompt:
-      "Perform a thorough security and code hygiene audit across the target repository using available security scanners, skills, and linters. Summarize verified findings by severity without modifying code.",
+      "Perform a thorough security and code hygiene audit using available security scanners, skills, and linters. Summarize verified findings by severity without modifying code.",
   },
   {
-    label: "Codebase Review & Test Verification",
+    label: "Research & Verification Report",
     prompt:
-      "Inspect the repository architecture, run available lint and test checks, fix any regressions found in the isolated worktree, and synthesize a clear verification report.",
+      "Use any relevant agents, CLI tools, and skills to inspect the architecture, verify tests and checks, and synthesize a clear verification report.",
   },
 ];
 
@@ -84,7 +81,6 @@ export function goalStatusLabel(status: GoalStatus): string {
 }
 
 export function GoalsView({
-  repos,
   brains,
   envProfiles,
   goals,
@@ -93,9 +89,6 @@ export function GoalsView({
 }: Props) {
   const [goalPrompt, setGoalPrompt] = useState("");
   const [title, setTitle] = useState("");
-  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>(() =>
-    repos[0] ? [repos[0].id] : []
-  );
   const [securityProfile, setSecurityProfile] = useState<SecurityProfile>("safe_sandbox");
   const [envProfile, setEnvProfile] = useState("");
   const [allowEdits, setAllowEdits] = useState(true);
@@ -105,18 +98,6 @@ export function GoalsView({
   const [selectedBrains, setSelectedBrains] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (selectedRepoIds.length === 0 && repos.length > 0) {
-      setSelectedRepoIds([repos[0].id]);
-    }
-  }, [repos, selectedRepoIds.length]);
-
-  const toggleRepo = (id: string) => {
-    setSelectedRepoIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
 
   const toggleBrain = (id: string) => {
     setSelectedBrains((prev) =>
@@ -129,17 +110,12 @@ export function GoalsView({
       setError("Describe the overall goal you want Agent Hub to plan and achieve.");
       return;
     }
-    if (selectedRepoIds.length === 0) {
-      setError("Select at least one target repository.");
-      return;
-    }
     setSubmitting(true);
     setError(null);
     try {
       const created = await api.createGoal({
         title: title.trim(),
         goal_prompt: goalPrompt.trim(),
-        target_repo_ids: selectedRepoIds,
         brain_pool: selectedBrains,
         env_profile: envProfile || null,
         security_profile: securityProfile,
@@ -216,7 +192,7 @@ export function GoalsView({
                 rows={3}
                 value={goalPrompt}
                 onChange={(e) => setGoalPrompt(e.target.value)}
-                placeholder="Describe what you want achieved across your repo(s) — e.g. Audit agent-hub with Repo Linter, fix any issues in a worktree, verify pytest passes, and write an executive summary..."
+                placeholder="Describe the overall goal you want achieved — the Planner can reach any discovered Agent, CLI Engine, Skill, or workspace and will show the full plan for your approval first..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -254,38 +230,6 @@ export function GoalsView({
                   />
                 </div>
               </div>
-            </div>
-          </div>
-
-          {/* Target Repositories */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-300">
-                Target Repositories Scope ({selectedRepoIds.length} selected)
-              </label>
-              <span className="text-[11px] text-slate-500">
-                Hard scope enforcement: Workers cannot access repos outside this selection
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {repos.map((r) => {
-                const active = selectedRepoIds.includes(r.id);
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => toggleRepo(r.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                      active
-                        ? "border-sky-500 bg-sky-500/15 text-sky-200"
-                        : "border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                    }`}
-                  >
-                    <GitBranch className="h-3 w-3" />
-                    {r.name}
-                  </button>
-                );
-              })}
             </div>
           </div>
 

@@ -538,7 +538,7 @@ GoalFactKind = Literal[
 class GoalCreateRequest(BaseModel):
     title: str = ""
     goal_prompt: str = Field(min_length=3)
-    target_repo_ids: list[str] = Field(min_length=1)
+    target_repo_ids: list[str] = Field(default_factory=list)
     allowed_asset_kinds: list[str] = Field(
         default_factory=lambda: ["cli-engine", "subagent", "skill", "cli-agent"]
     )
@@ -615,7 +615,7 @@ class GoalIntentRecord(BaseModel):
     cli_command: str | None = None
     companion_clis: list[str] = Field(default_factory=list)
     run_mode: Literal["direct", "agent"] = "agent"
-    target_repo_id: str
+    target_repo_id: str | None = None
     target_repo_name: str = ""
     allow_edits: bool = True
     is_adaptive: bool = False

@@ -304,7 +304,7 @@ export const api = {
   createGoal: (payload: {
     title?: string;
     goal_prompt: string;
-    target_repo_ids: string[];
+    target_repo_ids?: string[];
     allowed_asset_kinds?: string[];
     brain_pool?: string[];
     model_override?: string | null;

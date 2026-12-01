@@ -478,7 +478,7 @@ export interface GoalIntentRecord {
   cli_command: string | null;
   companion_clis: string[];
   run_mode: "direct" | "agent";
-  target_repo_id: string;
+  target_repo_id: string | null;
   target_repo_name: string;
   allow_edits: boolean;
   is_adaptive: boolean;

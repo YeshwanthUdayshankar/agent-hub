@@ -19,6 +19,7 @@ import {
   Loader2,
   Check,
   SkipForward,
+  Box,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { GoalDetailResponse, GoalFactRecord, GoalIntentRecord, GoalTraceMatch } from "../types";
@@ -339,7 +340,7 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
           <div>
             <div className="font-semibold">Strategist Planner is building your Execution Plan...</div>
             <div className="text-sky-300/80">
-              Inspecting all available Agents, CLI Engines, Skills, and Target Repos (zero shell/tool execution).
+              Inspecting all available Agents, CLI Engines, Skills, and Workspaces (zero shell/tool execution).
             </div>
           </div>
         </div>
@@ -467,9 +468,15 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
                       <span className="rounded bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
                         {it.assigned_asset_name} ({it.run_mode})
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-200">
-                        <GitBranch className="h-2.5 w-2.5" /> {it.target_repo_name}
-                      </span>
+                      {it.target_repo_id ? (
+                        <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-200">
+                          <GitBranch className="h-2.5 w-2.5" /> {it.target_repo_name}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300">
+                          <Box className="h-2.5 w-2.5 text-emerald-300" /> {it.target_repo_name || "Isolated Workspace"}
+                        </span>
+                      )}
                       <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                         anchor:{it.anchor}
                       </span>

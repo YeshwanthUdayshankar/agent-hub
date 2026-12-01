@@ -686,8 +686,13 @@ engines:
     // 17. ARTEX-Inspired Dual-Graph Goal Orchestrator (Plan -> Approve -> Execute -> Knowledge Graph -> Final Report)
     await page.locator("aside").getByRole("button", { name: /^Goals/i }).click();
     await page.getByText(/Goal Orchestrator \(Plan/i).waitFor();
+    assert.equal(
+      await page.getByText(/Target Repositories Scope/i).count(),
+      0,
+      "Target Repositories picker should be removed from Goals view"
+    );
     await page
-      .getByPlaceholder(/Describe what you want achieved across your repo/i)
+      .getByPlaceholder(/Describe the overall goal you want achieved/i)
       .fill("Audit beta-app using Demo Mutate Engine and synthesize a final report.");
     // Pin cli:agy brain for deterministic E2E planning regardless of host Ollama/API keys
     await page.getByRole("button", { name: "cli:agy", exact: true }).click();

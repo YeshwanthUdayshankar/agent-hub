@@ -94,6 +94,7 @@ class GoalOrchestrator:
         d = (self.config.runs_dir / "goals" / campaign_id).resolve()
         d.mkdir(parents=True, exist_ok=True)
         (d / "traces").mkdir(parents=True, exist_ok=True)
+        (d / "workspace").mkdir(parents=True, exist_ok=True)
         return d
 
     def subscribe(self, campaign_id: str) -> asyncio.Queue[dict[str, Any]]:
@@ -199,7 +200,7 @@ class GoalOrchestrator:
             intent_id = f"int_{uuid.uuid4().hex[:8]}"
             ref_to_id[spec.ref_id] = intent_id
             asset = all_assets.get(spec.assigned_asset_id) if spec.assigned_asset_id else None
-            repo = all_repos.get(spec.target_repo_id)
+            repo = all_repos.get(spec.target_repo_id) if spec.target_repo_id else None
 
             deps = [ref_to_id[d] for d in spec.depends_on_refs if d in ref_to_id]
             rec = GoalIntentRecord(
@@ -217,8 +218,8 @@ class GoalOrchestrator:
                 cli_command=spec.cli_command,
                 companion_clis=list(spec.companion_clis),
                 run_mode="direct" if spec.run_mode == "direct" else "agent",
-                target_repo_id=spec.target_repo_id,
-                target_repo_name=repo.name if repo else spec.target_repo_id,
+                target_repo_id=repo.id if repo else None,
+                target_repo_name=repo.name if repo else "Isolated Workspace",
                 allow_edits=bool(spec.allow_edits and campaign.allow_edits),
                 is_adaptive=is_adaptive,
                 status=initial_status,  # type: ignore[arg-type]
@@ -232,8 +233,6 @@ class GoalOrchestrator:
     async def create_campaign(self, req: GoalCreateRequest) -> GoalCampaignRecord:
         all_repos = {r.id: r for r in await self.db.list_repos()}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
-        if not valid_repo_ids:
-            raise ValueError("Select at least one valid target repository for the Goal.")
 
         campaign_id = f"goal_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
@@ -262,11 +261,12 @@ class GoalOrchestrator:
         pool, _ = await self._build_pool_for_campaign(rec)
         act = _ActiveCampaign(campaign_id=campaign_id, pool=pool)
         self._active[campaign_id] = act
+        assets = await self.db.list_assets()
         await self._emit_event(
             campaign_id,
             "planner",
             "Goal created — Strategist Planner generating Execution Plan",
-            f"Target repos: {', '.join(all_repos[r].name for r in valid_repo_ids)} · Pool size: {len(pool.brains)}",
+            f"Catalog: {len(all_repos)} repo(s), {len(assets)} agent/skill/CLI capability(ies) · Pool size: {len(pool.brains)}",
         )
         asyncio.create_task(self._run_planning_pass(campaign_id))
         return rec
@@ -283,8 +283,12 @@ class GoalOrchestrator:
             act = _ActiveCampaign(campaign_id=campaign_id, pool=pool)
             self._active[campaign_id] = act
 
-        all_repos = {r.id: r for r in await self.db.list_repos()}
-        target_repos = [all_repos[rid] for rid in campaign.target_repo_ids if rid in all_repos]
+        all_repos_list = await self.db.list_repos()
+        target_repos = (
+            [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
+            if campaign.target_repo_ids
+            else all_repos_list
+        )
         assets = await self.db.list_assets()
         existing_intents = await self.db.list_goal_intents(campaign_id)
         existing_facts = await self.db.list_goal_facts(campaign_id)
@@ -389,11 +393,16 @@ class GoalOrchestrator:
         return updated
 
     async def _ensure_campaign_worktrees(self, campaign: GoalCampaignRecord) -> dict[str, dict[str, str]]:
-        """Create 1 shared isolated Git worktree per target Git repo (if not already created)."""
+        """Create 1 shared isolated Git worktree per Git repo referenced by approved intents."""
         wt_map = dict(campaign.campaign_worktrees)
         all_repos = {r.id: r for r in await self.db.list_repos()}
+        intents = await self.db.list_goal_intents(campaign.id)
+        needed_repo_ids: list[str] = list(campaign.target_repo_ids)
+        for it in intents:
+            if it.status in ("approved", "queued", "running") and it.target_repo_id and it.target_repo_id not in needed_repo_ids:
+                needed_repo_ids.append(it.target_repo_id)
         changed = False
-        for rid in campaign.target_repo_ids:
+        for rid in needed_repo_ids:
             if rid in wt_map and Path(wt_map[rid]["worktree_path"]).is_dir():
                 continue
             repo = all_repos.get(rid)
@@ -631,8 +640,12 @@ class GoalOrchestrator:
             return True
 
         _, env = await self._build_pool_for_campaign(campaign)
-        all_repos = {r.id: r for r in await self.db.list_repos()}
-        target_repos = [all_repos[rid] for rid in campaign.target_repo_ids if rid in all_repos]
+        all_repos_list = await self.db.list_repos()
+        target_repos = (
+            [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
+            if campaign.target_repo_ids
+            else all_repos_list
+        )
         assets = await self.db.list_assets()
         intents = await self.db.list_goal_intents(campaign_id)
         facts = await self.db.list_goal_facts(campaign_id)
@@ -747,28 +760,21 @@ class GoalOrchestrator:
         return False
 
     async def _execute_intent_worker(self, campaign_id: str, intent_id: str) -> None:
-        """Isolated Tactician Worker: executes 1 intent inside Safe Sandbox, distills facts, wakes Planner."""
+        """Isolated Tactician Worker: executes 1 approved intent inside Safe Sandbox, distills facts, wakes Planner."""
         act = self._active.get(campaign_id)
         campaign = await self.db.get_goal(campaign_id)
         intent = await self.db.get_goal_intent(intent_id)
         if act is None or campaign is None or intent is None:
             return
 
-        # Hard Scope Enforcement: target repo must be in campaign's allowed target_repo_ids
-        if intent.target_repo_id not in campaign.target_repo_ids:
-            await self.db.update_goal_intent(
-                intent_id,
-                status="failed",
-                result_summary="Blocked by Hard Scope Enforcement: target repo outside campaign scope.",
-                finished_at=utc_now_iso(),
-            )
-            act.needs_wakeup_eval = True
-            act.wake_ev.set()
-            return
+        # Ensure worktree exists if this intent targets a repo added during adaptive planning
+        if intent.target_repo_id and intent.target_repo_id not in campaign.campaign_worktrees:
+            await self._ensure_campaign_worktrees(campaign)
 
-        # Serialize mutating intents on the same repo onto the shared campaign worktree;
+        # Serialize mutating intents on the same repo/workspace;
         # read-only intents run concurrently without waiting for the write lock!
-        repo_lock = act.repo_write_locks.setdefault(intent.target_repo_id, asyncio.Lock())
+        lock_key = intent.target_repo_id or "__goal_workspace__"
+        repo_lock = act.repo_write_locks.setdefault(lock_key, asyncio.Lock())
         if intent.allow_edits:
             async with repo_lock:
                 await self._run_worker_body(act, campaign, intent)
@@ -783,12 +789,20 @@ class GoalOrchestrator:
     ) -> None:
         cdir = self._campaign_dir(campaign.id)
         traces_dir = cdir / "traces"
+        scratch_ws = cdir / "workspace"
 
-        # Refresh campaign for shared worktree info
+        # Refresh campaign for shared worktree info (if this intent targets a Git repo)
         latest_campaign = await self.db.get_goal(campaign.id) or campaign
-        wt_info = latest_campaign.campaign_worktrees.get(intent.target_repo_id)
+        wt_info = (
+            latest_campaign.campaign_worktrees.get(intent.target_repo_id)
+            if intent.target_repo_id
+            else None
+        )
         shared_wt_path = Path(wt_info["worktree_path"]) if (wt_info and Path(wt_info["worktree_path"]).is_dir()) else None
         shared_wt_branch = wt_info["worktree_branch"] if wt_info else None
+        use_target_repo_id = intent.target_repo_id or None
+        use_target_path = None if use_target_repo_id else str(scratch_ws)
+        use_isolation = "worktree" if use_target_repo_id else "direct"
 
         # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover
         primary_brain = act.pool.next_healthy(prefer_kind="model-api")
@@ -829,8 +843,9 @@ class GoalOrchestrator:
                 asset_id=intent.assigned_asset_id,
                 adapter="cli-engine",
                 run_mode="direct",
-                target_repo_id=intent.target_repo_id,
-                isolation_mode="worktree",
+                target_repo_id=use_target_repo_id,
+                target_path=use_target_path,
+                isolation_mode=use_isolation,
                 exec_mode="stream",
                 env_profile=campaign.env_profile,
                 security_profile=campaign.security_profile,
@@ -861,9 +876,10 @@ class GoalOrchestrator:
                 companion_clis=list(intent.companion_clis),
                 allow_edits=intent.allow_edits,
                 max_steps=campaign.max_steps_per_worker,
-                target_repo_id=intent.target_repo_id,
+                target_repo_id=use_target_repo_id,
+                target_path=use_target_path,
                 prompt=worker_prompt,
-                isolation_mode="worktree",
+                isolation_mode=use_isolation,
                 exec_mode="stream",
                 env_profile=campaign.env_profile,
                 auto_approve=True,

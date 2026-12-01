@@ -29,7 +29,7 @@ JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 def compute_dedup_key(
-    target_repo_id: str,
+    target_repo_id: str | None,
     anchor: str,
     assigned_asset_id: str | None,
     cli_command: str | None,
@@ -37,7 +37,7 @@ def compute_dedup_key(
 ) -> str:
     raw = "|".join(
         [
-            target_repo_id.strip().lower(),
+            (target_repo_id or "workspace").strip().lower(),
             anchor.strip().lower(),
             (assigned_asset_id or cli_command or "agent").strip().lower(),
             run_mode.strip().lower(),
@@ -57,7 +57,7 @@ class PlannedIntentSpec:
     cli_command: str | None = None
     companion_clis: list[str] = field(default_factory=list)
     run_mode: str = "agent"  # "direct" | "agent"
-    target_repo_id: str = ""
+    target_repo_id: str | None = None
     allow_edits: bool = True
 
 
@@ -376,7 +376,6 @@ def _build_dual_graph_snapshot(
 def _parse_planned_intents(
     raw_intents: list[Any],
     *,
-    default_repo_id: str,
     allowed_repo_ids: set[str],
     assets_by_id: dict[str, AssetInfo],
     allow_edits_global: bool,
@@ -389,9 +388,8 @@ def _parse_planned_intents(
         title = str(item.get("title") or f"Step {idx}").strip()[:140]
         objective = str(item.get("objective") or title).strip()
         anchor = str(item.get("anchor") or f"step:{idx}").strip()[:120]
-        repo_id = str(item.get("target_repo_id") or default_repo_id).strip()
-        if repo_id not in allowed_repo_ids:
-            repo_id = default_repo_id
+        raw_repo = str(item.get("target_repo_id") or "").strip()
+        repo_id: str | None = raw_repo if raw_repo and raw_repo in allowed_repo_ids else None
         asset_id = item.get("assigned_asset_id")
         if asset_id and str(asset_id) not in assets_by_id:
             asset_id = None
@@ -464,7 +462,7 @@ def generate_goal_plan(
         '      "assigned_asset_id": "engine_... or skill_... or null",\n'
         '      "cli_command": null,\n'
         '      "run_mode": "direct or agent",\n'
-        '      "target_repo_id": "repo_...",\n'
+        '      "target_repo_id": "repo_... (optional; set null for repo-free / standalone goals)",\n'
         '      "allow_edits": false\n'
         "    }\n"
         "  ]\n"
@@ -481,7 +479,6 @@ def generate_goal_plan(
 
     assets_by_id = {a.id: a for a in assets}
     allowed_repo_ids = {r.id for r in target_repos}
-    default_repo_id = target_repos[0].id
 
     if not pool.brains:
         # Deterministic fallback plan when no LLM brains are configured at all
@@ -504,7 +501,6 @@ def generate_goal_plan(
     )
     intents = _parse_planned_intents(
         parsed.get("intents") or [],
-        default_repo_id=default_repo_id,
         allowed_repo_ids=allowed_repo_ids,
         assets_by_id=assets_by_id,
         allow_edits_global=campaign.allow_edits,
@@ -526,17 +522,18 @@ def _build_heuristic_fallback_plan(
     target_repos: list[RepoInfo],
     assets: list[AssetInfo],
 ) -> list[PlannedIntentSpec]:
-    repo = target_repos[0]
+    prompt_l = campaign.goal_prompt.lower()
+    matched_repo = next((r for r in target_repos if r.name.lower() in prompt_l), None)
     cli_eng = next((a for a in assets if a.kind == "cli-engine"), None)
     return [
         PlannedIntentSpec(
             ref_id="step_1",
-            title=f"Execute {cli_eng.name}" if cli_eng else f"Analyze {repo.name}",
+            title=f"Execute {cli_eng.name}" if cli_eng else "Execute Goal Task",
             objective=campaign.goal_prompt,
-            anchor=f"repo:{repo.name}",
+            anchor=f"repo:{matched_repo.name}" if matched_repo else "goal:workspace",
             assigned_asset_id=cli_eng.id if cli_eng else None,
             run_mode="direct" if cli_eng else "agent",
-            target_repo_id=repo.id,
+            target_repo_id=matched_repo.id if matched_repo else None,
             allow_edits=campaign.allow_edits,
         )
     ]
@@ -611,7 +608,6 @@ def evaluate_graph_wakeup(
     allowed_repo_ids = {r.id for r in target_repos}
     new_intents = _parse_planned_intents(
         parsed.get("new_intents") or [],
-        default_repo_id=target_repos[0].id,
         allowed_repo_ids=allowed_repo_ids,
         assets_by_id=assets_by_id,
         allow_edits_global=campaign.allow_edits,
