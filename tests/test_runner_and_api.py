@@ -515,7 +515,10 @@ while i < len(args):
     else:
         i += 1
 
-state_dir = Path({str(state_dir)!r})
+# Persist mock session state in the run's artifact dir when available: it is RW and stable
+# across turns even inside the bwrap Safe Sandbox (where host tmp paths are hidden/RO).
+state_dir = Path(os.environ.get("AGENT_HUB_ARTIFACT_DIR") or {str(state_dir)!r}) / ".mock-session"
+state_dir.mkdir(parents=True, exist_ok=True)
 if conv_id is None:
     conv_id = "conv-mock-ctx-001"
     # Save Turn 1 state + verify --add-dir included skill_dir and artifact_dir
@@ -610,7 +613,9 @@ coding_clis:
                 await asyncio.sleep(0.1)
 
             run_data = detail["run"]
-            assert run_data["status"] == "awaiting_input"
+            if run_data["status"] != "awaiting_input":
+                log_txt = (await client.get(f"/api/runs/{run_id}/log")).text
+                pytest.fail(f"Turn 1 did not await input: {run_data['status']}\n{log_txt[-4000:]}")
             assert run_data["session_id"] == "conv-mock-ctx-001"
             assert run_data["turn_count"] == 1
             assert run_data["total_tokens"] == 540

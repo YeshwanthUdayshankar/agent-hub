@@ -19,17 +19,39 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
-from agent_hub.models import ArtifactItem, AssetInfo, RunEvent, RunRecord, RunRequest
+from agent_hub.models import (
+    ArtifactItem,
+    AssetInfo,
+    NetworkPolicy,
+    RunEvent,
+    RunRecord,
+    RunRequest,
+    SecurityProfile,
+)
 from agent_hub.runner.adapters import (
     ExecutionPlan,
     build_cli_engine_plan,
     build_coding_cli_followup_plan,
     build_coding_cli_plan,
 )
+from agent_hub.runner.data_ledger import (
+    build_data_shared_response,
+    finalize_ledger_turn,
+    init_or_update_ledger,
+)
 from agent_hub.runner.env_redactor import (
     SecretRedactor,
     build_langfuse_session_url,
     build_run_env,
+    collect_explicit_env_keys,
+)
+from agent_hub.runner.os_audit import OsAuditCollector, read_os_audit
+from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, EgressAllowlistProxy
+from agent_hub.runner.sandbox import (
+    SandboxPlan,
+    build_sandbox_plan,
+    default_network_policy_for,
+    detect_security_capabilities,
 )
 from agent_hub.runner.stream_formatter import StreamOutputFormatter
 from agent_hub.runner.worktree import (
@@ -404,6 +426,33 @@ class RunOrchestrator:
             load_target_dotenv=plan.load_target_dotenv,
             env_profile=req.env_profile,
         )
+        explicit_env_keys = collect_explicit_env_keys(
+            self.config,
+            engine_cwd=plan.engine_cwd,
+            target_path=target_path,
+            load_engine_dotenv=plan.load_engine_dotenv,
+            load_target_dotenv=plan.load_target_dotenv,
+            env_profile=req.env_profile,
+        )
+
+        # Default security profile: Safe Sandbox for coding agents/skills, Monitored for CLI engines
+        eff_sec_profile: SecurityProfile = (
+            req.security_profile
+            if req.security_profile is not None
+            else ("safe_sandbox" if plan.adapter == "coding-cli" else "monitored")
+        )
+        eff_net_policy: NetworkPolicy = req.network_policy or default_network_policy_for(eff_sec_profile)
+        eff_allowlist = list(req.network_allowlist) if req.network_allowlist else list(DEFAULT_LLM_ALLOWLIST)
+
+        # Persist security preferences in inputs so follow-up turns inherit the exact same policy
+        stored_inputs = dict(plan.resolved_inputs)
+        stored_inputs["security_profile"] = eff_sec_profile
+        if req.network_allowlist:
+            stored_inputs["network_allowlist"] = req.network_allowlist
+        if req.scrub_env is not None:
+            stored_inputs["scrub_env"] = req.scrub_env
+        if plan.adapter == "coding-cli":
+            stored_inputs["cli_auth_passthrough"] = req.cli_auth_passthrough
 
         langfuse_url = build_langfuse_session_url(self.config.langfuse_base_url, run_id)
         record = RunRecord(
@@ -420,12 +469,14 @@ class RunOrchestrator:
             exec_mode=plan.exec_mode,
             status="queued",
             command_argv=plan.command_argv,
-            inputs=plan.resolved_inputs,
+            inputs=stored_inputs,
             env_profile=req.env_profile,
             log_path=str(log_path),
             artifact_dir=str(artifact_dir),
             langfuse_url=langfuse_url,
             turn_count=1,
+            security_profile=eff_sec_profile,
+            network_policy=eff_net_policy,
             started_at=utc_now_iso(),
         )
         await self.db.create_run(record)
@@ -447,6 +498,14 @@ class RunOrchestrator:
                 keep_session_open=plan.keep_session_open,
                 banner_text=self._build_startup_banner(record, plan, redactor, startup_notes),
                 user_turn_text=plan.initial_prompt_display if plan.adapter == "coding-cli" else None,
+                composed_prompt=plan.composed_prompt,
+                extra_ro_dirs=list(plan.extra_ro_dirs),
+                explicit_env_keys=explicit_env_keys,
+                security_profile=eff_sec_profile,
+                network_policy=eff_net_policy,
+                network_allowlist=eff_allowlist,
+                scrub_env=req.scrub_env,
+                cli_auth_passthrough=req.cli_auth_passthrough,
             )
         )
         return record
@@ -530,6 +589,22 @@ class RunOrchestrator:
             load_target_dotenv=False,
             env_profile=run.env_profile,
         )
+        explicit_env_keys = collect_explicit_env_keys(
+            self.config,
+            target_path=target_path,
+            load_target_dotenv=False,
+            env_profile=run.env_profile,
+        )
+        eff_sec_profile: SecurityProfile = run.security_profile or "safe_sandbox"
+        eff_net_policy: NetworkPolicy = run.network_policy or default_network_policy_for(eff_sec_profile)
+        raw_al = run.inputs.get("network_allowlist")
+        eff_allowlist = (
+            [str(x) for x in raw_al] if isinstance(raw_al, list) and raw_al else list(DEFAULT_LLM_ALLOWLIST)
+        )
+        scrub_val = run.inputs.get("scrub_env")
+        eff_scrub = bool(scrub_val) if isinstance(scrub_val, bool) else None
+        eff_cli_auth = bool(run.inputs.get("cli_auth_passthrough", True))
+        extra_ro_dirs = [d for d in extra_dirs if d.resolve() != artifact_dir.resolve()]
 
         next_turn = run.turn_count + 1
         log_path = Path(run.log_path)
@@ -591,6 +666,14 @@ class RunOrchestrator:
                 keep_session_open=keep_open,
                 banner_text=banner_text,
                 user_turn_text=clean_msg,
+                composed_prompt=clean_msg,
+                extra_ro_dirs=extra_ro_dirs,
+                explicit_env_keys=explicit_env_keys,
+                security_profile=eff_sec_profile,
+                network_policy=eff_net_policy,
+                network_allowlist=eff_allowlist,
+                scrub_env=eff_scrub,
+                cli_auth_passthrough=eff_cli_auth,
             )
         )
         return updated
@@ -679,6 +762,14 @@ class RunOrchestrator:
         keep_session_open: bool,
         banner_text: str,
         user_turn_text: str | None = None,
+        composed_prompt: str | None = None,
+        extra_ro_dirs: list[Path] | None = None,
+        explicit_env_keys: set[str] | None = None,
+        security_profile: SecurityProfile = "monitored",
+        network_policy: NetworkPolicy | None = None,
+        network_allowlist: list[str] | None = None,
+        scrub_env: bool | None = None,
+        cli_auth_passthrough: bool = True,
     ) -> None:
         exit_code: int | None = None
         final_status = "failed"
@@ -689,24 +780,143 @@ class RunOrchestrator:
         if formatter is not None and record.session_id:
             formatter.session_id = record.session_id
 
+        run_dir = log_path.parent
+        artifact_dir = Path(record.artifact_dir)
+        target_path = Path(record.target_path)
+        wt_path = Path(record.worktree_path) if record.worktree_path else None
+        ro_dirs = list(extra_ro_dirs or [])
+
+        eff_net: NetworkPolicy = network_policy or default_network_policy_for(security_profile)
+        caps = detect_security_capabilities()
+        audit_collector: OsAuditCollector | None = None
+        proxy: EgressAllowlistProxy | None = None
+        sandbox_plan: SandboxPlan | None = None
+
+        if security_profile != "unrestricted":
+            existing_audit_sum, existing_audit_evs = read_os_audit(run_dir, include_system=True)
+            next_audit_seq = (existing_audit_evs[-1].seq + 1) if existing_audit_evs else 1
+            audit_collector = OsAuditCollector(
+                audit_path=run_dir / "os_audit.jsonl",
+                summary_path=run_dir / "os_audit_summary.json",
+                work_dir=cwd,
+                target_path=target_path,
+                artifact_dir=artifact_dir,
+                extra_ro_dirs=ro_dirs,
+                redactor=redactor,
+                start_seq=next_audit_seq,
+            )
+
+            def _on_proxy_event(pev) -> None:
+                if audit_collector is None:
+                    return
+                oe = audit_collector.ingest_proxy_event(pev)
+                active.publish({"type": "os_event", "event": oe.model_dump()})
+                if oe.severity in ("warning", "high"):
+                    active.publish({"type": "security_alert", "event": oe.model_dump()})
+
+            want_bwrap = security_profile in ("safe_sandbox", "airgapped") and caps.bwrap_works
+            if eff_net in ("allowlist", "monitored"):
+                proxy_sock = (run_dir / "proxy.sock") if want_bwrap else None
+                proxy = EgressAllowlistProxy(
+                    allowlist=network_allowlist or DEFAULT_LLM_ALLOWLIST,
+                    enforce_allowlist=(eff_net == "allowlist"),
+                    unix_socket_path=proxy_sock,
+                    on_event=_on_proxy_event,
+                )
+
         try:
             async with self._semaphore:
-                await self.db.update_run(active.run_id, status="running")
-                active.publish({"type": "status", "status": "running", "turn": active.turn})
+                if proxy is not None:
+                    await proxy.start()
+
+                sandbox_plan = build_sandbox_plan(
+                    argv=argv,
+                    cwd=cwd,
+                    target_path=target_path,
+                    worktree_path=wt_path,
+                    artifact_dir=artifact_dir,
+                    run_dir=run_dir,
+                    extra_ro_dirs=ro_dirs,
+                    full_env=env,
+                    explicit_profile_keys=explicit_env_keys or set(),
+                    security_profile=security_profile,
+                    network_policy=eff_net,
+                    network_allowlist=network_allowlist,
+                    scrub_env=scrub_env,
+                    cli_auth_passthrough=cli_auth_passthrough,
+                    runner_cli=record.runner_cli,
+                    adapter=record.adapter,
+                    exec_mode=active.exec_mode,
+                    uds_proxy_path=proxy.unix_socket_path if proxy else None,
+                    tcp_proxy_port=proxy.listen_port if proxy else None,
+                )
+
+                if audit_collector is not None:
+                    runtime_mount_paths = [
+                        Path(m.path)
+                        for m in sandbox_plan.mounts
+                        if m.role in ("cli_binary", "cli_auth", "proxy", "home", "worktree_git")
+                        and "(" not in m.path
+                    ]
+                    audit_collector.add_runtime_dirs(runtime_mount_paths)
+
+                init_or_update_ledger(
+                    run_dir=run_dir,
+                    run_id=record.id,
+                    turn=active.turn,
+                    composed_prompt=composed_prompt,
+                    user_message=user_turn_text,
+                    sandbox_plan=sandbox_plan,
+                    redactor=redactor,
+                    inputs=record.inputs,
+                    argv=argv,
+                )
+
+                await self.db.update_run(
+                    active.run_id,
+                    status="running",
+                    security_profile=sandbox_plan.security_profile,
+                    network_policy=sandbox_plan.network_policy,
+                    sandbox_backend=sandbox_plan.sandbox_backend,
+                )
+                active.publish(
+                    {
+                        "type": "status",
+                        "status": "running",
+                        "turn": active.turn,
+                        "sandbox_backend": sandbox_plan.sandbox_backend,
+                    }
+                )
                 await self._notify_global(active.run_id, "running")
+
+                sec_banner_extra = (
+                    f"[agent-hub] Security: profile={sandbox_plan.security_profile}"
+                    f" | backend={sandbox_plan.sandbox_backend}"
+                    f" | network={sandbox_plan.network_policy}"
+                    f" | env={len(sandbox_plan.exposed_env_keys)} exposed / {sandbox_plan.withheld_env_count} withheld"
+                    + nl
+                )
+                for n in sandbox_plan.notes:
+                    sec_banner_extra += f"[agent-hub] Sandbox: {n}{nl}"
 
                 with log_path.open("a", encoding="utf-8") as log_fh, active.events_path.open(
                     "a", encoding="utf-8"
                 ) as ev_fh:
-                    active.emit_output(log_fh, banner_text)
+                    active.emit_output(log_fh, banner_text + sec_banner_extra)
                     active.emit_event(
                         ev_fh,
                         "lifecycle",
-                        f"Turn #{active.turn} starting ({record.adapter}/{record.runner_cli or 'cli'})",
+                        (
+                            f"Turn #{active.turn} starting ({record.adapter}/{record.runner_cli or 'cli'}"
+                            f" · {sandbox_plan.security_profile}/{sandbox_plan.sandbox_backend})"
+                        ),
                         data={
                             "cwd": str(cwd),
                             "isolation_mode": record.isolation_mode,
                             "exec_mode": record.exec_mode,
+                            "security_profile": sandbox_plan.security_profile,
+                            "sandbox_backend": sandbox_plan.sandbox_backend,
+                            "network_policy": sandbox_plan.network_policy,
                         },
                         redactor=redactor,
                     )
@@ -714,19 +924,36 @@ class RunOrchestrator:
                         active.emit_event(ev_fh, "user", user_turn_text, redactor=redactor)
 
                 if active.exec_mode == "pty":
+                    # Close unused trace FDs if any
+                    for fd in (sandbox_plan.trace_write_fd, sandbox_plan.trace_read_fd):
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
                     exit_code = await self._run_pty(
-                        active, argv, cwd, env, redactor, log_path, timeout_seconds
+                        active,
+                        sandbox_plan.wrapped_argv,
+                        cwd,
+                        sandbox_plan.env,
+                        redactor,
+                        log_path,
+                        timeout_seconds,
                     )
                 else:
                     exit_code = await self._run_stream(
                         active,
-                        argv,
+                        sandbox_plan.wrapped_argv,
                         cwd,
-                        env,
+                        sandbox_plan.env,
                         redactor,
                         log_path,
                         timeout_seconds,
                         formatter=formatter,
+                        pass_fds=sandbox_plan.pass_fds,
+                        trace_read_fd=sandbox_plan.trace_read_fd,
+                        trace_write_fd=sandbox_plan.trace_write_fd,
+                        audit_collector=audit_collector,
                     )
 
                 if active.cancelled:
@@ -771,6 +998,24 @@ class RunOrchestrator:
                 )
             final_status = "cancelled" if active.cancelled else "failed"
         finally:
+            if proxy is not None:
+                await proxy.stop()
+
+            alerts_cnt = record.security_alerts_count
+            blocked_cnt = record.blocked_actions_count
+            if audit_collector is not None:
+                audit_collector.save_summary()
+                full_summary, _ = read_os_audit(run_dir, include_system=True)
+                # Re-save cumulative summary across multi-turn sessions
+                try:
+                    (run_dir / "os_audit_summary.json").write_text(
+                        full_summary.model_dump_json(indent=2), encoding="utf-8"
+                    )
+                except OSError:
+                    pass
+                alerts_cnt = full_summary.alerts_total
+                blocked_cnt = full_summary.blocked_total
+
             elapsed = time.monotonic() - started_mono
             footer_lines = [
                 f"{nl}{'-' * 72}",
@@ -778,6 +1023,7 @@ class RunOrchestrator:
                     f"[agent-hub] Turn #{active.turn} finished: status={final_status}"
                     f" | exit_code={exit_code if exit_code is not None else 'n/a'}"
                     f" | duration={elapsed:.2f}s"
+                    f" | alerts={alerts_cnt} blocked={blocked_cnt}"
                 ),
             ]
             if active.turn == 1 and final_status in ("succeeded", "failed", "cancelled"):
@@ -832,6 +1078,18 @@ class RunOrchestrator:
             except OSError:
                 pass
 
+            # Finalize Data-Sharing Provenance Ledger with all tool reads, strace reads, outputs, and proxy hosts
+            try:
+                all_run_events = self.read_events(record)
+                finalize_ledger_turn(
+                    run_dir=run_dir,
+                    audit_collector=audit_collector,
+                    events=all_run_events,
+                    redactor=redactor,
+                )
+            except Exception:
+                pass
+
             captured_session = formatter.session_id if formatter else None
             captured_tokens = formatter.total_tokens if formatter else None
             captured_cost = formatter.total_cost_usd if formatter else None
@@ -846,6 +1104,8 @@ class RunOrchestrator:
                 clear_awaiting_input_prompt=(final_status != "awaiting_input"),
                 total_tokens=captured_tokens,
                 total_cost_usd=captured_cost,
+                security_alerts_count=alerts_cnt,
+                blocked_actions_count=blocked_cnt,
             )
             await self._notify_global(active.run_id, final_status)
             active.publish(
@@ -856,6 +1116,8 @@ class RunOrchestrator:
                     "session_id": captured_session,
                     "turn": active.turn,
                     "awaiting_input_prompt": awaiting_prompt,
+                    "security_alerts_count": alerts_cnt,
+                    "blocked_actions_count": blocked_cnt,
                 }
             )
             active.publish(None)
@@ -872,18 +1134,70 @@ class RunOrchestrator:
         timeout_seconds: int,
         *,
         formatter: StreamOutputFormatter | None = None,
+        pass_fds: tuple[int, ...] = (),
+        trace_read_fd: int | None = None,
+        trace_write_fd: int | None = None,
+        audit_collector: OsAuditCollector | None = None,
     ) -> int:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(cwd),
-            env=env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(cwd),
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+                pass_fds=pass_fds,
+            )
+        except Exception:
+            for fd in (trace_write_fd, trace_read_fd):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            raise
+
+        # Close parent's write end immediately so EOF fires when child exits
+        if trace_write_fd is not None:
+            try:
+                os.close(trace_write_fd)
+            except OSError:
+                pass
+
         active.pid = proc.pid
         assert proc.stdout is not None
+
+        # Start non-blocking thread reader for strace pipe FD
+        trace_task: asyncio.Task[None] | None = None
+        if trace_read_fd is not None and audit_collector is not None:
+            loop = asyncio.get_running_loop()
+
+            def _drain_trace() -> None:
+                try:
+                    with os.fdopen(trace_read_fd, "r", encoding="utf-8", errors="replace") as tfh:
+                        for raw_ln in tfh:
+                            oe = audit_collector.ingest_strace_line(raw_ln)
+                            if oe is not None and not oe.is_system_noise:
+                                loop.call_soon_threadsafe(
+                                    active.publish,
+                                    {"type": "os_event", "event": oe.model_dump()},
+                                )
+                                if oe.severity in ("warning", "high"):
+                                    loop.call_soon_threadsafe(
+                                        active.publish,
+                                        {"type": "security_alert", "event": oe.model_dump()},
+                                    )
+                except OSError:
+                    pass
+
+            trace_task = asyncio.create_task(asyncio.to_thread(_drain_trace))
+        elif trace_read_fd is not None:
+            try:
+                os.close(trace_read_fd)
+            except OSError:
+                pass
 
         persisted_session_id: str | None = formatter.session_id if formatter else None
 
@@ -945,9 +1259,17 @@ class RunOrchestrator:
 
             try:
                 await asyncio.wait_for(_pump(), timeout=timeout_seconds)
-                return await proc.wait()
+                rc = await proc.wait()
+                if trace_task is not None:
+                    try:
+                        await asyncio.wait_for(trace_task, timeout=2.0)
+                    except TimeoutError:
+                        trace_task.cancel()
+                return rc
             except TimeoutError:
                 await self._terminate_pg(proc.pid)
+                if trace_task is not None:
+                    trace_task.cancel()
                 msg = f"\n[agent-hub error] Run timed out after {timeout_seconds}s and was terminated\n"
                 active.emit_output(log_fh, msg)
                 active.emit_event(
@@ -1112,6 +1434,28 @@ class RunOrchestrator:
         if not candidate.is_file():
             raise FileNotFoundError(f"Artifact not found: {relpath}")
         return candidate, candidate.read_text(encoding="utf-8", errors="replace")
+
+    def read_os_audit(
+        self,
+        run: RunRecord,
+        *,
+        category: str | None = None,
+        severity: str | None = None,
+        include_system: bool = False,
+    ):
+        return read_os_audit(
+            Path(run.log_path).parent,
+            category=category,
+            severity=severity,
+            include_system=include_system,
+        )
+
+    async def get_data_shared(self, run: RunRecord) -> dict[str, Any]:
+        events = self.read_events(run)
+        artifacts = self.list_artifacts(run)
+        wt = Path(run.worktree_path) if run.worktree_path else None
+        diff = get_worktree_diff(run.id, wt, run.worktree_branch)
+        return build_data_shared_response(run, events=events, artifacts=artifacts, diff=diff)
 
     async def get_diff(self, run_id: str):
         run = await self.db.get_run(run_id)

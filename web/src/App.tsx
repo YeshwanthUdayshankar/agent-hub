@@ -1323,6 +1323,18 @@ export function App() {
                           <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
                             {r.exec_mode}
                           </span>
+                          <span
+                            className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                              r.security_alerts_count > 0 || r.blocked_actions_count > 0
+                                ? "bg-rose-500/20 text-rose-200"
+                                : r.security_profile === "unrestricted"
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-emerald-500/15 text-emerald-300"
+                            }`}
+                          >
+                            {r.security_profile.replace("_", " ")}
+                            {r.security_alerts_count > 0 ? ` · ${r.security_alerts_count} alert` : ""}
+                          </span>
                           {r.env_profile && (
                             <span className="rounded bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-300">
                               env={r.env_profile}

@@ -143,6 +143,29 @@ def build_run_env(
     return env, SecretRedactor(secret_values)
 
 
+def collect_explicit_env_keys(
+    config: HubConfig,
+    *,
+    engine_cwd: Path | None = None,
+    target_path: Path | None = None,
+    load_engine_dotenv: bool = False,
+    load_target_dotenv: bool = False,
+    env_profile: str | None = None,
+) -> set[str]:
+    """Return env variable names explicitly loaded via .env files or named env profiles."""
+    keys: set[str] = set()
+    if load_engine_dotenv and engine_cwd is not None:
+        keys.update(parse_dotenv(engine_cwd / ".env").keys())
+    if load_target_dotenv and target_path is not None:
+        keys.update(parse_dotenv(target_path / ".env").keys())
+    if env_profile:
+        safe_name = Path(env_profile).name
+        if safe_name == env_profile and "/" not in env_profile and ".." not in env_profile:
+            prof_path = config.env_profiles_dir / f"{safe_name}.env"
+            keys.update(parse_dotenv(prof_path).keys())
+    return keys
+
+
 async def check_langfuse_reachable(base_url: str | None) -> bool:
     if not base_url:
         return False

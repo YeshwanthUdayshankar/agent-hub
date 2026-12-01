@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { X, Play, Terminal, GitBranch, Shield, Bookmark } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { X, Play, Terminal, GitBranch, Shield, ShieldCheck, Lock, Eye, AlertTriangle, Bookmark, ChevronDown, ChevronRight } from "lucide-react";
 import { api } from "../api";
 import type {
   AssetInfo,
@@ -10,6 +10,8 @@ import type {
   RepoInfo,
   RunnerAdapterInfo,
   RunRecord,
+  SecurityCapabilities,
+  SecurityProfile,
   TemplateRecord,
 } from "../types";
 
@@ -89,7 +91,26 @@ export function RunModal({
   const [autoApprove, setAutoApprove] = useState(false);
   const [modelOverride, setModelOverride] = useState("");
   const [keepSessionOpen, setKeepSessionOpen] = useState(true);
+  const [securityProfile, setSecurityProfile] = useState<SecurityProfile>(
+    isCliEngine ? "monitored" : "safe_sandbox"
+  );
+  const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
+  const [showSandboxDetails, setShowSandboxDetails] = useState(false);
+  const [allowlistText, setAllowlistText] = useState("");
+  const [cliAuthPassthrough, setCliAuthPassthrough] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const caps = await api.securityCapabilities();
+        setSecCaps(caps);
+        setAllowlistText(caps.default_allowlist.join(", "));
+      } catch {
+        // ignore
+      }
+    })();
+  }, []);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateName, setTemplateName] = useState("");
   const [templateSavedNotice, setTemplateSavedNotice] = useState<string | null>(null);
@@ -152,6 +173,7 @@ export function RunModal({
       const ex = (m.execution || {}) as { mode?: ExecMode; default_isolation?: IsolationMode };
       setExecMode(ex.mode || "stream");
       setIsolation(ex.default_isolation || "direct");
+      setSecurityProfile("monitored");
       const nextInputs: Record<string, unknown> = {};
       const specs = (m.inputs || {}) as Record<string, EngineInputSpec>;
       for (const [k, s] of Object.entries(specs)) {
@@ -161,6 +183,7 @@ export function RunModal({
     } else {
       setExecMode("stream");
       setIsolation("worktree");
+      setSecurityProfile("safe_sandbox");
     }
   };
 
@@ -172,6 +195,10 @@ export function RunModal({
     setSubmitting(true);
     setError(null);
     try {
+      const parsedAllowlist = allowlistText
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const run = await api.startRun({
         asset_id: selectedAssetId || null,
         adapter: isCliEngine ? "cli-engine" : "coding-cli",
@@ -187,6 +214,9 @@ export function RunModal({
         load_target_dotenv: loadTargetDotenv,
         auto_approve: isCliEngine ? false : autoApprove,
         keep_session_open: !isCliEngine && execMode === "stream" ? keepSessionOpen : false,
+        security_profile: securityProfile,
+        network_allowlist: securityProfile === "safe_sandbox" ? parsedAllowlist : [],
+        cli_auth_passthrough: cliAuthPassthrough,
       });
       onLaunched(run);
       onClose();
@@ -459,6 +489,121 @@ export function RunModal({
                 ))}
               </div>
             </div>
+          </div>
+
+          {/* Security & Sandbox Profile Selector */}
+          <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> Security &amp; OS Sandbox Profile
+              </label>
+              {secCaps && (
+                <span className="font-mono text-[10px] text-slate-400">
+                  {secCaps.bwrap_works ? "bwrap ready" : "host-monitored"} ·{" "}
+                  {secCaps.strace_works ? "strace OS audit" : "proxy+diff audit"}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {(
+                [
+                  {
+                    id: "safe_sandbox" as SecurityProfile,
+                    label: "Safe Sandbox",
+                    sub: "RO OS · Allowlist Net",
+                    icon: ShieldCheck,
+                    activeCls: "border-emerald-500 bg-emerald-500/15 text-emerald-200",
+                  },
+                  {
+                    id: "airgapped" as SecurityProfile,
+                    label: "Air-Gapped",
+                    sub: "Zero Network",
+                    icon: Lock,
+                    activeCls: "border-sky-500 bg-sky-500/15 text-sky-200",
+                  },
+                  {
+                    id: "monitored" as SecurityProfile,
+                    label: "Monitored",
+                    sub: "Host + OS Audit",
+                    icon: Eye,
+                    activeCls: "border-violet-500 bg-violet-500/15 text-violet-200",
+                  },
+                  {
+                    id: "unrestricted" as SecurityProfile,
+                    label: "Unrestricted",
+                    sub: "No Sandbox",
+                    icon: AlertTriangle,
+                    activeCls: "border-amber-500 bg-amber-500/15 text-amber-200",
+                  },
+                ] as const
+              ).map((p) => {
+                const Icon = p.icon;
+                const active = securityProfile === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSecurityProfile(p.id)}
+                    className={`rounded-lg border p-2 text-left transition ${
+                      active ? p.activeCls : "border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      {p.label}
+                    </div>
+                    <div className="mt-0.5 text-[10px] opacity-80">{p.sub}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {securityProfile !== "unrestricted" && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowSandboxDetails((v) => !v)}
+                  className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  {showSandboxDetails ? (
+                    <ChevronDown className="h-3 w-3" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" />
+                  )}
+                  Sandbox Policy &amp; Network Allowlist Details
+                </button>
+                {showSandboxDetails && (
+                  <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px]">
+                    {securityProfile === "safe_sandbox" && (
+                      <div>
+                        <label className="mb-1 block font-medium text-slate-300">
+                          Allowed Outbound Domains (all other domains blocked via --unshare-net proxy)
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={allowlistText}
+                          onChange={(e) => setAllowlistText(e.target.value)}
+                          className="w-full rounded border border-slate-700 bg-slate-950 p-1.5 font-mono text-[10px] text-slate-200"
+                        />
+                      </div>
+                    )}
+                    {!isCliEngine && (securityProfile === "safe_sandbox" || securityProfile === "airgapped") && (
+                      <label className="flex items-start gap-2 text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={cliAuthPassthrough}
+                          onChange={(e) => setCliAuthPassthrough(e.target.checked)}
+                        />
+                        <span>
+                          <strong>Scoped CLI auth passthrough</strong> — mounts only the selected coding CLI&apos;s own auth directory (never <code className="font-mono">~/.ssh</code>, <code className="font-mono">~/.aws</code>, host D-Bus keyring, or other repos). For OS-keyring-backed CLIs, supply an API key via an Env Profile or use <em>Monitored</em> mode.
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Env & Secrets */}

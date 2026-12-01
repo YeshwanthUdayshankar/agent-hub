@@ -27,10 +27,23 @@ import {
   User,
   Bot,
   Cpu,
+  ShieldCheck,
+  ShieldAlert,
+  Database,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
-import type { ArtifactItem, RunEvent, RunRecord, WorktreeDiffInfo } from "../types";
+import type {
+  ArtifactItem,
+  DataSharedResponse,
+  OsAuditEvent,
+  OsAuditResponse,
+  RunEvent,
+  RunRecord,
+  WorktreeDiffInfo,
+} from "../types";
 import { PtyTerminal } from "./PtyTerminal";
+import { OsAuditPanel } from "./OsAuditPanel";
+import { DataSharedPanel } from "./DataSharedPanel";
 
 interface Props {
   runId: string;
@@ -249,10 +262,14 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
   const [diffInfo, setDiffInfo] = useState<WorktreeDiffInfo | null>(null);
   const [logText, setLogText] = useState<string>("");
   const [events, setEvents] = useState<RunEvent[]>([]);
+  const [osAudit, setOsAudit] = useState<OsAuditResponse | null>(null);
+  const [liveOsEvents, setLiveOsEvents] = useState<OsAuditEvent[]>([]);
+  const [includeSystemOs, setIncludeSystemOs] = useState<boolean>(false);
+  const [dataShared, setDataShared] = useState<DataSharedResponse | null>(null);
   const [liveAssistantDraft, setLiveAssistantDraft] = useState<string>("");
   const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "closed" | "error">("idle");
   const [streamEpoch, setStreamEpoch] = useState<number>(0);
-  const [tab, setTab] = useState<"output" | "diff" | "artifacts" | "command">("output");
+  const [tab, setTab] = useState<"output" | "os_audit" | "data_shared" | "diff" | "artifacts" | "command">("output");
   const [outputViewMode, setOutputViewMode] = useState<"activity" | "raw" | null>(null);
   const [ptyViewMode, setPtyViewMode] = useState<"terminal" | "raw">("terminal");
   const [logFilter, setLogFilter] = useState<string>("");
@@ -276,13 +293,20 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
 
   const fetchSnapshots = useCallback(async () => {
     try {
-      const [txt, evs] = await Promise.all([api.runLog(runId), api.runEvents(runId)]);
+      const [txt, evs, aud, shared] = await Promise.all([
+        api.runLog(runId),
+        api.runEvents(runId),
+        api.runOsAudit(runId, { include_system: includeSystemOs }),
+        api.runDataShared(runId),
+      ]);
       setLogText(txt);
       setEvents(evs);
+      setOsAudit(aud);
+      setDataShared(shared);
     } catch {
       // ignore
     }
-  }, [runId]);
+  }, [runId, includeSystemOs]);
 
   const refreshDetail = useCallback(async () => {
     try {
@@ -368,6 +392,12 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
           setEvents((prev) => {
             if (prev.some((e) => e.seq === incoming.seq)) return prev;
             return [...prev, incoming];
+          });
+        } else if ((msg.type === "os_event" || msg.type === "security_alert") && msg.event) {
+          const incomingOs = msg.event as unknown as OsAuditEvent;
+          setLiveOsEvents((prev) => {
+            if (prev.some((e) => e.seq === incomingOs.seq)) return prev;
+            return [...prev, incomingOs];
           });
         } else if (msg.type === "meta" && msg.session_id) {
           setRun((prev) => (prev ? { ...prev, session_id: msg.session_id! } : prev));
@@ -598,6 +628,33 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
                   {durationText}
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => setTab("os_audit")}
+                title="View OS Interactions & Security Audit"
+                className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                  (run.security_alerts_count || 0) > 0 || (run.blocked_actions_count || 0) > 0
+                    ? "border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                    : run.security_profile === "unrestricted"
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                }`}
+              >
+                {(run.security_alerts_count || 0) > 0 || (run.blocked_actions_count || 0) > 0 ? (
+                  <>
+                    <ShieldAlert className="h-3 w-3" />
+                    {run.security_profile.replace("_", " ")} · {run.security_alerts_count} alert
+                    {run.security_alerts_count === 1 ? "" : "s"}
+                    {run.blocked_actions_count > 0 ? ` / ${run.blocked_actions_count} blocked` : ""}
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3 w-3" />
+                    {run.security_profile.replace("_", " ")}
+                    {run.sandbox_backend && run.sandbox_backend !== "none" ? ` (${run.sandbox_backend})` : ""}
+                  </>
+                )}
+              </button>
             </div>
             <p className="mt-0.5 font-mono text-xs text-slate-400">
               {run.id} · Target: {run.target_path}
@@ -779,9 +836,15 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
       )}
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-slate-800">
+      <div className="flex flex-wrap gap-1 border-b border-slate-800">
         {[
           { id: "output", label: run.exec_mode === "pty" ? "Interactive Terminal (PTY)" : "Live Output", icon: Terminal },
+          {
+            id: "os_audit",
+            label: `OS Interactions${osAudit?.summary?.total_events ? ` (${osAudit.summary.total_events})` : ""}`,
+            icon: (run.security_alerts_count || 0) > 0 ? ShieldAlert : ShieldCheck,
+          },
+          { id: "data_shared", label: "Data Shared", icon: Database },
           { id: "diff", label: `Git Diff${diffInfo?.files.length ? ` (${diffInfo.files.length})` : ""}`, icon: GitBranch },
           { id: "artifacts", label: `Artifacts (${artifacts.length})`, icon: FileText },
           { id: "command", label: "Command & Inputs", icon: FileText },
@@ -1197,6 +1260,19 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
           )}
         </div>
       )}
+
+      {tab === "os_audit" && (
+        <OsAuditPanel
+          runId={run.id}
+          audit={osAudit}
+          liveEvents={liveOsEvents}
+          includeSystem={includeSystemOs}
+          onToggleSystem={(v) => setIncludeSystemOs(v)}
+          onRefresh={() => void fetchSnapshots()}
+        />
+      )}
+
+      {tab === "data_shared" && <DataSharedPanel runId={run.id} data={dataShared} />}
 
       {tab === "diff" && (
         <div className="space-y-3">

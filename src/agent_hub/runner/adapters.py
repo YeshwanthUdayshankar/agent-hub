@@ -40,6 +40,8 @@ class ExecutionPlan:
     stream_format: str = "text"
     keep_session_open: bool = False
     initial_prompt_display: str = ""
+    composed_prompt: str | None = None
+    extra_ro_dirs: list[Path] = field(default_factory=list)
     resolved_inputs: dict[str, Any] = field(default_factory=dict)
 
 
@@ -424,10 +426,11 @@ def build_coding_cli_plan(
         prefix_args.extend(drv.auto_approve_args)
     if req.model and drv.model_flag:
         prefix_args.extend([drv.model_flag, req.model])
+    extra_dirs = _collect_extra_dirs(
+        asset, ephemeral_assets, work_dir=work_dir, artifact_dir=artifact_dir
+    )
     if drv.add_dir_flag:
-        for extra_dir in _collect_extra_dirs(
-            asset, ephemeral_assets, work_dir=work_dir, artifact_dir=artifact_dir
-        ):
+        for extra_dir in extra_dirs:
             prefix_args.extend([drv.add_dir_flag, str(extra_dir)])
 
     argv = [exe] + prefix_args + rendered_args
@@ -440,6 +443,11 @@ def build_coding_cli_plan(
     }
     if req.model:
         resolved_inputs["model"] = req.model
+
+    # Exclude artifact_dir from extra_ro_dirs since artifact_dir is mounted RW
+    extra_ro = [
+        d for d in extra_dirs if artifact_dir is None or d.resolve() != artifact_dir.resolve()
+    ]
 
     return ExecutionPlan(
         asset_name=asset.name if asset else f"Coding Task ({drv.id})",
@@ -454,6 +462,8 @@ def build_coding_cli_plan(
         stream_format=drv.stream_format if exec_mode == "stream" else "text",
         keep_session_open=bool(req.keep_session_open and exec_mode == "stream"),
         initial_prompt_display=req.prompt.strip() or (f"Run {asset.name}" if asset else ""),
+        composed_prompt=prompt,
+        extra_ro_dirs=extra_ro,
         resolved_inputs=resolved_inputs,
     )
 

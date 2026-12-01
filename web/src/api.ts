@@ -2,16 +2,21 @@ import type {
   ArtifactItem,
   AssetInfo,
   AssetLinkInfo,
+  DataSharedResponse,
   DirectoryBrowseResponse,
   EnvProfileSummary,
   ExecMode,
   HealthStatus,
   IsolationMode,
   LinkMode,
+  NetworkPolicy,
+  OsAuditResponse,
   RepoInfo,
   RunEvent,
   RunRecord,
   ScheduleRecord,
+  SecurityCapabilities,
+  SecurityProfile,
   TargetConvention,
   TemplateRecord,
   WorkspaceConfigInfo,
@@ -199,10 +204,19 @@ export const api = {
   deleteSchedule: (id: string) =>
     request<{ deleted: string }>(`/api/schedules/${id}`, { method: "DELETE" }),
   runs: () => request<RunRecord[]>("/api/runs"),
+  securityCapabilities: () => request<SecurityCapabilities>("/api/security/capabilities"),
   runDetail: (id: string) =>
     request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
   runLog: (id: string) => request<string>(`/api/runs/${id}/log`),
   runEvents: (id: string) => request<RunEvent[]>(`/api/runs/${id}/events`),
+  runOsAudit: (id: string, opts?: { category?: string; include_system?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (opts?.category && opts.category !== "all") sp.set("category", opts.category);
+    if (opts?.include_system) sp.set("include_system", "true");
+    const qs = sp.toString();
+    return request<OsAuditResponse>(`/api/runs/${id}/os-audit${qs ? `?${qs}` : ""}`);
+  },
+  runDataShared: (id: string) => request<DataSharedResponse>(`/api/runs/${id}/data-shared`),
   sendRunInput: (id: string, payload: { message: string; auto_approve?: boolean | null }) =>
     request<RunRecord>(`/api/runs/${id}/input`, {
       method: "POST",
@@ -226,6 +240,11 @@ export const api = {
     load_target_dotenv?: boolean;
     auto_approve?: boolean;
     keep_session_open?: boolean;
+    security_profile?: SecurityProfile;
+    network_policy?: NetworkPolicy | null;
+    network_allowlist?: string[];
+    scrub_env?: boolean | null;
+    cli_auth_passthrough?: boolean;
   }) =>
     request<RunRecord>("/api/runs", {
       method: "POST",

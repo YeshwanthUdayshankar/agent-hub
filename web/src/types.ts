@@ -17,6 +17,122 @@ export type RunStatus =
   | "failed"
   | "cancelled";
 export type TargetConvention = "agents" | "claude" | "both";
+export type SecurityProfile = "safe_sandbox" | "airgapped" | "monitored" | "unrestricted";
+export type NetworkPolicy = "none" | "allowlist" | "monitored" | "unrestricted";
+
+export interface SecurityCapabilities {
+  platform: string;
+  bwrap_available: boolean;
+  bwrap_works: boolean;
+  strace_available: boolean;
+  strace_works: boolean;
+  docker_available: boolean;
+  seatbelt_available: boolean;
+  default_allowlist: string[];
+}
+
+export interface OsAuditEvent {
+  seq: number;
+  ts: string;
+  pid: number | null;
+  category: "process" | "file_read" | "file_write" | "file_delete" | "network" | "permission" | "blocked";
+  action: string;
+  target: string;
+  detail: string;
+  scope: string;
+  verdict: "allowed" | "blocked" | "error";
+  severity: "info" | "warning" | "high";
+  is_system_noise: boolean;
+  alert_reason: string | null;
+}
+
+export interface OsAuditSummary {
+  total_events: number;
+  processes_spawned: number;
+  files_read_workspace: number;
+  files_read_outside: number;
+  files_written: number;
+  network_allowed: number;
+  network_blocked: number;
+  blocked_total: number;
+  alerts_total: number;
+}
+
+export interface OsAuditResponse {
+  run_id: string;
+  security_profile: SecurityProfile;
+  sandbox_backend: string | null;
+  network_policy: NetworkPolicy | null;
+  summary: OsAuditSummary;
+  alerts: OsAuditEvent[];
+  events: OsAuditEvent[];
+}
+
+export interface DataSharedResponse {
+  run_id: string;
+  updated_at?: string;
+  security_profile?: SecurityProfile;
+  sandbox_backend?: string | null;
+  network_policy?: NetworkPolicy | null;
+  network_allowlist?: string[];
+  sandbox_notes?: string[];
+  inbound: {
+    mounts: Array<{ path: string; mode: string; role: string }>;
+    env_keys_exposed: Array<{ key: string; source: string }>;
+    env_vars_withheld_count: number;
+    inputs: Record<string, unknown>;
+    latest_argv: string[];
+    prompts: Array<{
+      turn: number;
+      ts: string;
+      chars: number;
+      est_tokens: number;
+      sha256: string;
+      user_message: string;
+      full_prompt: string;
+    }>;
+    files_read: Array<{
+      path: string;
+      scope: string;
+      size_bytes: number;
+      read_count: number;
+      sensitive_warning?: boolean;
+      source?: string;
+    }>;
+  };
+  outbound: {
+    assistant_turns: Array<{
+      turn: number;
+      ts: string;
+      chars: number;
+      est_tokens: number;
+      preview: string;
+    }>;
+    tool_calls: Array<{
+      turn: number;
+      tool_name: string | null;
+      state: string | null;
+      is_error: boolean;
+      duration_seconds: number | null;
+    }>;
+    network_hosts: Array<{
+      host: string;
+      port: number;
+      requests: number;
+      bytes_sent: number;
+      bytes_received: number;
+      allowed_count: number;
+      blocked_count: number;
+    }>;
+    files_mutated?: string[];
+    has_worktree_diff?: boolean;
+    artifacts?: ArtifactItem[];
+    total_tokens?: number | null;
+    total_cost_usd?: number | null;
+    event_count?: number;
+  };
+  os_summary?: OsAuditSummary;
+}
 
 export interface RepoInfo {
   id: string;
@@ -228,6 +344,11 @@ export interface RunRecord {
   awaiting_input_prompt: string | null;
   total_tokens: number | null;
   total_cost_usd: number | null;
+  security_profile: SecurityProfile;
+  network_policy: NetworkPolicy | null;
+  sandbox_backend: string | null;
+  security_alerts_count: number;
+  blocked_actions_count: number;
   started_at: string;
   finished_at: string | null;
 }

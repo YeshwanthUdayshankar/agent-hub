@@ -12,6 +12,8 @@ IsolationMode = Literal["direct", "worktree"]
 ExecMode = Literal["stream", "pty"]
 RunStatus = Literal["queued", "running", "awaiting_input", "succeeded", "failed", "cancelled"]
 TargetConvention = Literal["agents", "claude", "both"]
+SecurityProfile = Literal["safe_sandbox", "airgapped", "monitored", "unrestricted"]
+NetworkPolicy = Literal["none", "allowlist", "monitored", "unrestricted"]
 
 
 class RepoInfo(BaseModel):
@@ -147,6 +149,49 @@ class RunRequest(BaseModel):
     load_engine_dotenv: bool | None = None
     auto_approve: bool = False
     keep_session_open: bool = False
+    security_profile: SecurityProfile | None = None
+    network_policy: NetworkPolicy | None = None
+    network_allowlist: list[str] = Field(default_factory=list)
+    scrub_env: bool | None = None
+    cli_auth_passthrough: bool = True
+
+
+class SecurityCapabilities(BaseModel):
+    platform: str
+    bwrap_available: bool = False
+    bwrap_works: bool = False
+    strace_available: bool = False
+    strace_works: bool = False
+    docker_available: bool = False
+    seatbelt_available: bool = False
+    default_allowlist: list[str] = Field(default_factory=list)
+
+
+class OsAuditEvent(BaseModel):
+    seq: int
+    ts: str
+    pid: int | None = None
+    category: Literal["process", "file_read", "file_write", "file_delete", "network", "permission", "blocked"]
+    action: str
+    target: str
+    detail: str = ""
+    scope: str = "system"
+    verdict: Literal["allowed", "blocked", "error"] = "allowed"
+    severity: Literal["info", "warning", "high"] = "info"
+    is_system_noise: bool = False
+    alert_reason: str | None = None
+
+
+class OsAuditSummary(BaseModel):
+    total_events: int = 0
+    processes_spawned: int = 0
+    files_read_workspace: int = 0
+    files_read_outside: int = 0
+    files_written: int = 0
+    network_allowed: int = 0
+    network_blocked: int = 0
+    blocked_total: int = 0
+    alerts_total: int = 0
 
 
 class RunInputRequest(BaseModel):
@@ -200,6 +245,11 @@ class RunRecord(BaseModel):
     awaiting_input_prompt: str | None = None
     total_tokens: int | None = None
     total_cost_usd: float | None = None
+    security_profile: SecurityProfile = "monitored"
+    network_policy: NetworkPolicy | None = None
+    sandbox_backend: str | None = None
+    security_alerts_count: int = 0
+    blocked_actions_count: int = 0
     started_at: str
     finished_at: str | None = None
 

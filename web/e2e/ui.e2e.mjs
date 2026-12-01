@@ -103,7 +103,9 @@ while i < len(args):
     else:
         i += 1
 
-state_dir = Path(${JSON.stringify(mockCliStateDir)})
+# Persist mock session state in the run's artifact dir (RW + stable across turns inside bwrap)
+state_dir = Path(os.environ.get("AGENT_HUB_ARTIFACT_DIR") or ${JSON.stringify(mockCliStateDir)}) / ".mock-session"
+state_dir.mkdir(parents=True, exist_ok=True)
 if conv_id is None:
     conv_id = "conv-e2e-ctx-999"
     (state_dir / f"{conv_id}.json").write_text(json.dumps({"turn1": prompt}), encoding="utf-8")
@@ -113,7 +115,13 @@ if conv_id is None:
     print(json.dumps({"event": "step_update", "step_update": {"conversation_id": conv_id, "step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": "I read the repo. Should I write a security summary file? Please confirm.", "duration_seconds": 0.1, "usage": {"input_tokens": 320, "output_tokens": 28, "total_tokens": 348}}}), flush=True)
     print(json.dumps({"event": "result", "result": {"conversation_id": conv_id, "status": "SUCCESS", "response": "I read the repo. Should I write a security summary file? Please confirm.", "duration_seconds": 0.15, "num_turns": 1, "usage": {"input_tokens": 320, "output_tokens": 28, "total_tokens": 348}}}), flush=True)
 else:
-    prev = json.loads((state_dir / f"{conv_id}.json").read_text(encoding="utf-8"))
+    state_file = state_dir / f"{conv_id}.json"
+    prev = json.loads(state_file.read_text(encoding="utf-8"))
+    try:
+        state_file.unlink(missing_ok=True)
+        state_dir.rmdir()
+    except OSError:
+        pass
     remembered = "sec-audit" in prev.get("turn1", "")
     Path("e2e-agent-note.md").write_text(f"Confirmed: {prompt}\\n", encoding="utf-8")
     art_dir = os.environ.get("AGENT_HUB_ARTIFACT_DIR")
@@ -406,7 +414,9 @@ engines:
 
     // Wait for run completion in RunDetailView
     await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
-    const logContent = await page.locator("pre").first().innerText();
+    // Live log may finish rendering slightly after the status badge flips
+    await page.locator("pre", { hasText: "Starting demo scan" }).first().waitFor({ timeout: 10000 });
+    const logContent = await page.locator("pre", { hasText: "Starting demo scan" }).first().innerText();
     assert.match(logContent, /Starting demo scan/);
     assert.match(logContent, /\[agent-hub\] Run finished: status=succeeded/);
     assert.match(logContent, /\[REDACTED\]/);
@@ -590,12 +600,46 @@ engines:
     await page.getByText("delta-second-root").first().waitFor({ timeout: 10000 });
     console.log("✓ Flow 14: Multi-folder workspace setup, live persistence & rescan verified");
 
+    // 15. Security Profile (Safe Sandbox), OS Interactions & Data Shared Provenance Tabs
+    await page.locator("aside").getByRole("button", { name: /^Runs/i }).click();
+    // Open the multi-turn skill run from Flow 12 (which ran under Safe Sandbox)
+    await page.locator("button", { hasText: "sec-audit" }).first().click();
+    await page.getByRole("button", { name: /OS Interactions/i }).click();
+    await page.getByRole("button", { name: "Processes", exact: true }).waitFor();
+    await page.getByText("Files Read").first().waitFor();
+    // Real bwrap backend should be reflected in the security scorecard when available
+    await snap("18-os-interactions.png");
+    await page.getByRole("button", { name: /Data Shared/i }).click();
+    await page.getByText("Data-Sharing Provenance Ledger").waitFor();
+    await page.getByText("Shared WITH Agent (Inbound Context & Access)").waitFor();
+    await page.getByText("Produced BY Agent (Outputs, Mutations & Network Egress)").waitFor();
+    await page.getByText(/host env vars scrubbed \/ withheld/i).first().waitFor();
+    await snap("19-data-shared.png");
+    console.log("✓ Flow 15: Safe Sandbox security scorecard, OS Interactions & Data Shared provenance UI verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 14 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 15 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
+    if (failedRequests.length) console.error("Failed requests:", failedRequests);
+    if (consoleErrors.length) console.error("Console errors:", consoleErrors);
+    try {
+      const runsRes = await fetch(`${BASE_URL}/api/runs?limit=5`);
+      if (runsRes.ok) {
+        const runsJson = await runsRes.json();
+        const runsList = Array.isArray(runsJson) ? runsJson : runsJson.runs || [];
+        console.error("Latest runs:", JSON.stringify(runsList.map((r) => ({ id: r.id, asset: r.asset_name, status: r.status, err: r.error_message }))));
+        const latest = runsList[0];
+        if (latest) {
+          const logRes = await fetch(`${BASE_URL}/api/runs/${latest.id}/log`);
+          if (logRes.ok) console.error("Latest run log tail:\n", (await logRes.text()).slice(-2000));
+        }
+      }
+    } catch {
+      // ignore
+    }
     if (serverStderr) console.error("Server stderr:\n", serverStderr);
     process.exitCode = 1;
   } finally {

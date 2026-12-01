@@ -83,6 +83,11 @@ CREATE TABLE IF NOT EXISTS runs (
   awaiting_input_prompt TEXT,
   total_tokens INTEGER,
   total_cost_usd REAL,
+  security_profile TEXT NOT NULL DEFAULT 'monitored',
+  network_policy TEXT,
+  sandbox_backend TEXT,
+  security_alerts_count INTEGER NOT NULL DEFAULT 0,
+  blocked_actions_count INTEGER NOT NULL DEFAULT 0,
   started_at TEXT NOT NULL,
   finished_at TEXT
 );
@@ -174,6 +179,22 @@ class HubDatabase:
             await self._conn.execute("ALTER TABLE runs ADD COLUMN total_tokens INTEGER")
         if "total_cost_usd" not in run_cols:
             await self._conn.execute("ALTER TABLE runs ADD COLUMN total_cost_usd REAL")
+        if "security_profile" not in run_cols:
+            await self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN security_profile TEXT NOT NULL DEFAULT 'monitored'"
+            )
+        if "network_policy" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN network_policy TEXT")
+        if "sandbox_backend" not in run_cols:
+            await self._conn.execute("ALTER TABLE runs ADD COLUMN sandbox_backend TEXT")
+        if "security_alerts_count" not in run_cols:
+            await self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN security_alerts_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "blocked_actions_count" not in run_cols:
+            await self._conn.execute(
+                "ALTER TABLE runs ADD COLUMN blocked_actions_count INTEGER NOT NULL DEFAULT 0"
+            )
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -427,8 +448,10 @@ class HubDatabase:
               isolation_mode, worktree_path, worktree_branch, exec_mode, status,
               command_argv_json, inputs_json, env_profile, exit_code, log_path,
               artifact_dir, langfuse_url, session_id, turn_count, awaiting_input_prompt,
-              total_tokens, total_cost_usd, started_at, finished_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              total_tokens, total_cost_usd, security_profile, network_policy,
+              sandbox_backend, security_alerts_count, blocked_actions_count,
+              started_at, finished_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run.id,
@@ -455,6 +478,11 @@ class HubDatabase:
                 run.awaiting_input_prompt,
                 run.total_tokens,
                 run.total_cost_usd,
+                run.security_profile,
+                run.network_policy,
+                run.sandbox_backend,
+                run.security_alerts_count,
+                run.blocked_actions_count,
                 run.started_at,
                 run.finished_at,
             ),
@@ -478,6 +506,11 @@ class HubDatabase:
         clear_awaiting_input_prompt: bool = False,
         total_tokens: int | None = None,
         total_cost_usd: float | None = None,
+        security_profile: str | None = None,
+        network_policy: str | None = None,
+        sandbox_backend: str | None = None,
+        security_alerts_count: int | None = None,
+        blocked_actions_count: int | None = None,
         command_argv: list[str] | None = None,
     ) -> None:
         updates: list[str] = []
@@ -519,6 +552,21 @@ class HubDatabase:
         if total_cost_usd is not None:
             updates.append("total_cost_usd = ?")
             params.append(total_cost_usd)
+        if security_profile is not None:
+            updates.append("security_profile = ?")
+            params.append(security_profile)
+        if network_policy is not None:
+            updates.append("network_policy = ?")
+            params.append(network_policy)
+        if sandbox_backend is not None:
+            updates.append("sandbox_backend = ?")
+            params.append(sandbox_backend)
+        if security_alerts_count is not None:
+            updates.append("security_alerts_count = ?")
+            params.append(security_alerts_count)
+        if blocked_actions_count is not None:
+            updates.append("blocked_actions_count = ?")
+            params.append(blocked_actions_count)
         if command_argv is not None:
             updates.append("command_argv_json = ?")
             params.append(json.dumps(command_argv))
@@ -554,6 +602,11 @@ class HubDatabase:
             awaiting_input_prompt=r["awaiting_input_prompt"],
             total_tokens=r["total_tokens"],
             total_cost_usd=r["total_cost_usd"],
+            security_profile=r["security_profile"] or "monitored",
+            network_policy=r["network_policy"],
+            sandbox_backend=r["sandbox_backend"],
+            security_alerts_count=int(r["security_alerts_count"] or 0),
+            blocked_actions_count=int(r["blocked_actions_count"] or 0),
             started_at=r["started_at"],
             finished_at=r["finished_at"],
         )

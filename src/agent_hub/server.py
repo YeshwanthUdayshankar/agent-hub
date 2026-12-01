@@ -46,8 +46,10 @@ from agent_hub.models import (
     WorkspaceRootsUpdateRequest,
 )
 from agent_hub.runner.adapters import detect_coding_clis
+from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
 from agent_hub.runner.orchestrator import RunOrchestrator
+from agent_hub.runner.sandbox import detect_security_capabilities
 from agent_hub.scanner import WorkspaceWatcher, scan_workspace
 from agent_hub.scheduler import CronSchedule, ScheduleRunner, compute_next_run_iso, local_now
 from agent_hub.service import get_service_status
@@ -636,12 +638,107 @@ def create_app(config: HubConfig) -> FastAPI:
         content = lp.read_text(encoding="utf-8", errors="replace") if lp.is_file() else ""
         return PlainTextResponse(content)
 
+    @app.get("/api/security/capabilities")
+    async def get_security_capabilities():
+        return detect_security_capabilities()
+
     @app.get("/api/runs/{run_id}/events")
     async def get_run_events(run_id: str):
         run = await db.get_run(run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return orchestrator.read_events(run)
+
+    @app.get("/api/runs/{run_id}/os-audit")
+    async def get_run_os_audit(
+        run_id: str,
+        category: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        include_system: bool = Query(default=False),
+        download: bool = Query(default=False),
+    ):
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        summary, events = orchestrator.read_os_audit(
+            run, category=category, severity=severity, include_system=include_system
+        )
+        payload = {
+            "run_id": run.id,
+            "security_profile": run.security_profile,
+            "sandbox_backend": run.sandbox_backend,
+            "network_policy": run.network_policy,
+            "summary": summary.model_dump(),
+            "alerts": [e.model_dump() for e in events if e.severity in ("warning", "high")],
+            "events": [e.model_dump() for e in events],
+        }
+        if download:
+            import json as _json
+
+            return Response(
+                content=_json.dumps(payload, indent=2),
+                media_type="application/json",
+                headers={"Content-Disposition": f'attachment; filename="{run_id}-os-audit.json"'},
+            )
+        return payload
+
+    @app.get("/api/runs/{run_id}/data-shared")
+    async def get_run_data_shared(run_id: str, download: bool = Query(default=False)):
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        data = await orchestrator.get_data_shared(run)
+        if download:
+            import json as _json
+
+            return Response(
+                content=_json.dumps(data, indent=2),
+                media_type="application/json",
+                headers={"Content-Disposition": f'attachment; filename="{run_id}-data-shared.json"'},
+            )
+        return data
+
+    @app.get("/api/runs/{run_id}/audit-report")
+    async def get_run_audit_report(
+        run_id: str,
+        fmt: str = Query(default="md", alias="format"),
+        download: bool = Query(default=True),
+    ):
+        run = await db.get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        data_shared = await orchestrator.get_data_shared(run)
+        summary, events = orchestrator.read_os_audit(run, include_system=False)
+        if fmt == "json":
+            import json as _json
+
+            bundle = {
+                "run": run.model_dump(),
+                "os_audit": {"summary": summary.model_dump(), "events": [e.model_dump() for e in events]},
+                "data_shared": data_shared,
+            }
+            headers = (
+                {"Content-Disposition": f'attachment; filename="{run_id}-audit-report.json"'}
+                if download
+                else {}
+            )
+            return Response(
+                content=_json.dumps(bundle, indent=2),
+                media_type="application/json",
+                headers=headers,
+            )
+        md = render_audit_report_markdown(
+            run,
+            data_shared=data_shared,
+            os_summary=summary.model_dump(),
+            os_events=[e.model_dump() for e in events],
+        )
+        headers = (
+            {"Content-Disposition": f'attachment; filename="{run_id}-audit-report.md"'}
+            if download
+            else {}
+        )
+        return PlainTextResponse(md, headers=headers)
 
     @app.post("/api/runs/{run_id}/input")
     async def post_run_input(run_id: str, req: RunInputRequest):
