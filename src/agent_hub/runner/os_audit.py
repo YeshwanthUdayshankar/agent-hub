@@ -101,10 +101,12 @@ class OsAuditCollector:
         redactor: SecretRedactor,
         start_seq: int = 1,
         runtime_dirs: list[Path] | None = None,
+        worktree_dir: Path | None = None,
     ) -> None:
         self.audit_path = audit_path
         self.summary_path = summary_path
         self.work_dir = work_dir.resolve()
+        self.worktree_dir = worktree_dir.resolve() if worktree_dir is not None else None
         self.target_path = target_path.resolve()
         self.artifact_dir = artifact_dir.resolve()
         self.extra_ro_dirs = [d.resolve() for d in extra_ro_dirs]
@@ -136,6 +138,8 @@ class OsAuditCollector:
                 p = Path(raw_path)
         s = str(p)
         if p == self.work_dir or self.work_dir in p.parents:
+            return "worktree", False
+        if self.worktree_dir is not None and (p == self.worktree_dir or self.worktree_dir in p.parents):
             return "worktree", False
         if p == self.artifact_dir or self.artifact_dir in p.parents:
             return "artifact", False

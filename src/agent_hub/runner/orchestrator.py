@@ -799,6 +799,7 @@ class RunOrchestrator:
                 audit_path=run_dir / "os_audit.jsonl",
                 summary_path=run_dir / "os_audit_summary.json",
                 work_dir=cwd,
+                worktree_dir=wt_path,
                 target_path=target_path,
                 artifact_dir=artifact_dir,
                 extra_ro_dirs=ro_dirs,
