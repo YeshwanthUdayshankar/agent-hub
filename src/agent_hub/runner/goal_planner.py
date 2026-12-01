@@ -34,9 +34,11 @@ def compute_dedup_key(
     assigned_asset_id: str | None,
     cli_command: str | None,
     run_mode: str,
+    phase: int = 1,
 ) -> str:
     raw = "|".join(
         [
+            f"p{phase}",
             (target_repo_id or "workspace").strip().lower(),
             anchor.strip().lower(),
             (assigned_asset_id or cli_command or "agent").strip().lower(),
@@ -344,7 +346,11 @@ def _build_dual_graph_snapshot(
         )
     return {
         "goal_id": campaign.id,
+        "phase": campaign.phase,
+        "parent_campaign_id": campaign.parent_campaign_id,
         "goal_prompt": campaign.goal_prompt,
+        "prior_goal_history": campaign.goal_history[-10:],
+        "previous_report_excerpt": (campaign.final_report_md or "")[:1800],
         "scope_policy": {
             "target_repo_ids": campaign.target_repo_ids,
             "allow_edits": campaign.allow_edits,
@@ -356,6 +362,7 @@ def _build_dual_graph_snapshot(
             {
                 "id": it.id,
                 "seq": it.seq,
+                "phase": it.phase,
                 "title": it.title,
                 "anchor": it.anchor,
                 "assigned_asset_id": it.assigned_asset_id,
@@ -470,6 +477,13 @@ def generate_goal_plan(
     )
 
     user_parts = [f"Dual-Graph State & Capability Catalog:\n{json.dumps(snapshot, indent=2)}"]
+    if campaign.phase > 1 or campaign.parent_campaign_id or existing_facts:
+        user_parts.append(
+            f"CONTINUATION CONTEXT (Phase {campaign.phase}): This goal continues from saved campaign state "
+            f"({len(existing_intents or [])} prior step(s), {len(existing_facts or [])} saved Knowledge Graph fact(s)). "
+            "Leverage the verified facts, prior execution outcomes, and sibling traces — do NOT redundantly repeat "
+            "completed steps unless re-verification is needed. Propose ONLY the new steps required for the current `goal_prompt`."
+        )
     if revision_feedback:
         user_parts.append(
             f"User requested a PLAN REVISION with this feedback:\n{revision_feedback}\n"
@@ -649,6 +663,89 @@ def _build_fallback_report(
     for f in facts:
         lines.append(f"- `[{f.kind}]` **{f.title}** (`{f.anchor}`): {f.detail[:260]}")
     return "\n".join(lines) + "\n"
+
+
+def render_execution_plan_markdown(
+    campaign: GoalCampaignRecord,
+    intents: list[GoalIntentRecord],
+    facts: list[GoalFactRecord],
+    worktree_diffs: list[dict[str, Any]] | None = None,
+) -> str:
+    """Render a complete, portable Markdown document of the campaign state, execution plan, and facts."""
+    lines = [
+        f"# Goal Campaign: {campaign.title}",
+        "",
+        f"- **Campaign ID:** `{campaign.id}`",
+        f"- **Status:** `{campaign.status}`",
+        f"- **Current Phase:** `Phase {campaign.phase}`",
+        f"- **Security Profile:** `{campaign.security_profile}`",
+        f"- **Allow Edits:** `{campaign.allow_edits}`",
+        f"- **Total Tokens:** `{campaign.total_tokens}`",
+        f"- **Updated At:** `{campaign.updated_at}`",
+    ]
+    if campaign.parent_campaign_id:
+        lines.append(f"- **Continued From:** `{campaign.parent_campaign_id}`")
+    lines.extend(["", "## Current Goal", "", campaign.goal_prompt, ""])
+    if campaign.planner_summary:
+        lines.extend(["### Strategist Planner Summary", "", campaign.planner_summary, ""])
+
+    if campaign.goal_history:
+        lines.extend(["## Previous Goal Phases", ""])
+        for h in campaign.goal_history:
+            lines.append(
+                f"### Phase {h.get('phase', '?')} — `{h.get('status', 'saved')}` ({h.get('saved_at', '')})"
+            )
+            lines.append(f"> {h.get('goal_prompt', '')}")
+            if h.get("planner_summary"):
+                lines.append(f"\n_Plan:_ {h['planner_summary']}")
+            lines.append(
+                f"\n_Completed:_ {h.get('intents_completed', 0)}/{h.get('intents_total', 0)} steps · "
+                f"{h.get('facts_count', 0)} facts"
+            )
+            lines.append("")
+
+    lines.extend([f"## Execution Plan ({len(intents)} step(s))", ""])
+    for it in intents:
+        workspace_lbl = it.target_repo_name or "Isolated Workspace"
+        deps_lbl = f" · depends_on: {', '.join(it.depends_on)}" if it.depends_on else ""
+        lines.append(
+            f"### #{it.seq} [Phase {it.phase}] {it.title} — `{it.status}`"
+        )
+        lines.append(
+            f"- **Capability:** `{it.assigned_asset_name}` (`{it.run_mode}`) · **Workspace:** `{workspace_lbl}` · "
+            f"**Anchor:** `{it.anchor}` · **Edits:** `{it.allow_edits}`{deps_lbl}"
+        )
+        lines.append(f"- **Objective:** {it.objective}")
+        if it.run_id:
+            lines.append(f"- **Worker Run ID:** `{it.run_id}`")
+        if it.result_summary:
+            lines.append(f"- **Outcome:** {it.result_summary}")
+        lines.append("")
+
+    lines.extend([f"## Knowledge Graph Facts ({len(facts)})", ""])
+    if not facts:
+        lines.append("_No facts recorded yet._\n")
+    else:
+        for f in facts:
+            lines.append(
+                f"- **`[{f.kind}]` {f.title}** (`{f.anchor}`, `{f.id}`): {f.detail.strip()}"
+            )
+        lines.append("")
+
+    if worktree_diffs:
+        lines.extend(["## Campaign Worktree Changes", ""])
+        for d in worktree_diffs:
+            files = d.get("files") or []
+            lines.append(
+                f"- **{d.get('repo_name', d.get('repo_id'))}** (`{d.get('branch') or 'worktree'}`): "
+                f"{len(files)} changed file(s)" + (f" — {', '.join(files[:15])}" if files else "")
+            )
+        lines.append("")
+
+    if campaign.final_report_md:
+        lines.extend(["## Synthesized Final Report", "", campaign.final_report_md.strip(), ""])
+
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def distill_worker_run_to_facts(

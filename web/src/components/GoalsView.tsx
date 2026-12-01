@@ -89,6 +89,7 @@ export function GoalsView({
 }: Props) {
   const [goalPrompt, setGoalPrompt] = useState("");
   const [title, setTitle] = useState("");
+  const [parentCampaignId, setParentCampaignId] = useState("");
   const [securityProfile, setSecurityProfile] = useState<SecurityProfile>("safe_sandbox");
   const [envProfile, setEnvProfile] = useState("");
   const [allowEdits, setAllowEdits] = useState(true);
@@ -116,6 +117,7 @@ export function GoalsView({
       const created = await api.createGoal({
         title: title.trim(),
         goal_prompt: goalPrompt.trim(),
+        parent_campaign_id: parentCampaignId || null,
         brain_pool: selectedBrains,
         env_profile: envProfile || null,
         security_profile: securityProfile,
@@ -126,6 +128,7 @@ export function GoalsView({
       });
       setGoalPrompt("");
       setTitle("");
+      setParentCampaignId("");
       onRefresh();
       onSelectGoal(created.id);
     } catch (e) {
@@ -331,7 +334,28 @@ export function GoalsView({
             </div>
           </div>
 
-          <div className="flex items-center justify-end pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            {goals.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-[11px] font-medium text-slate-400">
+                  Carry Forward Saved State:
+                </label>
+                <select
+                  value={parentCampaignId}
+                  onChange={(e) => setParentCampaignId(e.target.value)}
+                  className="max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] text-slate-200"
+                >
+                  <option value="">Start fresh (no prior state)</option>
+                  {goals.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.title} (P{g.phase || 1} · {g.facts_count} facts · {g.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div />
+            )}
             <button
               type="button"
               disabled={submitting}
@@ -387,6 +411,16 @@ export function GoalsView({
                           {g.status === "planning" && <Clock className="h-3 w-3" />}
                           {goalStatusLabel(g.status)}
                         </span>
+                        {(g.phase || 1) > 1 && (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                            Phase {g.phase}
+                          </span>
+                        )}
+                        {g.parent_campaign_id && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                            continued
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 line-clamp-2 text-xs text-slate-400">{g.goal_prompt}</p>
                     </div>

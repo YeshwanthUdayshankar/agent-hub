@@ -35,6 +35,8 @@ from agent_hub.models import (
     DirectoryBrowseItem,
     DirectoryBrowseResponse,
     GoalApproveRequest,
+    GoalCheckpointRequest,
+    GoalContinueRequest,
     GoalCreateRequest,
     GoalDetailResponse,
     GoalIntentUpdateRequest,
@@ -127,6 +129,7 @@ def create_app(config: HubConfig) -> FastAPI:
     async def lifespan(_app: FastAPI):
         await db.connect()
         await orchestrator.reconcile_orphaned_runs()
+        await goal_orchestrator.recover_interrupted_campaigns()
         await do_scan()
         await restart_watcher()
         scheduler.start()
@@ -1066,6 +1069,8 @@ def create_app(config: HubConfig) -> FastAPI:
     async def create_goal(req: GoalCreateRequest):
         try:
             return await goal_orchestrator.create_campaign(req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1132,6 +1137,39 @@ def create_app(config: HubConfig) -> FastAPI:
     async def cancel_goal(campaign_id: str):
         try:
             return await goal_orchestrator.cancel_campaign(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/continue")
+    async def continue_goal(campaign_id: str, req: GoalContinueRequest):
+        try:
+            return await goal_orchestrator.continue_campaign(campaign_id, req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/checkpoint")
+    async def checkpoint_goal(campaign_id: str, req: GoalCheckpointRequest | None = None):
+        try:
+            return await goal_orchestrator.save_manual_checkpoint(
+                campaign_id, label=req.label if req else ""
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/goals/{campaign_id}/state")
+    async def get_goal_state(campaign_id: str):
+        try:
+            return await goal_orchestrator.get_saved_state(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/goals/{campaign_id}/plan.md", response_class=PlainTextResponse)
+    async def get_goal_plan_md(campaign_id: str) -> PlainTextResponse:
+        try:
+            md = await goal_orchestrator.get_execution_plan_markdown(campaign_id)
+            return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

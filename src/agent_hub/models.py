@@ -538,6 +538,7 @@ GoalFactKind = Literal[
 class GoalCreateRequest(BaseModel):
     title: str = ""
     goal_prompt: str = Field(min_length=3)
+    parent_campaign_id: str | None = None
     target_repo_ids: list[str] = Field(default_factory=list)
     allowed_asset_kinds: list[str] = Field(
         default_factory=lambda: ["cli-engine", "subagent", "skill", "cli-agent"]
@@ -552,6 +553,32 @@ class GoalCreateRequest(BaseModel):
     max_intents: int = Field(default=12, ge=1, le=50)
     max_parallel_workers: int = Field(default=2, ge=1, le=6)
     max_steps_per_worker: int = Field(default=10, ge=1, le=30)
+
+
+class GoalContinueRequest(BaseModel):
+    next_goal_prompt: str = Field(min_length=3)
+    mode: Literal["append", "fork"] = "append"
+    title: str | None = None
+    allow_edits: bool | None = None
+    brain_pool: list[str] | None = None
+    security_profile: SecurityProfile | None = None
+
+
+class GoalCheckpointRequest(BaseModel):
+    label: str = ""
+
+
+class GoalCheckpointInfo(BaseModel):
+    label: str
+    phase: int = 1
+    saved_at: str
+    goal_prompt: str
+    status: str
+    intents_total: int = 0
+    intents_completed: int = 0
+    facts_count: int = 0
+    snapshot_file: str
+    plan_file: str | None = None
 
 
 class GoalIntentUpdateRequest(BaseModel):
@@ -575,6 +602,10 @@ class GoalCampaignRecord(BaseModel):
     title: str
     goal_prompt: str
     status: GoalStatus
+    phase: int = 1
+    parent_campaign_id: str | None = None
+    goal_history: list[dict[str, Any]] = Field(default_factory=list)
+    snapshot_path: str | None = None
     target_repo_ids: list[str] = Field(default_factory=list)
     allowed_asset_kinds: list[str] = Field(default_factory=list)
     brain_pool: list[str] = Field(default_factory=list)
@@ -604,6 +635,7 @@ class GoalIntentRecord(BaseModel):
     id: str
     campaign_id: str
     seq: int
+    phase: int = 1
     title: str
     objective: str
     anchor: str
@@ -667,3 +699,4 @@ class GoalDetailResponse(BaseModel):
     events: list[GoalEventRecord] = Field(default_factory=list)
     brain_pool_status: list[dict[str, Any]] = Field(default_factory=list)
     worktree_diffs: list[dict[str, Any]] = Field(default_factory=list)
+    checkpoints: list[GoalCheckpointInfo] = Field(default_factory=list)

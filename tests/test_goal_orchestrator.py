@@ -452,3 +452,92 @@ async def test_goal_orchestrator_repo_free_standalone_goal(tmp_path: Path) -> No
             assert detail["campaign"]["status"] == "succeeded", detail
             assert detail["intents"][0]["status"] == "completed"
             assert detail["worktree_diffs"] == []
+
+            # Verify automatic state.json, execution_plan.md & checkpoints persisted on disk!
+            snap_path = Path(detail["campaign"]["snapshot_path"])
+            assert snap_path.is_file()
+            plan_md_path = snap_path.parent / "execution_plan.md"
+            assert plan_md_path.is_file()
+            assert len(detail["checkpoints"]) >= 1
+
+            # Export full state JSON & portable Markdown execution plan via API
+            state_res = await client.get(f"/api/goals/{goal_id}/state")
+            assert state_res.status_code == 200
+            state_json = state_res.json()
+            assert state_json["schema_version"] == "agent-hub.goal-state.v1"
+            assert len(state_json["intents"]) >= 1
+            assert len(state_json["facts"]) >= 1
+
+            plan_res = await client.get(f"/api/goals/{goal_id}/plan.md")
+            assert plan_res.status_code == 200
+            assert "Execution Plan" in plan_res.text
+
+            # Manual named checkpoint
+            cp_res = await client.post(
+                f"/api/goals/{goal_id}/checkpoint", json={"label": "before-phase-2"}
+            )
+            assert cp_res.status_code == 200
+            assert Path(cp_res.json()["snapshot_file"]).is_file()
+
+            # Continue IN-PLACE (Phase 1 -> Phase 2) preserving all facts, plan history & traces
+            cont_res = await client.post(
+                f"/api/goals/{goal_id}/continue",
+                json={
+                    "next_goal_prompt": "Phase 2 follow-up: re-verify workspace with Tiny Lint.",
+                    "mode": "append",
+                    "allow_edits": False,
+                },
+            )
+            assert cont_res.status_code == 200, cont_res.text
+            assert cont_res.json()["phase"] == 2
+
+            for _ in range(80):
+                detail = (await client.get(f"/api/goals/{goal_id}")).json()
+                if detail["campaign"]["status"] in ("awaiting_approval", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert detail["campaign"]["status"] == "awaiting_approval", detail
+            assert detail["campaign"]["phase"] == 2
+            assert len(detail["campaign"]["goal_history"]) == 1
+            assert any(it["phase"] == 1 and it["status"] == "completed" for it in detail["intents"])
+            assert any(it["phase"] == 2 and it["status"] == "proposed" for it in detail["intents"])
+
+            # Approve & execute Phase 2
+            app2 = await client.post(f"/api/goals/{goal_id}/approve", json={})
+            assert app2.status_code == 200
+            for _ in range(100):
+                detail = (await client.get(f"/api/goals/{goal_id}")).json()
+                if detail["campaign"]["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.1)
+            assert detail["campaign"]["status"] == "succeeded", detail
+            assert all(it["status"] == "completed" for it in detail["intents"])
+            phase2_facts_count = len(detail["facts"])
+            assert phase2_facts_count >= 2
+
+            # Fork into a brand-new chained Goal Campaign seeded with all saved state & traces!
+            fork_res = await client.post(
+                f"/api/goals/{goal_id}/continue",
+                json={
+                    "next_goal_prompt": "Phase 3 forked goal: confirm workspace stays clean.",
+                    "mode": "fork",
+                    "allow_edits": False,
+                },
+            )
+            assert fork_res.status_code == 200, fork_res.text
+            forked_id = fork_res.json()["id"]
+            assert forked_id != goal_id
+            assert fork_res.json()["parent_campaign_id"] == goal_id
+
+            for _ in range(80):
+                f_detail = (await client.get(f"/api/goals/{forked_id}")).json()
+                if f_detail["campaign"]["status"] in ("awaiting_approval", "failed"):
+                    break
+                await asyncio.sleep(0.1)
+
+            assert f_detail["campaign"]["status"] == "awaiting_approval", f_detail
+            assert len(f_detail["facts"]) >= phase2_facts_count + 1
+            assert len(f_detail["campaign"]["goal_history"]) == 2
+            fork_traces = list((Path(f_detail["campaign"]["snapshot_path"]).parent / "traces").glob("parent_*.log"))
+            assert len(fork_traces) >= 1

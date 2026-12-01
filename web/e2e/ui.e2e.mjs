@@ -707,7 +707,20 @@ engines:
     await page.getByRole("button", { name: /Final Report & Diff/i }).click();
     await page.getByText("E2E Goal Achieved").first().waitFor();
     await snap("22-goals-completed.png");
-    console.log("✓ Flow 17: Goal Orchestrator (Plan -> Permission Gate -> Autonomous Execution -> Knowledge Graph -> Report) verified");
+
+    // Verify Save Snapshot + Continue with a Further Goal (Phase 1 -> Phase 2) preserves saved state & plan
+    await page.getByRole("button", { name: /Save Snapshot/i }).click();
+    await page.getByText(/Saved full state, execution plan/i).waitFor({ timeout: 10000 });
+    await page.getByText("Continue with a Further Goal").waitFor();
+    await page
+      .getByPlaceholder(/Describe your next \/ follow-up goal/i)
+      .fill("Phase 2 follow-up: confirm beta-app audit state and synthesize follow-up report.");
+    await page.getByRole("button", { name: /Save State & Plan Phase 2/i }).click();
+    await page.getByText("Phase 2").first().waitFor({ timeout: 20000 });
+    await page.getByText("Execution Plan Ready — Review Steps & Grant Permission").waitFor({ timeout: 20000 });
+    await page.getByText(/Saved Goal Phases & Checkpoints/i).waitFor({ timeout: 10000 });
+    await snap("23-goals-continue-phase2.png");
+    console.log("✓ Flow 17: Goal Orchestrator (Plan -> Permission Gate -> Autonomous Execution -> Saved State -> Continue Phase 2) verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);

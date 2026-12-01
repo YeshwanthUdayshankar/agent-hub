@@ -304,6 +304,7 @@ export const api = {
   createGoal: (payload: {
     title?: string;
     goal_prompt: string;
+    parent_campaign_id?: string | null;
     target_repo_ids?: string[];
     allowed_asset_kinds?: string[];
     brain_pool?: string[];
@@ -356,6 +357,28 @@ export const api = {
     request<GoalCampaignRecord>(`/api/goals/${campaignId}/resume`, { method: "POST" }),
   cancelGoal: (campaignId: string) =>
     request<GoalCampaignRecord>(`/api/goals/${campaignId}/cancel`, { method: "POST" }),
+  continueGoal: (
+    campaignId: string,
+    payload: {
+      next_goal_prompt: string;
+      mode?: "append" | "fork";
+      title?: string | null;
+      allow_edits?: boolean | null;
+      brain_pool?: string[] | null;
+      security_profile?: SecurityProfile | null;
+    }
+  ) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/continue`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  checkpointGoal: (campaignId: string, label?: string) =>
+    request<Record<string, unknown>>(`/api/goals/${campaignId}/checkpoint`, {
+      method: "POST",
+      body: JSON.stringify({ label: label || "" }),
+    }),
+  goalState: (campaignId: string) => request<Record<string, unknown>>(`/api/goals/${campaignId}/state`),
+  goalPlanMd: (campaignId: string) => request<string>(`/api/goals/${campaignId}/plan.md`),
   searchGoalTraces: (campaignId: string, q: string) =>
     request<GoalTraceMatch[]>(`/api/goals/${campaignId}/traces/search?q=${encodeURIComponent(q)}`),
   applyGoalWorktrees: (campaignId: string) =>

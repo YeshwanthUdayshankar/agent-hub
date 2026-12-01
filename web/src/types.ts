@@ -433,11 +433,43 @@ export type GoalFactKind =
   | "hypothesis"
   | "diff_summary";
 
+export interface GoalPhaseHistoryItem {
+  phase: number;
+  source_campaign_id?: string;
+  goal_prompt: string;
+  planner_summary?: string;
+  status: string;
+  intents_total: number;
+  intents_completed: number;
+  facts_count: number;
+  report_excerpt?: string;
+  snapshot_file?: string | null;
+  plan_file?: string | null;
+  saved_at: string;
+}
+
+export interface GoalCheckpointInfo {
+  label: string;
+  phase: number;
+  saved_at: string;
+  goal_prompt: string;
+  status: string;
+  intents_total: number;
+  intents_completed: number;
+  facts_count: number;
+  snapshot_file: string;
+  plan_file?: string | null;
+}
+
 export interface GoalCampaignRecord {
   id: string;
   title: string;
   goal_prompt: string;
   status: GoalStatus;
+  phase: number;
+  parent_campaign_id: string | null;
+  goal_history: GoalPhaseHistoryItem[];
+  snapshot_path: string | null;
   target_repo_ids: string[];
   allowed_asset_kinds: string[];
   brain_pool: string[];
@@ -467,6 +499,7 @@ export interface GoalIntentRecord {
   id: string;
   campaign_id: string;
   seq: number;
+  phase: number;
   title: string;
   objective: string;
   anchor: string;
@@ -552,4 +585,5 @@ export interface GoalDetailResponse {
   events: GoalEventRecord[];
   brain_pool_status: GoalBrainPoolItem[];
   worktree_diffs: GoalWorktreeDiff[];
+  checkpoints: GoalCheckpointInfo[];
 }

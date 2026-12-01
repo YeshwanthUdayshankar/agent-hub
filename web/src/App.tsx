@@ -602,6 +602,7 @@ export function App() {
                   setSelectedGoalId(null);
                   void refreshAll();
                 }}
+                onSelectGoal={(gid) => setSelectedGoalId(gid)}
                 onOpenRun={(runId) => {
                   setSelectedRunId(runId);
                   setSection("runs");

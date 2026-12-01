@@ -20,6 +20,10 @@ import {
   Check,
   SkipForward,
   Box,
+  Save,
+  ArrowRight,
+  GitFork,
+  History,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { GoalDetailResponse, GoalFactRecord, GoalIntentRecord, GoalTraceMatch } from "../types";
@@ -28,12 +32,13 @@ import { goalStatusLabel, goalStatusStyle } from "./GoalsView";
 interface Props {
   goalId: string;
   onBack: () => void;
+  onSelectGoal?: (goalId: string) => void;
   onOpenRun: (runId: string) => void;
 }
 
 type GoalTab = "plan" | "facts" | "timeline" | "report";
 
-export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
+export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Props) {
   const [detail, setDetail] = useState<GoalDetailResponse | null>(null);
   const [tab, setTab] = useState<GoalTab>("plan");
   const [loading, setLoading] = useState(true);
@@ -44,8 +49,12 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
   const [traceQuery, setTraceQuery] = useState("");
   const [traceResults, setTraceResults] = useState<GoalTraceMatch[] | null>(null);
   const [applyMsg, setApplyMsg] = useState<string | null>(null);
+  const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const [editingIntentId, setEditingIntentId] = useState<string | null>(null);
   const [editObjective, setEditObjective] = useState("");
+  const [nextGoalPrompt, setNextGoalPrompt] = useState("");
+  const [continueMode, setContinueMode] = useState<"append" | "fork">("append");
+  const [continueAllowEdits, setContinueAllowEdits] = useState<boolean>(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -186,6 +195,78 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
     URL.revokeObjectURL(url);
   };
 
+  const handleSaveCheckpoint = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.checkpointGoal(goalId);
+      setSnapshotMsg("Saved full state, execution plan & Knowledge Graph checkpoint to disk.");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportStateJson = async () => {
+    try {
+      const stateObj = await api.goalState(goalId);
+      const blob = new Blob([JSON.stringify(stateObj, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${goalId}-state.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleExportPlanMd = async () => {
+    try {
+      const md = await api.goalPlanMd(goalId);
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${goalId}-execution-plan.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleContinueGoal = async () => {
+    if (!nextGoalPrompt.trim()) {
+      setError("Enter the follow-up goal you want to plan and execute next.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.continueGoal(goalId, {
+        next_goal_prompt: nextGoalPrompt.trim(),
+        mode: continueMode,
+        allow_edits: continueAllowEdits,
+      });
+      setNextGoalPrompt("");
+      setSnapshotMsg(null);
+      if (continueMode === "fork" && res.id !== goalId && onSelectGoal) {
+        onSelectGoal(res.id);
+      } else {
+        setTab("plan");
+        await refresh();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading && !detail) {
     return (
       <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-xs text-slate-400">
@@ -208,8 +289,9 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
     );
   }
 
-  const { campaign, intents, facts, events, brain_pool_status, worktree_diffs } = detail;
+  const { campaign, intents, facts, events, brain_pool_status, worktree_diffs, checkpoints = [] } = detail;
   const needsApproval = campaign.status === "awaiting_approval" || campaign.status === "awaiting_replan";
+  const canContinue = ["succeeded", "failed", "paused", "cancelled"].includes(campaign.status);
   const seqById = Object.fromEntries(intents.map((i) => [i.id, i.seq]));
   const totalChanges = worktree_diffs.reduce((acc, d) => acc + d.files.length, 0);
 
@@ -235,6 +317,20 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
                 >
                   {goalStatusLabel(campaign.status)}
                 </span>
+                <span className="rounded bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] text-violet-200">
+                  Phase {campaign.phase || 1}
+                </span>
+                {campaign.parent_campaign_id && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectGoal?.(campaign.parent_campaign_id!)}
+                    className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/25"
+                    title="Open parent goal campaign"
+                  >
+                    <GitFork className="h-2.5 w-2.5" />
+                    from {campaign.parent_campaign_id}
+                  </button>
+                )}
                 <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
                   <Shield className="h-3 w-3" />
                   {campaign.security_profile.replace("_", " ")}
@@ -250,6 +346,31 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleSaveCheckpoint()}
+              title="Save full campaign state, execution plan & Knowledge Graph checkpoint to disk"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5 text-emerald-400" /> Save Snapshot
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportPlanMd()}
+              title="Download full portable Execution Plan (.md)"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <FileText className="h-3.5 w-3.5 text-sky-400" /> Plan .md
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportStateJson()}
+              title="Export complete campaign state bundle (.json)"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <Download className="h-3.5 w-3.5 text-violet-400" /> State .json
+            </button>
             {campaign.status === "running" && (
               <button
                 onClick={async () => {
@@ -320,6 +441,94 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
       {error && (
         <div className="rounded-xl border border-rose-700/60 bg-rose-950/40 px-4 py-2.5 text-xs text-rose-200">
           {error}
+        </div>
+      )}
+
+      {snapshotMsg && (
+        <div className="flex items-center justify-between rounded-xl border border-emerald-700/60 bg-emerald-950/35 px-4 py-2.5 text-xs text-emerald-200">
+          <span>{snapshotMsg}</span>
+          <button
+            type="button"
+            onClick={() => setSnapshotMsg(null)}
+            className="text-[11px] text-emerald-300/80 hover:text-emerald-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Continue with a Further Goal Panel */}
+      {canContinue && (
+        <div className="space-y-3 rounded-xl border border-violet-600/40 bg-gradient-to-br from-slate-900/90 via-slate-900/80 to-violet-950/25 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-violet-200">
+                <ArrowRight className="h-4 w-4 text-violet-400" />
+                Continue with a Further Goal
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                All state, execution plan history, {facts.length} verified Knowledge Graph fact(s), sibling worker traces,
+                and campaign worktrees are automatically saved and carried forward into your next plan.
+              </p>
+            </div>
+            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setContinueMode("append")}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  continueMode === "append"
+                    ? "bg-violet-500/20 text-violet-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Continue Here (Phase {(campaign.phase || 1) + 1})
+              </button>
+              <button
+                type="button"
+                onClick={() => setContinueMode("fork")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                  continueMode === "fork"
+                    ? "bg-sky-500/20 text-sky-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <GitFork className="h-3 w-3" />
+                Fork as New Goal
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows={2}
+            value={nextGoalPrompt}
+            onChange={(e) => setNextGoalPrompt(e.target.value)}
+            placeholder="Describe your next / follow-up goal building on the saved findings and plan above..."
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={continueAllowEdits}
+                onChange={(e) => setContinueAllowEdits(e.target.checked)}
+              />
+              <span>Allow worktree edits in next phase</span>
+            </label>
+            <button
+              type="button"
+              disabled={busy || !nextGoalPrompt.trim()}
+              onClick={() => void handleContinueGoal()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow hover:bg-violet-500 disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {busy
+                ? "Saving State & Planning..."
+                : continueMode === "fork"
+                ? "Save State & Fork Next Goal"
+                : `Save State & Plan Phase ${(campaign.phase || 1) + 1}`}
+            </button>
+          </div>
         </div>
       )}
 
@@ -432,7 +641,41 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
 
       {/* Tab 1: Action Graph (Intents) */}
       {tab === "plan" && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          {(campaign.goal_history?.length > 0 || checkpoints.length > 0) && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <History className="h-3.5 w-3.5 text-violet-400" />
+                  Saved Goal Phases &amp; Checkpoints ({checkpoints.length} snapshot{checkpoints.length === 1 ? "" : "s"} on disk)
+                </div>
+                {campaign.snapshot_path && (
+                  <span className="font-mono text-[10px] text-slate-500">state.json &amp; execution_plan.md auto-saved</span>
+                )}
+              </div>
+              {campaign.goal_history?.length > 0 && (
+                <div className="space-y-1.5">
+                  {campaign.goal_history.map((h, idx) => (
+                    <div
+                      key={`${h.phase}-${idx}`}
+                      className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-violet-300">
+                          Phase {h.phase} ({h.status}) · {h.intents_completed}/{h.intents_total} steps · {h.facts_count} facts
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {new Date(h.saved_at).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-slate-300">{h.goal_prompt}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {intents.map((it) => {
             const isEditable = it.status === "proposed" || it.status === "skipped";
             return (
@@ -456,6 +699,11 @@ export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300">
                         #{it.seq}
                       </span>
+                      {(campaign.phase || 1) > 1 && (
+                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
+                          P{it.phase || 1}
+                        </span>
+                      )}
                       <span className="text-sm font-semibold text-white">{it.title}</span>
                       <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
                         {it.status}

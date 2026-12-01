@@ -152,6 +152,10 @@ CREATE TABLE IF NOT EXISTS goal_campaigns (
   title TEXT NOT NULL,
   goal_prompt TEXT NOT NULL,
   status TEXT NOT NULL,
+  phase INTEGER NOT NULL DEFAULT 1,
+  parent_campaign_id TEXT,
+  goal_history_json TEXT NOT NULL DEFAULT '[]',
+  snapshot_path TEXT,
   target_repo_ids_json TEXT NOT NULL DEFAULT '[]',
   allowed_asset_kinds_json TEXT NOT NULL DEFAULT '[]',
   brain_pool_json TEXT NOT NULL DEFAULT '[]',
@@ -178,6 +182,7 @@ CREATE TABLE IF NOT EXISTS goal_intents (
   id TEXT PRIMARY KEY,
   campaign_id TEXT NOT NULL,
   seq INTEGER NOT NULL,
+  phase INTEGER NOT NULL DEFAULT 1,
   title TEXT NOT NULL,
   objective TEXT NOT NULL,
   anchor TEXT NOT NULL,
@@ -295,6 +300,24 @@ class HubDatabase:
             await self._conn.execute("ALTER TABLE runs ADD COLUMN brain_id TEXT")
         if "cli_command" not in run_cols:
             await self._conn.execute("ALTER TABLE runs ADD COLUMN cli_command TEXT")
+
+        goal_cur = await self._conn.execute("PRAGMA table_info(goal_campaigns)")
+        goal_cols = {r["name"] for r in await goal_cur.fetchall()}
+        if "phase" not in goal_cols:
+            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN phase INTEGER NOT NULL DEFAULT 1")
+        if "parent_campaign_id" not in goal_cols:
+            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN parent_campaign_id TEXT")
+        if "goal_history_json" not in goal_cols:
+            await self._conn.execute(
+                "ALTER TABLE goal_campaigns ADD COLUMN goal_history_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "snapshot_path" not in goal_cols:
+            await self._conn.execute("ALTER TABLE goal_campaigns ADD COLUMN snapshot_path TEXT")
+
+        intent_cur = await self._conn.execute("PRAGMA table_info(goal_intents)")
+        intent_cols = {r["name"] for r in await intent_cur.fetchall()}
+        if "phase" not in intent_cols:
+            await self._conn.execute("ALTER TABLE goal_intents ADD COLUMN phase INTEGER NOT NULL DEFAULT 1")
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -980,6 +1003,10 @@ class HubDatabase:
             title=r["title"],
             goal_prompt=r["goal_prompt"],
             status=r["status"],
+            phase=int(r["phase"] or 1) if "phase" in r.keys() else 1,
+            parent_campaign_id=r["parent_campaign_id"] if "parent_campaign_id" in r.keys() else None,
+            goal_history=json.loads(r["goal_history_json"] or "[]") if "goal_history_json" in r.keys() else [],
+            snapshot_path=r["snapshot_path"] if "snapshot_path" in r.keys() else None,
             target_repo_ids=json.loads(r["target_repo_ids_json"] or "[]"),
             allowed_asset_kinds=json.loads(r["allowed_asset_kinds_json"] or "[]"),
             brain_pool=json.loads(r["brain_pool_json"] or "[]"),
@@ -1010,6 +1037,7 @@ class HubDatabase:
             id=r["id"],
             campaign_id=r["campaign_id"],
             seq=int(r["seq"]),
+            phase=int(r["phase"] or 1) if "phase" in r.keys() else 1,
             title=r["title"],
             objective=r["objective"],
             anchor=r["anchor"],
@@ -1065,18 +1093,23 @@ class HubDatabase:
             await self.conn.execute(
                 """
                 INSERT INTO goal_campaigns (
-                  id, title, goal_prompt, status, target_repo_ids_json, allowed_asset_kinds_json,
+                  id, title, goal_prompt, status, phase, parent_campaign_id, goal_history_json, snapshot_path,
+                  target_repo_ids_json, allowed_asset_kinds_json,
                   brain_pool_json, model_override, env_profile, security_profile, network_allowlist_json,
                   allow_edits, auto_approve_adaptive, max_intents, max_parallel_workers,
                   max_steps_per_worker, campaign_worktrees_json, planner_summary, final_report_md,
                   error_message, total_tokens, created_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     g.id,
                     g.title,
                     g.goal_prompt,
                     g.status,
+                    g.phase,
+                    g.parent_campaign_id,
+                    json.dumps(g.goal_history),
+                    g.snapshot_path,
                     json.dumps(g.target_repo_ids),
                     json.dumps(g.allowed_asset_kinds),
                     json.dumps(g.brain_pool),
@@ -1136,9 +1169,16 @@ class HubDatabase:
     async def update_goal(self, campaign_id: str, **fields: Any) -> GoalCampaignRecord | None:
         col_map = {
             "title": "title",
+            "goal_prompt": "goal_prompt",
             "status": "status",
+            "phase": "phase",
+            "goal_history": "goal_history_json",
+            "snapshot_path": "snapshot_path",
             "brain_pool": "brain_pool_json",
+            "security_profile": "security_profile",
+            "allow_edits": "allow_edits",
             "auto_approve_adaptive": "auto_approve_adaptive",
+            "max_intents": "max_intents",
             "campaign_worktrees": "campaign_worktrees_json",
             "planner_summary": "planner_summary",
             "final_report_md": "final_report_md",
@@ -1153,9 +1193,9 @@ class HubDatabase:
             if key not in col_map:
                 continue
             col = col_map[key]
-            if key in ("brain_pool", "campaign_worktrees"):
+            if key in ("brain_pool", "campaign_worktrees", "goal_history"):
                 val = json.dumps(val)
-            elif key == "auto_approve_adaptive":
+            elif key in ("auto_approve_adaptive", "allow_edits"):
                 val = int(bool(val))
             updates.append(f"{col} = ?")
             params.append(val)
@@ -1180,17 +1220,18 @@ class HubDatabase:
             await self.conn.execute(
                 """
                 INSERT INTO goal_intents (
-                  id, campaign_id, seq, title, objective, anchor, dedup_key, depends_on_json,
+                  id, campaign_id, seq, phase, title, objective, anchor, dedup_key, depends_on_json,
                   assigned_asset_id, assigned_asset_name, assigned_asset_kind, cli_command,
                   companion_clis_json, run_mode, target_repo_id, target_repo_name,
                   allow_edits, is_adaptive, status, run_id, brain_used, result_summary,
                   created_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     intent.id,
                     intent.campaign_id,
                     intent.seq,
+                    intent.phase,
                     intent.title,
                     intent.objective,
                     intent.anchor,

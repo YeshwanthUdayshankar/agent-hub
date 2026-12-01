@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import shutil
 import uuid
 from dataclasses import dataclass, field
@@ -12,9 +14,12 @@ from agent_hub.db import HubDatabase
 from agent_hub.models import (
     GoalApproveRequest,
     GoalCampaignRecord,
+    GoalCheckpointInfo,
+    GoalContinueRequest,
     GoalCreateRequest,
     GoalDetailResponse,
     GoalEventRecord,
+    GoalFactRecord,
     GoalIntentRecord,
     GoalIntentUpdateRequest,
     GoalTraceMatch,
@@ -27,6 +32,7 @@ from agent_hub.runner.goal_planner import (
     distill_worker_run_to_facts,
     evaluate_graph_wakeup,
     generate_goal_plan,
+    render_execution_plan_markdown,
 )
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import ModelPool, resolve_brain_pool
@@ -95,7 +101,165 @@ class GoalOrchestrator:
         d.mkdir(parents=True, exist_ok=True)
         (d / "traces").mkdir(parents=True, exist_ok=True)
         (d / "workspace").mkdir(parents=True, exist_ok=True)
+        (d / "checkpoints").mkdir(parents=True, exist_ok=True)
         return d
+
+    async def recover_interrupted_campaigns(self) -> int:
+        """On server startup, cleanly pause any campaign interrupted mid-run/planning and persist a recovery snapshot."""
+        recovered = 0
+        campaigns = await self.db.list_goals(limit=500)
+        for c in campaigns:
+            if c.status in ("running", "planning") and c.id not in self._active:
+                intents = await self.db.list_goal_intents(c.id)
+                for it in intents:
+                    if it.status in ("queued", "running"):
+                        await self.db.update_goal_intent(it.id, status="approved")
+                await self.db.update_goal(c.id, status="paused", updated_at=utc_now_iso())
+                await self._emit_event(
+                    c.id,
+                    "planner",
+                    "Recovered interrupted campaign after server restart",
+                    "State and execution plan preserved; click Resume or Continue with a Further Goal when ready.",
+                )
+                await self._save_campaign_snapshot(c.id, checkpoint_label=f"phase-{c.phase}-recovered")
+                recovered += 1
+        return recovered
+
+    def _compute_worktree_diffs(self, campaign: GoalCampaignRecord) -> list[dict[str, Any]]:
+        diffs: list[dict[str, Any]] = []
+        for rid, wt in campaign.campaign_worktrees.items():
+            wt_p = Path(wt["worktree_path"])
+            if wt_p.is_dir():
+                try:
+                    dinfo = get_worktree_diff(campaign.id, wt_p, wt.get("worktree_branch"))
+                    diffs.append(
+                        {
+                            "repo_id": rid,
+                            "repo_name": wt.get("repo_name", rid),
+                            "branch": wt.get("worktree_branch"),
+                            "has_changes": dinfo.has_changes,
+                            "files": dinfo.files,
+                            "diff": dinfo.diff,
+                        }
+                    )
+                except Exception:
+                    pass
+        return diffs
+
+    async def _build_state_bundle(self, campaign_id: str) -> tuple[dict[str, Any], str]:
+        campaign = await self.db.get_goal(campaign_id)
+        if campaign is None:
+            raise FileNotFoundError(f"Goal campaign not found: {campaign_id}")
+        intents = await self.db.list_goal_intents(campaign_id)
+        facts = await self.db.list_goal_facts(campaign_id)
+        events = await self.db.list_goal_events(campaign_id)
+        act = self._active.get(campaign_id)
+        if act is not None:
+            pool_status = act.pool.status_snapshot()
+        else:
+            pool, _ = await self._build_pool_for_campaign(campaign)
+            pool_status = pool.status_snapshot()
+        diffs = self._compute_worktree_diffs(campaign)
+        saved_at = utc_now_iso()
+        plan_md = render_execution_plan_markdown(campaign, intents, facts, diffs)
+        bundle: dict[str, Any] = {
+            "schema_version": "agent-hub.goal-state.v1",
+            "saved_at": saved_at,
+            "campaign": campaign.model_dump(),
+            "intents": [it.model_dump() for it in intents],
+            "facts": [f.model_dump() for f in facts],
+            "events": [ev.model_dump() for ev in events],
+            "brain_pool_status": pool_status,
+            "worktree_diffs": diffs,
+            "execution_plan_md": plan_md,
+        }
+        return bundle, plan_md
+
+    async def _save_campaign_snapshot(
+        self,
+        campaign_id: str,
+        *,
+        checkpoint_label: str | None = None,
+    ) -> GoalCheckpointInfo | None:
+        """Persist live state.json + execution_plan.md (and optional immutable checkpoint copy) on disk."""
+        try:
+            bundle, plan_md = await self._build_state_bundle(campaign_id)
+        except FileNotFoundError:
+            return None
+        cdir = self._campaign_dir(campaign_id)
+        state_file = cdir / "state.json"
+        plan_file = cdir / "execution_plan.md"
+        state_file.write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+        plan_file.write_text(plan_md, encoding="utf-8")
+
+        camp_dict = bundle["campaign"]
+        if camp_dict.get("snapshot_path") != str(state_file):
+            await self.db.update_goal(campaign_id, snapshot_path=str(state_file))
+
+        if checkpoint_label:
+            safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", checkpoint_label.strip()).strip("-") or "snapshot"
+            ts_tag = utc_now_iso().replace(":", "").replace("-", "").split(".")[0]
+            base_name = f"{ts_tag}_{safe}"
+            cp_json = cdir / "checkpoints" / f"{base_name}.json"
+            cp_md = cdir / "checkpoints" / f"{base_name}-plan.md"
+            cp_meta = {
+                "label": checkpoint_label.strip() or safe,
+                "phase": int(camp_dict.get("phase") or 1),
+                "saved_at": bundle["saved_at"],
+                "goal_prompt": str(camp_dict.get("goal_prompt") or ""),
+                "status": str(camp_dict.get("status") or ""),
+                "intents_total": int(camp_dict.get("intents_total") or 0),
+                "intents_completed": int(camp_dict.get("intents_completed") or 0),
+                "facts_count": int(camp_dict.get("facts_count") or 0),
+                "snapshot_file": str(cp_json),
+                "plan_file": str(cp_md),
+            }
+            cp_payload = {**bundle, "checkpoint": cp_meta}
+            cp_json.write_text(json.dumps(cp_payload, indent=2), encoding="utf-8")
+            cp_md.write_text(plan_md, encoding="utf-8")
+            return GoalCheckpointInfo(**cp_meta)
+        return None
+
+    def list_checkpoints(self, campaign_id: str) -> list[GoalCheckpointInfo]:
+        cp_dir = (self.config.runs_dir / "goals" / campaign_id / "checkpoints").resolve()
+        if not cp_dir.is_dir():
+            return []
+        out: list[GoalCheckpointInfo] = []
+        for p in sorted(cp_dir.glob("*.json")):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                meta = raw.get("checkpoint")
+                if isinstance(meta, dict):
+                    out.append(GoalCheckpointInfo(**meta))
+            except Exception:
+                continue
+        return out
+
+    async def save_manual_checkpoint(self, campaign_id: str, label: str = "") -> GoalCheckpointInfo:
+        campaign = await self.db.get_goal(campaign_id)
+        if campaign is None:
+            raise FileNotFoundError(f"Goal campaign not found: {campaign_id}")
+        clean_label = label.strip() or f"phase-{campaign.phase}-checkpoint"
+        cp = await self._save_campaign_snapshot(campaign_id, checkpoint_label=clean_label)
+        assert cp is not None
+        await self._emit_event(
+            campaign_id,
+            "planner",
+            f"Saved campaign state checkpoint: {cp.label}",
+            f"Persisted full execution plan ({cp.intents_completed}/{cp.intents_total} steps) & {cp.facts_count} fact(s).",
+            {"checkpoint": cp.model_dump()},
+        )
+        return cp
+
+    async def get_saved_state(self, campaign_id: str) -> dict[str, Any]:
+        bundle, _ = await self._build_state_bundle(campaign_id)
+        await self._save_campaign_snapshot(campaign_id)
+        return bundle
+
+    async def get_execution_plan_markdown(self, campaign_id: str) -> str:
+        _, plan_md = await self._build_state_bundle(campaign_id)
+        await self._save_campaign_snapshot(campaign_id)
+        return plan_md
 
     def subscribe(self, campaign_id: str) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
@@ -192,6 +356,7 @@ class GoalOrchestrator:
                 spec.assigned_asset_id,
                 spec.cli_command,
                 spec.run_mode,
+                phase=campaign.phase,
             )
             if is_adaptive and dkey in existing_dedups:
                 continue
@@ -207,6 +372,7 @@ class GoalOrchestrator:
                 id=intent_id,
                 campaign_id=campaign.id,
                 seq=next_seq,
+                phase=campaign.phase,
                 title=spec.title,
                 objective=spec.objective,
                 anchor=spec.anchor,
@@ -234,14 +400,45 @@ class GoalOrchestrator:
         all_repos = {r.id: r for r in await self.db.list_repos()}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
 
+        parent: GoalCampaignRecord | None = None
+        parent_facts: list[GoalFactRecord] = []
+        parent_intents: list[GoalIntentRecord] = []
+        inherited_history: list[dict[str, Any]] = []
+        if req.parent_campaign_id:
+            parent = await self.db.get_goal(req.parent_campaign_id)
+            if parent is None:
+                raise FileNotFoundError(f"Parent goal campaign not found: {req.parent_campaign_id}")
+            parent_facts = await self.db.list_goal_facts(parent.id)
+            parent_intents = await self.db.list_goal_intents(parent.id)
+            inherited_history = list(parent.goal_history)
+            inherited_history.append(
+                {
+                    "phase": parent.phase,
+                    "source_campaign_id": parent.id,
+                    "goal_prompt": parent.goal_prompt,
+                    "planner_summary": parent.planner_summary,
+                    "status": parent.status,
+                    "intents_total": len(parent_intents),
+                    "intents_completed": sum(1 for i in parent_intents if i.status == "completed"),
+                    "facts_count": len(parent_facts),
+                    "report_excerpt": (parent.final_report_md or "")[:800],
+                    "saved_at": parent.updated_at,
+                }
+            )
+
         campaign_id = f"goal_{uuid.uuid4().hex[:10]}"
         now = utc_now_iso()
         title = req.title.strip() or req.goal_prompt.strip().splitlines()[0][:72]
+        cdir = self._campaign_dir(campaign_id)
         rec = GoalCampaignRecord(
             id=campaign_id,
             title=title,
             goal_prompt=req.goal_prompt.strip(),
             status="planning",
+            phase=1,
+            parent_campaign_id=parent.id if parent else None,
+            goal_history=inherited_history,
+            snapshot_path=str(cdir / "state.json"),
             target_repo_ids=valid_repo_ids,
             allowed_asset_kinds=list(req.allowed_asset_kinds),
             brain_pool=list(req.brain_pool),
@@ -258,18 +455,201 @@ class GoalOrchestrator:
             updated_at=now,
         )
         await self.db.create_goal(rec)
+
+        # Carry forward saved Knowledge Graph facts, traces, and workspace files from parent campaign
+        inherited_traces = 0
+        if parent is not None:
+            for pf in parent_facts:
+                await self.db.add_goal_fact(
+                    GoalFactRecord(
+                        id=f"fact_{uuid.uuid4().hex[:8]}",
+                        campaign_id=campaign_id,
+                        source_intent_id=None,
+                        source_run_id=pf.source_run_id,
+                        anchor=pf.anchor,
+                        kind=pf.kind,
+                        confidence=pf.confidence,
+                        title=pf.title,
+                        detail=pf.detail,
+                        evidence_ref=pf.evidence_ref or f"inherited:{parent.id}",
+                        created_at=now,
+                    )
+                )
+            plan_lines = [
+                f"#{it.seq} {it.title} ({it.status}): {it.result_summary or it.objective}"
+                for it in parent_intents
+            ]
+            summary_detail = "\n".join(
+                [
+                    f"Prior Goal ({parent.id}): {parent.goal_prompt}",
+                    "Prior Execution Plan:",
+                    *(plan_lines[:15] or ["(no steps)"]),
+                    *(
+                        ["", "Prior Report Excerpt:", parent.final_report_md[:900]]
+                        if parent.final_report_md
+                        else []
+                    ),
+                ]
+            )
+            await self.db.add_goal_fact(
+                GoalFactRecord(
+                    id=f"fact_{uuid.uuid4().hex[:8]}",
+                    campaign_id=campaign_id,
+                    anchor=f"lineage:{parent.id}",
+                    kind="verified_fact",
+                    confidence="high",
+                    title=f"Carried forward saved state from '{parent.title}'",
+                    detail=summary_detail[:1500],
+                    evidence_ref=f"parent:{parent.id}",
+                    created_at=now,
+                )
+            )
+            parent_dir = (self.config.runs_dir / "goals" / parent.id).resolve()
+            parent_traces = parent_dir / "traces"
+            if parent_traces.is_dir():
+                for tf in sorted(parent_traces.glob("*.log")):
+                    try:
+                        shutil.copy2(tf, cdir / "traces" / f"parent_{tf.name}")
+                        inherited_traces += 1
+                    except OSError:
+                        pass
+            parent_ws = parent_dir / "workspace"
+            if parent_ws.is_dir():
+                for item in parent_ws.iterdir():
+                    dest = cdir / "workspace" / item.name
+                    try:
+                        if item.is_dir():
+                            shutil.copytree(item, dest, dirs_exist_ok=True)
+                        else:
+                            shutil.copy2(item, dest)
+                    except OSError:
+                        pass
+
         pool, _ = await self._build_pool_for_campaign(rec)
         act = _ActiveCampaign(campaign_id=campaign_id, pool=pool)
         self._active[campaign_id] = act
         assets = await self.db.list_assets()
+        detail_msg = f"Catalog: {len(all_repos)} repo(s), {len(assets)} agent/skill/CLI capability(ies) · Pool size: {len(pool.brains)}"
+        if parent is not None:
+            detail_msg += f" · Inherited {len(parent_facts)} fact(s) & {inherited_traces} trace(s) from {parent.id}"
         await self._emit_event(
             campaign_id,
             "planner",
             "Goal created — Strategist Planner generating Execution Plan",
-            f"Catalog: {len(all_repos)} repo(s), {len(assets)} agent/skill/CLI capability(ies) · Pool size: {len(pool.brains)}",
+            detail_msg,
         )
+        await self._save_campaign_snapshot(campaign_id)
         asyncio.create_task(self._run_planning_pass(campaign_id))
         return rec
+
+    async def continue_campaign(
+        self, campaign_id: str, req: GoalContinueRequest
+    ) -> GoalCampaignRecord:
+        """Save current phase state/execution plan and continue toward a further goal (append or fork)."""
+        campaign = await self.db.get_goal(campaign_id)
+        if campaign is None:
+            raise FileNotFoundError(f"Goal campaign not found: {campaign_id}")
+        if campaign.status in ("running", "planning"):
+            raise ValueError(
+                f"Campaign is currently '{campaign.status}'. Wait for it to finish or pause it before continuing to a further goal."
+            )
+
+        # 1. Always snapshot the current phase immutably before moving forward
+        cp = await self._save_campaign_snapshot(
+            campaign_id, checkpoint_label=f"phase-{campaign.phase}-{campaign.status}"
+        )
+
+        # 2. Fork mode: branch a brand-new campaign seeded with this campaign's saved state
+        if req.mode == "fork":
+            new_req = GoalCreateRequest(
+                title=(req.title or "").strip(),
+                goal_prompt=req.next_goal_prompt.strip(),
+                parent_campaign_id=campaign.id,
+                target_repo_ids=list(campaign.target_repo_ids),
+                allowed_asset_kinds=list(campaign.allowed_asset_kinds),
+                brain_pool=list(req.brain_pool) if req.brain_pool is not None else list(campaign.brain_pool),
+                model_override=campaign.model_override,
+                env_profile=campaign.env_profile,
+                security_profile=req.security_profile or campaign.security_profile,
+                network_allowlist=list(campaign.network_allowlist),
+                allow_edits=req.allow_edits if req.allow_edits is not None else campaign.allow_edits,
+                auto_approve_adaptive=campaign.auto_approve_adaptive,
+                max_intents=campaign.max_intents,
+                max_parallel_workers=campaign.max_parallel_workers,
+                max_steps_per_worker=campaign.max_steps_per_worker,
+            )
+            return await self.create_campaign(new_req)
+
+        # 3. Append mode: archive current phase into goal_history & plan Phase N+1 in-place
+        intents = await self.db.list_goal_intents(campaign_id)
+        facts = await self.db.list_goal_facts(campaign_id)
+        await self.db.delete_proposed_intents(campaign_id)
+
+        phase_entry = {
+            "phase": campaign.phase,
+            "goal_prompt": campaign.goal_prompt,
+            "planner_summary": campaign.planner_summary,
+            "status": campaign.status,
+            "intents_total": sum(1 for i in intents if i.phase == campaign.phase and i.status != "skipped"),
+            "intents_completed": sum(1 for i in intents if i.phase == campaign.phase and i.status == "completed"),
+            "facts_count": len(facts),
+            "report_excerpt": (campaign.final_report_md or "")[:800],
+            "snapshot_file": cp.snapshot_file if cp else None,
+            "plan_file": cp.plan_file if cp else None,
+            "saved_at": utc_now_iso(),
+        }
+        new_history = [*campaign.goal_history, phase_entry]
+        next_phase = campaign.phase + 1
+        next_max_intents = min(100, max(campaign.max_intents, len(intents) + 8))
+
+        update_fields: dict[str, Any] = {
+            "goal_prompt": req.next_goal_prompt.strip(),
+            "phase": next_phase,
+            "goal_history": new_history,
+            "status": "planning",
+            "max_intents": next_max_intents,
+            "error_message": None,
+            "finished_at": None,
+            "updated_at": utc_now_iso(),
+        }
+        if req.title and req.title.strip():
+            update_fields["title"] = req.title.strip()
+        if req.allow_edits is not None:
+            update_fields["allow_edits"] = req.allow_edits
+        if req.brain_pool is not None:
+            update_fields["brain_pool"] = list(req.brain_pool)
+        if req.security_profile is not None:
+            update_fields["security_profile"] = req.security_profile
+
+        updated = await self.db.update_goal(campaign_id, **update_fields)
+        assert updated is not None
+
+        # Refresh active campaign handle & pool
+        pool, _ = await self._build_pool_for_campaign(updated)
+        act = self._active.get(campaign_id)
+        if act is None:
+            act = _ActiveCampaign(campaign_id=campaign_id, pool=pool)
+            self._active[campaign_id] = act
+        else:
+            act.pool = pool
+            act.paused = False
+            act.cancelled = False
+
+        await self._emit_event(
+            campaign_id,
+            "replan",
+            f"Saved Phase {campaign.phase} state & planning Phase {next_phase} follow-up goal",
+            req.next_goal_prompt.strip(),
+            {
+                "previous_phase": campaign.phase,
+                "next_phase": next_phase,
+                "checkpoint": cp.model_dump() if cp else None,
+            },
+        )
+        await self._save_campaign_snapshot(campaign_id)
+        act.publish({"type": "status", "status": "planning"})
+        asyncio.create_task(self._run_planning_pass(campaign_id))
+        return updated
 
     async def _run_planning_pass(self, campaign_id: str, revision_feedback: str | None = None) -> None:
         campaign = await self.db.get_goal(campaign_id)
@@ -341,8 +721,9 @@ class GoalOrchestrator:
                 "approval",
                 f"Execution Plan ready ({len(created)} step(s)) — awaiting your permission",
                 f"Planned via {plan_res.brain_used}: {plan_res.summary}",
-                {"brain_used": plan_res.brain_used, "step_count": len(created)},
+                {"brain_used": plan_res.brain_used, "step_count": len(created), "phase": campaign.phase},
             )
+            await self._save_campaign_snapshot(campaign_id)
             act.publish({"type": "status", "status": "awaiting_approval"})
         except Exception as exc:
             await self.db.update_goal(
@@ -353,6 +734,7 @@ class GoalOrchestrator:
                 finished_at=utc_now_iso(),
             )
             await self._emit_event(campaign_id, "error", "Planner failed", str(exc))
+            await self._save_campaign_snapshot(campaign_id)
             act.publish({"type": "status", "status": "failed"})
 
     async def revise_plan(self, campaign_id: str, feedback: str) -> GoalCampaignRecord:
@@ -468,6 +850,7 @@ class GoalOrchestrator:
             f"Permission granted ({approved_count} step(s) approved) — executing autonomously",
             f"Security profile: {campaign.security_profile} · Max parallel workers: {campaign.max_parallel_workers}",
         )
+        await self._save_campaign_snapshot(campaign_id)
         act.publish({"type": "status", "status": "running"})
 
         if act.loop_task is None or act.loop_task.done():
@@ -489,6 +872,7 @@ class GoalOrchestrator:
             act.wake_ev.set()
         await self.db.update_goal(campaign_id, status="paused", updated_at=utc_now_iso())
         await self._emit_event(campaign_id, "planner", "Campaign paused by user", "")
+        await self._save_campaign_snapshot(campaign_id, checkpoint_label=f"phase-{campaign.phase}-paused")
         updated = await self.db.get_goal(campaign_id)
         assert updated is not None
         return updated
@@ -515,6 +899,7 @@ class GoalOrchestrator:
             campaign_id, status="cancelled", updated_at=utc_now_iso(), finished_at=utc_now_iso()
         )
         await self._emit_event(campaign_id, "error", "Goal campaign cancelled by user", "")
+        await self._save_campaign_snapshot(campaign_id)
         updated = await self.db.get_goal(campaign_id)
         assert updated is not None
         return updated
@@ -612,6 +997,9 @@ class GoalOrchestrator:
                                 finished_at=utc_now_iso(),
                             )
                             await self._emit_event(campaign_id, "complete", "Goal achieved", "All steps completed.")
+                            await self._save_campaign_snapshot(
+                                campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
+                            )
                             act.publish({"type": "status", "status": "succeeded"})
                             return
 
@@ -732,9 +1120,12 @@ class GoalOrchestrator:
             await self._emit_event(
                 campaign_id,
                 "complete",
-                "Goal achieved — final synthesis report generated",
+                f"Phase {campaign.phase} goal achieved — state & synthesis report saved",
                 res.reasoning,
-                {"brain_used": res.brain_used},
+                {"brain_used": res.brain_used, "phase": campaign.phase},
+            )
+            await self._save_campaign_snapshot(
+                campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
             )
             act.publish({"type": "status", "status": "succeeded"})
             return True
@@ -748,6 +1139,9 @@ class GoalOrchestrator:
                 finished_at=utc_now_iso(),
             )
             await self._emit_event(campaign_id, "error", "Goal failed", res.reasoning)
+            await self._save_campaign_snapshot(
+                campaign_id, checkpoint_label=f"phase-{campaign.phase}-failed"
+            )
             act.publish({"type": "status", "status": "failed"})
             return True
 
@@ -983,6 +1377,7 @@ class GoalOrchestrator:
                 summary_line,
                 {"intent_id": intent.id, "run_id": final_run.id, "facts_added": len(facts)},
             )
+            await self._save_campaign_snapshot(campaign.id)
         except Exception as exc:
             await self.db.update_goal_intent(
                 intent.id,
@@ -1016,24 +1411,8 @@ class GoalOrchestrator:
             pool, _ = await self._build_pool_for_campaign(campaign)
             pool_status = pool.status_snapshot()
 
-        diffs: list[dict[str, Any]] = []
-        for rid, wt in campaign.campaign_worktrees.items():
-            wt_p = Path(wt["worktree_path"])
-            if wt_p.is_dir():
-                try:
-                    dinfo = get_worktree_diff(campaign_id, wt_p, wt.get("worktree_branch"))
-                    diffs.append(
-                        {
-                            "repo_id": rid,
-                            "repo_name": wt.get("repo_name", rid),
-                            "branch": wt.get("worktree_branch"),
-                            "has_changes": dinfo.has_changes,
-                            "files": dinfo.files,
-                            "diff": dinfo.diff,
-                        }
-                    )
-                except Exception:
-                    pass
+        diffs = self._compute_worktree_diffs(campaign)
+        checkpoints = self.list_checkpoints(campaign_id)
 
         return GoalDetailResponse(
             campaign=campaign,
@@ -1042,6 +1421,7 @@ class GoalOrchestrator:
             events=events,
             brain_pool_status=pool_status,
             worktree_diffs=diffs,
+            checkpoints=checkpoints,
         )
 
     async def search_traces(self, campaign_id: str, query: str) -> list[GoalTraceMatch]:
