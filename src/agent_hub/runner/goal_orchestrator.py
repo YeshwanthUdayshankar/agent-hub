@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import shutil
 import uuid
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,7 @@ from agent_hub.models import (
 )
 from agent_hub.runner.capability_installer import (
     install_capability_request,
+    is_vetted_install_request,
     sanitize_network_hosts,
 )
 from agent_hub.runner.env_redactor import build_run_env
@@ -51,6 +54,8 @@ from agent_hub.runner.worktree import (
     is_git_repo,
 )
 from agent_hub.scanner import scan_workspace, utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -96,7 +101,35 @@ class GoalOrchestrator:
         self.db = db
         self.run_orchestrator = run_orchestrator
         self._active: dict[str, _ActiveCampaign] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._global_listeners: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._background_tasks: set[asyncio.Task[Any]] = set()
+
+    def _publish_campaign(self, campaign_id: str, msg: dict[str, Any]) -> None:
+        for q in list(self._subscribers.get(campaign_id) or ()):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass
+        act = self._active.get(campaign_id)
+        if act is not None:
+            act.publish(msg)
+
+    def _spawn_task(self, coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task[Any]:
+        """Create and track a background asyncio task so it cannot be GC'd or silently drop exceptions."""
+        task = asyncio.create_task(coro, name=name)
+        self._background_tasks.add(task)
+
+        def _on_done(t: asyncio.Task[Any]) -> None:
+            self._background_tasks.discard(t)
+            if t.cancelled():
+                return
+            exc = t.exception()
+            if exc is not None:
+                logger.exception("Background goal task %s failed", t.get_name(), exc_info=exc)
+
+        task.add_done_callback(_on_done)
+        return task
 
     @property
     def active_count(self) -> int:
@@ -271,15 +304,15 @@ class GoalOrchestrator:
 
     def subscribe(self, campaign_id: str) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
-        act = self._active.get(campaign_id)
-        if act is not None:
-            act.subscribers.add(q)
+        self._subscribers.setdefault(campaign_id, set()).add(q)
         return q
 
     def unsubscribe(self, campaign_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
-        act = self._active.get(campaign_id)
-        if act is not None:
-            act.subscribers.discard(q)
+        subs = self._subscribers.get(campaign_id)
+        if subs is not None:
+            subs.discard(q)
+            if not subs:
+                self._subscribers.pop(campaign_id, None)
 
     async def _emit_event(
         self,
@@ -307,9 +340,8 @@ class GoalOrchestrator:
             data=data or {},
         )
         await self.db.add_goal_event(ev)
-        if act is not None:
-            act.publish({"type": "goal_event", "event": ev.model_dump()})
-        await self.run_orchestrator._notify_global(campaign_id, f"goal:{kind}")
+        self._publish_campaign(campaign_id, {"type": "goal_event", "event": ev.model_dump()})
+        await self.run_orchestrator.publish_global_event(campaign_id, f"goal:{kind}")
         return ev
 
     async def _build_pool_for_campaign(self, campaign: GoalCampaignRecord) -> tuple[ModelPool, dict[str, str]]:
@@ -438,6 +470,7 @@ class GoalOrchestrator:
                 name=sp.name,
                 kind=sp.kind,  # type: ignore[arg-type]
                 install_kind=sp.install_kind,  # type: ignore[arg-type]
+                vetted=True,
                 description=sp.description,
                 reason=sp.reason,
                 command_preview=sp.command_preview,
@@ -451,6 +484,7 @@ class GoalOrchestrator:
                 status="proposed",
                 created_at=now,
             )
+            rec.vetted = is_vetted_install_request(rec)
             await self.db.add_goal_install_request(rec)
             persisted.append(rec)
             # Tag any waiting intent with a clear pending-install label
@@ -465,7 +499,11 @@ class GoalOrchestrator:
         return persisted
 
     async def approve_install_request(
-        self, campaign_id: str, install_id: str
+        self,
+        campaign_id: str,
+        install_id: str,
+        *,
+        confirm_package_name: str | None = None,
     ) -> GoalInstallRequestRecord:
         campaign = await self.db.get_goal(campaign_id)
         if campaign is None:
@@ -478,6 +516,15 @@ class GoalOrchestrator:
         if rec.status == "installing":
             raise ValueError("Installation is already in progress.")
 
+        # Validate unvetted package typed confirmation BEFORE mutating status
+        if rec.install_kind == "package_cli" and not is_vetted_install_request(rec):
+            expected_pkg = (rec.package_name or "").strip()
+            if (confirm_package_name or "").strip() != expected_pkg:
+                raise ValueError(
+                    f"Unvetted package '{expected_pkg}' requires explicit typed confirmation: "
+                    f"pass confirm_package_name='{expected_pkg}' to approve installation."
+                )
+
         await self.db.update_goal_install_request(install_id, status="installing")
         await self._emit_event(
             campaign_id,
@@ -489,7 +536,10 @@ class GoalOrchestrator:
 
         try:
             asset_id, install_output = await asyncio.to_thread(
-                install_capability_request, self.config, rec
+                install_capability_request,
+                self.config,
+                rec,
+                confirm_package_name=confirm_package_name,
             )
             # Immediately rescan workspace & registry so the new agent/skill is live in the catalog!
             repos, assets = await asyncio.to_thread(scan_workspace, self.config)
@@ -545,10 +595,8 @@ class GoalOrchestrator:
                 {"install_id": install_id, "asset_id": updated.installed_asset_id},
             )
             await self._save_campaign_snapshot(campaign_id)
-            await self.run_orchestrator._notify_global(campaign_id, "catalog_updated")
-            act = self._active.get(campaign_id)
-            if act is not None:
-                act.publish({"type": "install_updated", "install": updated.model_dump()})
+            await self.run_orchestrator.publish_global_event(campaign_id, "catalog_updated")
+            self._publish_campaign(campaign_id, {"type": "install_updated", "install": updated.model_dump()})
             return updated
         except Exception as exc:
             await self.db.update_goal_install_request(
@@ -589,9 +637,7 @@ class GoalOrchestrator:
             {"install_id": install_id},
         )
         await self._save_campaign_snapshot(campaign_id)
-        act = self._active.get(campaign_id)
-        if act is not None:
-            act.publish({"type": "install_updated", "install": updated.model_dump()})
+        self._publish_campaign(campaign_id, {"type": "install_updated", "install": updated.model_dump()})
         return updated
 
     async def create_campaign(self, req: GoalCreateRequest) -> GoalCampaignRecord:
@@ -667,6 +713,7 @@ class GoalOrchestrator:
                         anchor=pf.anchor,
                         kind=pf.kind,
                         confidence=pf.confidence,
+                        trust=pf.trust,
                         title=pf.title,
                         detail=pf.detail,
                         evidence_ref=pf.evidence_ref or f"inherited:{parent.id}",
@@ -737,7 +784,7 @@ class GoalOrchestrator:
             detail_msg,
         )
         await self._save_campaign_snapshot(campaign_id)
-        asyncio.create_task(self._run_planning_pass(campaign_id))
+        self._spawn_task(self._run_planning_pass(campaign_id), name=f"goal-plan-{campaign_id}")
         return rec
 
     async def continue_campaign(
@@ -845,8 +892,8 @@ class GoalOrchestrator:
             },
         )
         await self._save_campaign_snapshot(campaign_id)
-        act.publish({"type": "status", "status": "planning"})
-        asyncio.create_task(self._run_planning_pass(campaign_id))
+        self._publish_campaign(campaign_id, {"type": "status", "status": "planning"})
+        self._spawn_task(self._run_planning_pass(campaign_id), name=f"goal-continue-{campaign_id}")
         return updated
 
     async def _run_planning_pass(self, campaign_id: str, revision_feedback: str | None = None) -> None:
@@ -934,7 +981,7 @@ class GoalOrchestrator:
                 },
             )
             await self._save_campaign_snapshot(campaign_id)
-            act.publish({"type": "status", "status": "awaiting_approval"})
+            self._publish_campaign(campaign_id, {"type": "status", "status": "awaiting_approval"})
         except Exception as exc:
             await self.db.update_goal(
                 campaign_id,
@@ -945,7 +992,7 @@ class GoalOrchestrator:
             )
             await self._emit_event(campaign_id, "error", "Planner failed", str(exc))
             await self._save_campaign_snapshot(campaign_id)
-            act.publish({"type": "status", "status": "failed"})
+            self._publish_campaign(campaign_id, {"type": "status", "status": "failed"})
 
     async def revise_plan(self, campaign_id: str, feedback: str) -> GoalCampaignRecord:
         campaign = await self.db.get_goal(campaign_id)
@@ -955,7 +1002,10 @@ class GoalOrchestrator:
             raise ValueError(f"Cannot revise plan while campaign is in status '{campaign.status}'")
         await self.db.update_goal(campaign_id, status="planning", updated_at=utc_now_iso())
         await self._emit_event(campaign_id, "replan", "User requested plan revision", feedback)
-        asyncio.create_task(self._run_planning_pass(campaign_id, revision_feedback=feedback))
+        self._spawn_task(
+            self._run_planning_pass(campaign_id, revision_feedback=feedback),
+            name=f"goal-revise-{campaign_id}",
+        )
         updated = await self.db.get_goal(campaign_id)
         assert updated is not None
         return updated
@@ -1037,6 +1087,12 @@ class GoalOrchestrator:
             ir for ir in await self.db.list_goal_install_requests(campaign_id) if ir.status == "proposed"
         ]
         if pending_installs:
+            unvetted_pending = [ir for ir in pending_installs if not is_vetted_install_request(ir)]
+            if unvetted_pending:
+                names = ", ".join(f"{ir.name} ({ir.package_name})" for ir in unvetted_pending)
+                raise ValueError(
+                    f"Unvetted package install(s) require individual typed confirmation before executing: {names}"
+                )
             approved_ids = set(req.approve_install_ids) if (req and req.approve_install_ids) else set()
             to_install = (
                 pending_installs
@@ -1085,7 +1141,7 @@ class GoalOrchestrator:
             f"Security profile: {campaign.security_profile} · Max parallel workers: {campaign.max_parallel_workers}",
         )
         await self._save_campaign_snapshot(campaign_id)
-        act.publish({"type": "status", "status": "running"})
+        self._publish_campaign(campaign_id, {"type": "status", "status": "running"})
 
         if act.loop_task is None or act.loop_task.done():
             act.loop_task = asyncio.create_task(self._campaign_loop(campaign_id))
@@ -1199,7 +1255,7 @@ class GoalOrchestrator:
                         await self.db.update_goal(
                             campaign_id, status="awaiting_replan", updated_at=utc_now_iso()
                         )
-                        act.publish({"type": "status", "status": "awaiting_replan"})
+                        self._publish_campaign(campaign_id, {"type": "status", "status": "awaiting_replan"})
                         continue
                     if still_approved:
                         # Remaining approved intents are deadlocked on failed dependencies — skip cleanly
@@ -1234,7 +1290,7 @@ class GoalOrchestrator:
                             await self._save_campaign_snapshot(
                                 campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
                             )
-                            act.publish({"type": "status", "status": "succeeded"})
+                            self._publish_campaign(campaign_id, {"type": "status", "status": "succeeded"})
                             return
 
                 act.wake_ev.clear()
@@ -1311,12 +1367,14 @@ class GoalOrchestrator:
                 await self.db.update_goal_intent(skip_id, status="skipped")
 
         if res.action == "spawn_intents" and res.new_intents:
-            init_st = "approved" if campaign.auto_approve_adaptive else "proposed"
+            has_untrusted_facts = any(f.trust == "untrusted" for f in facts)
+            can_auto_approve = bool(campaign.auto_approve_adaptive and not has_untrusted_facts)
+            init_st = "approved" if can_auto_approve else "proposed"
             created = await self._persist_planned_intents(
                 campaign, res.new_intents, is_adaptive=True, initial_status=init_st
             )
             if created:
-                if campaign.auto_approve_adaptive:
+                if can_auto_approve:
                     await self._emit_event(
                         campaign_id,
                         "replan",
@@ -1327,13 +1385,20 @@ class GoalOrchestrator:
                 await self.db.update_goal(
                     campaign_id, status="awaiting_replan", updated_at=utc_now_iso()
                 )
+                reason_prefix = (
+                    "Security guard paused adaptive auto-approve because Knowledge Graph includes untrusted external/web content. "
+                    if (campaign.auto_approve_adaptive and has_untrusted_facts)
+                    else ""
+                )
                 await self._emit_event(
                     campaign_id,
                     "approval",
                     f"Planner proposed {len(created)} adaptive step(s) — awaiting your permission",
-                    res.reasoning,
+                    f"{reason_prefix}{res.reasoning}".strip(),
+                    {"untrusted_guard_triggered": bool(campaign.auto_approve_adaptive and has_untrusted_facts)},
                 )
-                act.publish({"type": "status", "status": "awaiting_replan"})
+                await self._save_campaign_snapshot(campaign_id)
+                self._publish_campaign(campaign_id, {"type": "status", "status": "awaiting_replan"})
                 return False
 
         if res.action == "complete":
@@ -1361,7 +1426,7 @@ class GoalOrchestrator:
             await self._save_campaign_snapshot(
                 campaign_id, checkpoint_label=f"phase-{campaign.phase}-complete"
             )
-            act.publish({"type": "status", "status": "succeeded"})
+            self._publish_campaign(campaign_id, {"type": "status", "status": "succeeded"})
             return True
 
         if res.action == "fail":
@@ -1376,7 +1441,7 @@ class GoalOrchestrator:
             await self._save_campaign_snapshot(
                 campaign_id, checkpoint_label=f"phase-{campaign.phase}-failed"
             )
-            act.publish({"type": "status", "status": "failed"})
+            self._publish_campaign(campaign_id, {"type": "status", "status": "failed"})
             return True
 
         await self._emit_event(
@@ -1578,6 +1643,14 @@ class GoalOrchestrator:
                 except Exception:
                     pass
 
+            worker_is_untrusted = (
+                intent.assigned_asset_id in ("engine_web-search-agent", "engine_httpie-client")
+                or any(
+                    kw in (intent.assigned_asset_name or "").lower()
+                    for kw in ("web search", "web fetch", "scraper", "httpie")
+                )
+                or bool(campaign.network_allowlist)
+            )
             facts, summary_line = distill_worker_run_to_facts(
                 campaign_id=campaign.id,
                 intent=intent,
@@ -1585,6 +1658,7 @@ class GoalOrchestrator:
                 artifacts=artifacts,
                 diff_files=diff_files,
                 now_iso=utc_now_iso(),
+                trust="untrusted" if worker_is_untrusted else "trusted",
             )
             for fact in facts:
                 await self.db.add_goal_fact(fact)
@@ -1732,3 +1806,7 @@ class GoalOrchestrator:
             act.wake_ev.set()
             if act.loop_task and not act.loop_task.done():
                 act.loop_task.cancel()
+        for t in list(self._background_tasks):
+            if not t.done():
+                t.cancel()
+        self._background_tasks.clear()

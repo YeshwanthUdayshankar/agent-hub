@@ -58,6 +58,7 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   const [nextGoalPrompt, setNextGoalPrompt] = useState("");
   const [continueMode, setContinueMode] = useState<"append" | "fork">("append");
   const [continueAllowEdits, setContinueAllowEdits] = useState<boolean>(true);
+  const [pkgConfirmById, setPkgConfirmById] = useState<Record<string, string>>({});
 
   const refresh = useCallback(async () => {
     try {
@@ -74,16 +75,50 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   useEffect(() => {
     setLoading(true);
     void refresh();
-    const ws = new WebSocket(wsUrl(`/api/goals/${goalId}/stream`));
-    ws.onmessage = () => {
-      void refresh();
+    let disposed = false;
+    let wsConnected = false;
+    let fallbackTimer: number | null = null;
+    let ws: WebSocket | null = null;
+
+    const startFallbackPoll = () => {
+      if (fallbackTimer === null && !disposed) {
+        fallbackTimer = window.setInterval(() => {
+          if (!wsConnected) void refresh();
+        }, 4000);
+      }
     };
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 2000);
+    const stopFallbackPoll = () => {
+      if (fallbackTimer !== null) {
+        window.clearInterval(fallbackTimer);
+        fallbackTimer = null;
+      }
+    };
+
+    try {
+      ws = new WebSocket(wsUrl(`/api/goals/${goalId}/stream`));
+      ws.onopen = () => {
+        wsConnected = true;
+        stopFallbackPoll();
+      };
+      ws.onmessage = () => {
+        void refresh();
+      };
+      ws.onerror = () => {
+        wsConnected = false;
+        startFallbackPoll();
+      };
+      ws.onclose = () => {
+        wsConnected = false;
+        startFallbackPoll();
+      };
+    } catch {
+      startFallbackPoll();
+    }
+
     return () => {
-      ws.close();
-      window.clearInterval(timer);
+      disposed = true;
+      stopFallbackPoll();
+      if (ws) ws.close();
     };
   }, [goalId, refresh]);
 
@@ -108,12 +143,17 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
     }
   };
 
-  const handleApproveInstall = async (installId: string) => {
+  const handleApproveInstall = async (installId: string, confirmPkg?: string) => {
     setBusy(true);
     setError(null);
     try {
-      await api.approveGoalInstall(goalId, installId);
+      await api.approveGoalInstall(goalId, installId, confirmPkg);
       setSnapshotMsg("Installed and registered requested capability into Agent Hub.");
+      setPkgConfirmById((prev) => {
+        const next = { ...prev };
+        delete next[installId];
+        return next;
+      });
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -748,23 +788,52 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                   </div>
 
                   {ir.status === "proposed" || ir.status === "failed" ? (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleRejectInstall(ir.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/40 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50 disabled:opacity-50"
-                      >
-                        <XCircle className="h-3.5 w-3.5" /> Reject
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleApproveInstall(ir.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                      >
-                        <PackagePlus className="h-3.5 w-3.5" /> Approve &amp; Install
-                      </button>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5">
+                      {ir.install_kind === "package_cli" && ir.vetted === false && ir.package_name && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                            Unvetted Package
+                          </span>
+                          <input
+                            value={pkgConfirmById[ir.id] || ""}
+                            onChange={(e) =>
+                              setPkgConfirmById((prev) => ({ ...prev, [ir.id]: e.target.value }))
+                            }
+                            placeholder={`Type "${ir.package_name}" to confirm`}
+                            className="w-44 rounded border border-amber-600/60 bg-slate-950 px-2 py-1 font-mono text-[10px] text-white placeholder:text-slate-500"
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRejectInstall(ir.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/40 px-2.5 py-1.5 text-[11px] font-medium text-rose-200 hover:bg-rose-900/50 disabled:opacity-50"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Reject
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            busy ||
+                            (ir.install_kind === "package_cli" &&
+                              ir.vetted === false &&
+                              (pkgConfirmById[ir.id] || "").trim() !== (ir.package_name || "").trim())
+                          }
+                          onClick={() =>
+                            void handleApproveInstall(
+                              ir.id,
+                              ir.install_kind === "package_cli" && ir.vetted === false
+                                ? (pkgConfirmById[ir.id] || "").trim()
+                                : undefined
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          <PackagePlus className="h-3.5 w-3.5" /> Approve &amp; Install
+                        </button>
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -1006,6 +1075,14 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                             {f.kind}
                           </span>
                           <span className="font-semibold text-white">{f.title}</span>
+                          {f.trust === "untrusted" && (
+                            <span
+                              title="Originated from external web/network content — cannot trigger auto-approved adaptive steps"
+                              className="rounded border border-amber-600/50 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                            >
+                              untrusted external
+                            </span>
+                          )}
                           <span className="font-mono text-[10px] text-slate-500">{f.id}</span>
                         </div>
                         {f.source_run_id && (

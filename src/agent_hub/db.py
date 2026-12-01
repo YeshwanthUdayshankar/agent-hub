@@ -215,6 +215,7 @@ CREATE TABLE IF NOT EXISTS goal_facts (
   anchor TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'verified_fact',
   confidence TEXT NOT NULL DEFAULT 'high',
+  trust TEXT NOT NULL DEFAULT 'trusted',
   title TEXT NOT NULL,
   detail TEXT NOT NULL DEFAULT '',
   evidence_ref TEXT,
@@ -240,6 +241,7 @@ CREATE TABLE IF NOT EXISTS goal_install_requests (
   name TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'cli-engine',
   install_kind TEXT NOT NULL DEFAULT 'builtin_agent',
+  vetted INTEGER NOT NULL DEFAULT 1,
   description TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
   command_preview TEXT NOT NULL DEFAULT '',
@@ -345,6 +347,20 @@ class HubDatabase:
         intent_cols = {r["name"] for r in await intent_cur.fetchall()}
         if "phase" not in intent_cols:
             await self._conn.execute("ALTER TABLE goal_intents ADD COLUMN phase INTEGER NOT NULL DEFAULT 1")
+
+        fact_cur = await self._conn.execute("PRAGMA table_info(goal_facts)")
+        fact_cols = {r["name"] for r in await fact_cur.fetchall()}
+        if "trust" not in fact_cols:
+            await self._conn.execute(
+                "ALTER TABLE goal_facts ADD COLUMN trust TEXT NOT NULL DEFAULT 'trusted'"
+            )
+
+        inst_cur = await self._conn.execute("PRAGMA table_info(goal_install_requests)")
+        inst_cols = {r["name"] for r in await inst_cur.fetchall()}
+        if "vetted" not in inst_cols:
+            await self._conn.execute(
+                "ALTER TABLE goal_install_requests ADD COLUMN vetted INTEGER NOT NULL DEFAULT 1"
+            )
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -1097,6 +1113,7 @@ class HubDatabase:
             anchor=r["anchor"],
             kind=r["kind"],
             confidence=r["confidence"] or "high",
+            trust=(r["trust"] or "trusted") if "trust" in r.keys() else "trusted",
             title=r["title"],
             detail=r["detail"] or "",
             evidence_ref=r["evidence_ref"],
@@ -1344,8 +1361,8 @@ class HubDatabase:
                 """
                 INSERT INTO goal_facts (
                   id, campaign_id, source_intent_id, source_run_id, anchor, kind,
-                  confidence, title, detail, evidence_ref, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  confidence, trust, title, detail, evidence_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     fact.id,
@@ -1355,6 +1372,7 @@ class HubDatabase:
                     fact.anchor,
                     fact.kind,
                     fact.confidence,
+                    fact.trust,
                     fact.title,
                     fact.detail,
                     fact.evidence_ref,
@@ -1404,6 +1422,7 @@ class HubDatabase:
             name=r["name"],
             kind=r["kind"] or "cli-engine",
             install_kind=r["install_kind"] or "builtin_agent",
+            vetted=bool(r["vetted"]) if "vetted" in r.keys() else True,
             description=r["description"] or "",
             reason=r["reason"] or "",
             command_preview=r["command_preview"] or "",
@@ -1426,11 +1445,11 @@ class HubDatabase:
             await self.conn.execute(
                 """
                 INSERT INTO goal_install_requests (
-                  id, campaign_id, phase, capability_id, name, kind, install_kind, description,
+                  id, campaign_id, phase, capability_id, name, kind, install_kind, vetted, description,
                   reason, command_preview, package_manager, package_name, binary, base_args_json,
                   content_md, network_hosts_json, used_by_intent_ids_json, status,
                   installed_asset_id, install_output, created_at, resolved_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     req.id,
@@ -1440,6 +1459,7 @@ class HubDatabase:
                     req.name,
                     req.kind,
                     req.install_kind,
+                    int(req.vetted),
                     req.description,
                     req.reason,
                     req.command_preview,

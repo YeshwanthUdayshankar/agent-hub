@@ -602,6 +602,10 @@ class GoalApproveRequest(BaseModel):
 GoalInstallStatus = Literal["proposed", "installing", "installed", "rejected", "failed"]
 
 
+class GoalInstallApproveRequest(BaseModel):
+    confirm_package_name: str | None = None
+
+
 class GoalInstallRequestRecord(BaseModel):
     id: str
     campaign_id: str
@@ -610,6 +614,7 @@ class GoalInstallRequestRecord(BaseModel):
     name: str
     kind: Literal["cli-engine", "subagent", "skill"] = "cli-engine"
     install_kind: Literal["builtin_agent", "package_cli", "skill_md", "subagent_md"] = "builtin_agent"
+    vetted: bool = True
     description: str = ""
     reason: str = ""
     command_preview: str = ""
@@ -697,6 +702,7 @@ class GoalFactRecord(BaseModel):
     anchor: str
     kind: GoalFactKind = "verified_fact"
     confidence: Literal["high", "medium", "low"] = "high"
+    trust: Literal["trusted", "untrusted"] = "trusted"
     title: str
     detail: str = ""
     evidence_ref: str | None = None

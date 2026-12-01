@@ -212,13 +212,16 @@ class RunOrchestrator:
     def get_active(self, run_id: str) -> ActiveRun | None:
         return self._active.get(run_id)
 
-    async def _notify_global(self, run_id: str, status: str) -> None:
+    async def publish_global_event(self, entity_id: str, status: str) -> None:
         if self._on_run_event is None:
             return
         try:
-            await self._on_run_event({"type": "run_updated", "run_id": run_id, "status": status})
+            await self._on_run_event({"type": "run_updated", "run_id": entity_id, "status": status})
         except Exception:
             pass
+
+    async def _notify_global(self, run_id: str, status: str) -> None:
+        await self.publish_global_event(run_id, status)
 
     async def reconcile_orphaned_runs(self) -> int:
         """Mark runs left in running/queued state after an unexpected server restart as cancelled."""

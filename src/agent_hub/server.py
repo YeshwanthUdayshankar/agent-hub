@@ -39,6 +39,7 @@ from agent_hub.models import (
     GoalContinueRequest,
     GoalCreateRequest,
     GoalDetailResponse,
+    GoalInstallApproveRequest,
     GoalIntentUpdateRequest,
     GoalReplanRequest,
     HealthStatus,
@@ -1124,9 +1125,17 @@ def create_app(config: HubConfig) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/goals/{campaign_id}/installs/{install_id}/approve")
-    async def approve_goal_install(campaign_id: str, install_id: str):
+    async def approve_goal_install(
+        campaign_id: str,
+        install_id: str,
+        req: GoalInstallApproveRequest | None = None,
+    ):
         try:
-            return await goal_orchestrator.approve_install_request(campaign_id, install_id)
+            return await goal_orchestrator.approve_install_request(
+                campaign_id,
+                install_id,
+                confirm_package_name=req.confirm_package_name if req else None,
+            )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:

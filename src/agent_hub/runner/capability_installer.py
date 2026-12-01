@@ -13,11 +13,14 @@ from typing import Any, Literal
 from agent_hub.config import HubConfig
 from agent_hub.models import AssetInfo, GoalInstallRequestRecord, RegisterCliToolRequest
 from agent_hub.runner.providers import register_cli_tool
+from agent_hub.runner.sandbox import detect_security_capabilities
 
 SLUG_RE = re.compile(r"[^a-z0-9-]+")
-PKG_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._@/+-]{0,120}$")
+PKG_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._@/=+~-]{0,120}$")
 HOST_RE = re.compile(r"^[a-zA-Z0-9.*:-]{1,253}$")
 ALLOWED_PKG_MANAGERS = {"uv", "pip", "pipx", "npm", "cargo", "go"}
+
+BUILTIN_TOOLS_DIR = Path(__file__).resolve().parents[1] / "builtin_tools"
 
 
 @dataclass(frozen=True)
@@ -36,266 +39,6 @@ class InstallableCapabilitySpec:
     default_agent_goal: str = ""
     mutates_target: bool = False
 
-
-WEB_SEARCH_AGENT_SCRIPT = '''#!{python_exe}
-"""Built-in Agent Hub Web Search & Fetch Agent CLI (zero external dependencies)."""
-from __future__ import annotations
-
-import argparse
-import html
-import ipaddress
-import json
-import os
-import re
-import socket
-import sys
-import urllib.parse
-import urllib.request
-from html.parser import HTMLParser
-
-USER_AGENT = "AgentHub-WebSearchAgent/1.0 (+https://localhost)"
-
-
-class _DDGParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.results: list[dict[str, str]] = []
-        self._in_title = False
-        self._in_snippet = False
-        self._cur_title: list[str] = []
-        self._cur_url = ""
-        self._cur_snippet: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = dict(attrs)
-        cls = attr_map.get("class") or ""
-        if tag == "a" and "result__a" in cls:
-            self._in_title = True
-            self._cur_title = []
-            href = attr_map.get("href") or ""
-            # Unwrap DuckDuckGo uddg redirect URL if present
-            parsed = urllib.parse.urlparse(href)
-            qs = urllib.parse.parse_qs(parsed.query)
-            self._cur_url = qs.get("uddg", [href])[0]
-        elif tag in ("a", "div", "span") and "result__snippet" in cls:
-            self._in_snippet = True
-            self._cur_snippet = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "a" and self._in_title:
-            self._in_title = False
-            title = html.unescape("".join(self._cur_title)).strip()
-            if title or self._cur_url:
-                self.results.append({"title": title, "url": self._cur_url, "snippet": ""})
-        elif tag in ("a", "div", "span") and self._in_snippet:
-            self._in_snippet = False
-            snippet = html.unescape("".join(self._cur_snippet)).strip()
-            if self.results and not self.results[-1]["snippet"]:
-                self.results[-1]["snippet"] = snippet
-
-    def handle_data(self, data: str) -> None:
-        if self._in_title:
-            self._cur_title.append(data)
-        elif self._in_snippet:
-            self._cur_snippet.append(data)
-
-
-class _TextExtractor(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self._skip = 0
-        self.chunks: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style", "noscript", "svg"):
-            self._skip += 1
-        elif tag in ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr"):
-            self.chunks.append("\\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript", "svg") and self._skip > 0:
-            self._skip -= 1
-
-    def handle_data(self, data: str) -> None:
-        if self._skip == 0:
-            txt = data.strip()
-            if txt:
-                self.chunks.append(txt + " ")
-
-
-def _check_public_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(f"Only http/https URLs are supported, got: {parsed.scheme!r}")
-    host = parsed.hostname or ""
-    if not host:
-        raise ValueError("URL is missing hostname")
-    if host.lower() in ("localhost", "ip6-localhost") or host.endswith(".local"):
-        raise ValueError(f"Blocked loopback/local host for SSRF safety: {host}")
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-                raise ValueError(f"Blocked non-public IP address ({ip}) for SSRF safety")
-    except socket.gaierror:
-        pass
-    return url
-
-
-def _search_tavily(query: str, max_results: int, api_key: str) -> list[dict[str, str]]:
-    payload = json.dumps({
-        "api_key": api_key,
-        "query": query,
-        "max_results": max_results,
-        "include_answer": False,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.tavily.com/search",
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    return [
-        {
-            "title": str(r.get("title") or ""),
-            "url": str(r.get("url") or ""),
-            "snippet": str(r.get("content") or "")[:500],
-        }
-        for r in (data.get("results") or [])[:max_results]
-    ]
-
-
-def _search_brave(query: str, max_results: int, api_key: str) -> list[dict[str, str]]:
-    qs = urllib.parse.urlencode({"q": query, "count": max_results})
-    req = urllib.request.Request(
-        f"https://api.search.brave.com/res/v1/web/search?{qs}",
-        headers={
-            "Accept": "application/json",
-            "X-Subscription-Token": api_key,
-            "User-Agent": USER_AGENT,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    web_res = (data.get("web") or {}).get("results") or []
-    return [
-        {
-            "title": str(r.get("title") or ""),
-            "url": str(r.get("url") or ""),
-            "snippet": str(r.get("description") or "")[:500],
-        }
-        for r in web_res[:max_results]
-    ]
-
-
-def _search_ddg(query: str, max_results: int) -> list[dict[str, str]]:
-    data = urllib.parse.urlencode({"q": query}).encode("utf-8")
-    req = urllib.request.Request(
-        "https://html.duckduckgo.com/html/",
-        data=data,
-        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw_html = resp.read(512 * 1024).decode("utf-8", errors="replace")
-    parser = _DDGParser()
-    parser.feed(raw_html)
-    return parser.results[:max_results]
-
-
-def cmd_search(args: argparse.Namespace) -> int:
-    query = " ".join(args.query).strip()
-    if not query:
-        print("Error: search query cannot be empty", file=sys.stderr)
-        return 2
-    max_results = max(1, min(20, args.max))
-    tavily_key = os.environ.get("TAVILY_API_KEY", "").strip()
-    brave_key = os.environ.get("BRAVE_API_KEY", "").strip()
-    provider = "duckduckgo"
-    try:
-        if tavily_key:
-            provider = "tavily"
-            results = _search_tavily(query, max_results, tavily_key)
-        elif brave_key:
-            provider = "brave"
-            results = _search_brave(query, max_results, brave_key)
-        else:
-            results = _search_ddg(query, max_results)
-    except Exception as exc:
-        print(f"Search failed via {provider}: {exc}", file=sys.stderr)
-        return 1
-
-    if args.json:
-        print(json.dumps({"provider": provider, "query": query, "results": results}, indent=2))
-        return 0
-
-    print(f"# Web Search Results ({provider}) — {query}")
-    print(f"Found {len(results)} result(s)\\n")
-    for idx, r in enumerate(results, start=1):
-        print(f"{idx}. **{r['title']}**")
-        print(f"   URL: {r['url']}")
-        if r.get("snippet"):
-            print(f"   {r['snippet']}")
-        print()
-    return 0
-
-
-def cmd_fetch(args: argparse.Namespace) -> int:
-    try:
-        url = _check_public_url(args.url.strip())
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            ctype = resp.headers.get("Content-Type", "")
-            raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
-    except Exception as exc:
-        print(f"Fetch failed for {args.url}: {exc}", file=sys.stderr)
-        return 1
-
-    if "html" in ctype.lower() or "<html" in raw[:500].lower():
-        ext = _TextExtractor()
-        ext.feed(raw)
-        text = re.sub(r"\\n{3,}", "\\n\\n", "".join(ext.chunks)).strip()
-    else:
-        text = raw.strip()
-
-    limit = max(200, min(30000, args.max_chars))
-    print(f"# Fetched Page: {url}\\n")
-    print(text[:limit])
-    return 0
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        prog="web-search-agent",
-        description="Agent Hub Web Search & Fetch Agent CLI (DuckDuckGo / Tavily / Brave + safe URL reader).",
-    )
-    parser.add_argument("--version", action="version", version="web-search-agent 1.0.0")
-    sub = parser.add_subparsers(dest="subcommand")
-
-    p_search = sub.add_parser("search", help="Search the public web for a query")
-    p_search.add_argument("query", nargs="+", help="Search query string")
-    p_search.add_argument("--max", type=int, default=6, help="Maximum number of results (1-20)")
-    p_search.add_argument("--json", action="store_true", help="Emit structured JSON output")
-    p_search.set_defaults(func=cmd_search)
-
-    p_fetch = sub.add_parser("fetch", help="Fetch and extract clean text from a public URL")
-    p_fetch.add_argument("url", help="Public http/https URL to fetch")
-    p_fetch.add_argument("--max-chars", type=int, default=6000, help="Maximum characters to return")
-    p_fetch.set_defaults(func=cmd_fetch)
-
-    args = parser.parse_args()
-    if not getattr(args, "func", None):
-        parser.print_help()
-        return 0
-    return int(args.func(args))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-'''
 
 RESEARCH_ANALYST_SUBAGENT_MD = """---
 name: Research Analyst
@@ -378,7 +121,7 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
         name="Ruff Linter",
         kind="cli-engine",
         install_kind="package_cli",
-        description="Fast Python linter & formatter CLI installed via uv/pip.",
+        description="Fast Python linter & formatter CLI installed in an isolated tool venv.",
         tags=["python", "lint", "format", "static-analysis"],
         binary="ruff",
         package_manager="uv",
@@ -392,7 +135,7 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
         name="Bandit Security Scanner",
         kind="cli-engine",
         install_kind="package_cli",
-        description="Python static security analyzer (SAST) installed via uv/pip.",
+        description="Python static security analyzer (SAST) installed in an isolated tool venv.",
         tags=["python", "security", "sast", "audit"],
         binary="bandit",
         package_manager="uv",
@@ -406,7 +149,7 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
         name="HTTPie API Client",
         kind="cli-engine",
         install_kind="package_cli",
-        description="Developer-friendly HTTP/REST API testing CLI installed via uv/pip.",
+        description="Developer-friendly HTTP/REST API testing CLI installed in an isolated tool venv.",
         tags=["http", "api", "rest", "testing", "endpoint"],
         binary="http",
         package_manager="uv",
@@ -419,6 +162,38 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
 CAPABILITY_BY_ID: dict[str, InstallableCapabilitySpec] = {
     c.id: c for c in BUILTIN_INSTALLABLE_CAPABILITIES
 }
+
+# Vetted (package_manager, base_package_name) allowlist for supply-chain protection
+VETTED_PACKAGES: set[tuple[str, str]] = {
+    ((c.package_manager or "").lower(), (c.package_name or "").lower())
+    for c in BUILTIN_INSTALLABLE_CAPABILITIES
+    if c.install_kind == "package_cli" and c.package_manager and c.package_name
+}
+# Also allow pip/pipx equivalents of vetted Python packages
+for _pm, _pkg in list(VETTED_PACKAGES):
+    if _pm == "uv":
+        VETTED_PACKAGES.add(("pip", _pkg))
+        VETTED_PACKAGES.add(("pipx", _pkg))
+
+
+def _base_package_name(pkg_spec: str) -> str:
+    """Strip version specifiers (==, >=, ~=, @) to compare base package identity."""
+    raw = pkg_spec.strip().lower()
+    for sep in ("==", ">=", "<=", "~=", "!=", ">", "<"):
+        if sep in raw:
+            raw = raw.split(sep, 1)[0]
+    if "@" in raw and not raw.startswith("@"):
+        raw = raw.split("@", 1)[0]
+    return raw.strip()
+
+
+def is_vetted_install_request(req: GoalInstallRequestRecord) -> bool:
+    """Return True if the install request is a built-in/Markdown asset or a vetted package."""
+    if req.install_kind != "package_cli":
+        return True
+    pm = (req.package_manager or "uv").strip().lower()
+    pkg = _base_package_name(req.package_name or "")
+    return bool(pkg and (pm, pkg) in VETTED_PACKAGES)
 
 
 def _safe_slug(raw: str, fallback: str = "custom-capability") -> str:
@@ -463,6 +238,7 @@ def list_installable_capabilities(existing_assets: list[AssetInfo] | None = None
                     package_manager=spec.package_manager,
                     package_name=spec.package_name,
                 ),
+                "vetted": True,
                 "already_installed": _is_already_installed(spec, assets),
             }
         )
@@ -487,21 +263,77 @@ def sanitize_network_hosts(hosts: list[str]) -> list[str]:
     return clean
 
 
-def _resolve_package_install_argv(package_manager: str, package_name: str) -> list[str]:
+def _validate_package_spec(package_manager: str, package_name: str) -> tuple[str, str]:
     pm = package_manager.strip().lower()
     pkg = package_name.strip()
     if pm not in ALLOWED_PKG_MANAGERS:
         raise ValueError(
             f"Unsupported package manager '{package_manager}'. Allowed: {', '.join(sorted(ALLOWED_PKG_MANAGERS))}"
         )
-    if not PKG_NAME_RE.match(pkg) or ".." in pkg or pkg.startswith("-"):
+    if not pkg or not PKG_NAME_RE.match(pkg) or ".." in pkg or pkg.startswith("-"):
         raise ValueError(f"Invalid package name: {package_name!r}")
+    return pm, pkg
+
+
+def _wrap_in_bwrap_if_available(argv: list[str], writable_dirs: list[Path]) -> list[str]:
+    """Run package installation with read-only host FS when bubblewrap is available,
+    restricting writes strictly to the isolated tool venv and /tmp."""
+    caps = detect_security_capabilities()
+    if not caps.bwrap_works or not caps.bwrap_path:
+        return argv
+    bwrap_argv: list[str] = [
+        caps.bwrap_path,
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+    ]
+    seen: set[str] = set()
+    for d in sorted(writable_dirs, key=lambda p: len(p.resolve().parts)):
+        rp = str(d.resolve())
+        if rp not in seen:
+            seen.add(rp)
+            d.mkdir(parents=True, exist_ok=True)
+            bwrap_argv.extend(["--bind", rp, rp])
+    bwrap_argv.append("--")
+    bwrap_argv.extend(argv)
+    return bwrap_argv
+
+
+def _resolve_package_install_argv(
+    package_manager: str,
+    package_name: str,
+    *,
+    isolated_venv_dir: Path | None = None,
+) -> list[str]:
+    pm, pkg = _validate_package_spec(package_manager, package_name)
+
+    if pm in ("uv", "pip", "pipx") and isolated_venv_dir is not None:
+        venv_python = isolated_venv_dir / "bin" / "python"
+        if not venv_python.is_file():
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(isolated_venv_dir)],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+                check=True,
+            )
+        uv_exe = shutil.which("uv")
+        if pm == "uv" and uv_exe:
+            return [uv_exe, "pip", "install", "--python", str(venv_python), pkg]
+        return [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check", pkg]
 
     if pm == "uv":
         uv_exe = shutil.which("uv")
         if uv_exe:
             return [uv_exe, "tool", "install", pkg]
-        # Clean fallback to current Python's pip if uv isn't installed
         return [sys.executable, "-m", "pip", "install", "--user", pkg]
     if pm == "pip":
         return [sys.executable, "-m", "pip", "install", "--user", pkg]
@@ -514,6 +346,9 @@ def _resolve_package_install_argv(package_manager: str, package_name: str) -> li
         exe = shutil.which("npm")
         if not exe:
             raise ValueError("npm is not installed on PATH")
+        if isolated_venv_dir is not None:
+            isolated_venv_dir.mkdir(parents=True, exist_ok=True)
+            return [exe, "install", "--prefix", str(isolated_venv_dir), pkg]
         return [exe, "install", "-g", pkg]
     if pm == "cargo":
         exe = shutil.which("cargo")
@@ -553,17 +388,19 @@ def build_install_command_preview(
     if install_kind == "package_cli":
         pm = (package_manager or "uv").strip().lower()
         pkg = (package_name or slug).strip()
-        if pm == "uv":
-            return f"uv tool install {pkg}"
-        if pm == "pip":
-            return f"pip install --user {pkg}"
+        if pm in ("uv", "pip", "pipx"):
+            return f"Install {pkg} into isolated venv <config_dir>/tool-venvs/{slug} ({pm})"
         if pm == "npm":
-            return f"npm install -g {pkg}"
+            return f"npm install --prefix <config_dir>/tool-venvs/{slug} {pkg}"
         return f"{pm} install {pkg}"
     return f"Install {name or slug}"
 
 
-def _find_installed_binary(binary_name: str) -> str | None:
+def _find_installed_binary(binary_name: str, extra_dirs: list[Path] | None = None) -> str | None:
+    for d in extra_dirs or []:
+        c = d / binary_name
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c.resolve())
     found = shutil.which(binary_name)
     if found:
         return found
@@ -580,9 +417,26 @@ def _find_installed_binary(binary_name: str) -> str | None:
     return None
 
 
+def _install_builtin_script(src_filename: str, dest_path: Path) -> None:
+    """Copy a real linted/tested script from builtin_tools/ with the active Python interpreter shebang."""
+    src = (BUILTIN_TOOLS_DIR / src_filename).resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Built-in tool source missing: {src}")
+    lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
+    if lines and lines[0].startswith("#!"):
+        lines[0] = f"#!{sys.executable}\n"
+    else:
+        lines.insert(0, f"#!{sys.executable}\n")
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.write_text("".join(lines), encoding="utf-8")
+    dest_path.chmod(0o755)
+
+
 def install_capability_request(
     config: HubConfig,
     req: GoalInstallRequestRecord,
+    *,
+    confirm_package_name: str | None = None,
 ) -> tuple[str, str]:
     """Execute an explicitly user-approved capability installation safely.
     Returns (installed_asset_id, install_output_summary).
@@ -597,13 +451,8 @@ def install_capability_request(
 
         if spec.id == "web-search-agent":
             tools_dir = (config.config_dir / "tools").resolve()
-            tools_dir.mkdir(parents=True, exist_ok=True)
             script_path = tools_dir / "web_search_agent.py"
-            script_path.write_text(
-                WEB_SEARCH_AGENT_SCRIPT.replace("{python_exe}", sys.executable),
-                encoding="utf-8",
-            )
-            script_path.chmod(0o755)
+            _install_builtin_script("web_search_agent.py", script_path)
             asset_id, manifest_path = register_cli_tool(
                 config,
                 RegisterCliToolRequest(
@@ -674,20 +523,37 @@ def install_capability_request(
         return stable_id("subagent", str(dest)), f"Installed Subagent Markdown at {dest}"
 
     if req.install_kind == "package_cli":
-        pm = (req.package_manager or "uv").strip().lower()
-        pkg = (req.package_name or slug).strip()
-        binary_name = (req.binary or pkg.split("/")[-1].split("==")[0].split("@")[0]).strip()
+        pm, pkg = _validate_package_spec(req.package_manager or "uv", req.package_name or slug)
+        # Supply-chain protection: unvetted packages require explicit typed confirmation of exact package name!
+        if not is_vetted_install_request(req):
+            if (confirm_package_name or "").strip() != pkg:
+                raise ValueError(
+                    f"Unvetted package '{pkg}' requires explicit typed confirmation: "
+                    f"set confirm_package_name='{pkg}' to approve installation."
+                )
+
+        base_pkg = _base_package_name(pkg)
+        binary_name = (req.binary or base_pkg.split("/")[-1]).strip()
         if not binary_name or "/" in binary_name or ".." in binary_name:
             raise ValueError(f"Invalid CLI binary name: {binary_name!r}")
 
-        # If binary is already available on PATH / ~/.local/bin, skip redundant download and just register it
-        existing_bin = _find_installed_binary(binary_name)
+        tool_venv = (config.config_dir / "tool-venvs" / slug).resolve()
+        extra_bin_dirs = [tool_venv / "bin", tool_venv / "node_modules" / ".bin"]
+
+        # If binary is already available in isolated venv or PATH, skip download and register it
+        existing_bin = _find_installed_binary(binary_name, extra_dirs=extra_bin_dirs)
         install_log = ""
         if existing_bin:
             install_log = f"Found existing binary at {existing_bin}; skipped download."
             resolved_bin = existing_bin
         else:
-            argv = _resolve_package_install_argv(pm, pkg)
+            raw_argv = _resolve_package_install_argv(pm, pkg, isolated_venv_dir=tool_venv)
+            # Restrict host filesystem writes with bwrap when available
+            writable = [tool_venv]
+            cache_dir = Path.home() / ".cache"
+            if cache_dir.is_dir():
+                writable.append(cache_dir)
+            argv = _wrap_in_bwrap_if_available(raw_argv, writable)
             proc = subprocess.run(
                 argv,
                 capture_output=True,
@@ -699,11 +565,11 @@ def install_capability_request(
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
             if proc.returncode != 0:
                 raise RuntimeError(f"Install command failed (exit={proc.returncode}): {combined[-1000:]}")
-            install_log = combined[-1000:] or f"Installed {pkg} via {pm}"
-            resolved_bin = _find_installed_binary(binary_name)
+            install_log = combined[-1000:] or f"Installed {pkg} into {tool_venv} via {pm}"
+            resolved_bin = _find_installed_binary(binary_name, extra_dirs=extra_bin_dirs)
             if not resolved_bin:
                 raise RuntimeError(
-                    f"Package '{pkg}' installed, but executable '{binary_name}' was not found on PATH or ~/.local/bin."
+                    f"Package '{pkg}' installed, but executable '{binary_name}' was not found in {tool_venv} or PATH."
                 )
 
         asset_id, manifest_path = register_cli_tool(

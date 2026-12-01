@@ -356,9 +356,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
-  approveGoalInstall: (campaignId: string, installId: string) =>
+  approveGoalInstall: (campaignId: string, installId: string, confirmPackageName?: string) =>
     request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/approve`, {
       method: "POST",
+      body: JSON.stringify(
+        confirmPackageName ? { confirm_package_name: confirmPackageName } : {}
+      ),
     }),
   rejectGoalInstall: (campaignId: string, installId: string) =>
     request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/reject`, {

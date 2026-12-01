@@ -531,6 +531,7 @@ export interface GoalFactRecord {
   anchor: string;
   kind: GoalFactKind;
   confidence: "high" | "medium" | "low";
+  trust?: "trusted" | "untrusted";
   title: string;
   detail: string;
   evidence_ref: string | null;
@@ -588,6 +589,7 @@ export interface GoalInstallRequestRecord {
   name: string;
   kind: "cli-engine" | "subagent" | "skill";
   install_kind: "builtin_agent" | "package_cli" | "skill_md" | "subagent_md";
+  vetted?: boolean;
   description: string;
   reason: string;
   command_preview: string;
