@@ -162,6 +162,54 @@ def _build_tool_defs(spec: dict[str, Any]) -> list[dict[str, Any]]:
             ]
         )
 
+    if spec.get("goal_campaign_id"):
+        tools.append(
+            {
+                "name": "record_fact",
+                "description": (
+                    "Record a concise, verified fact, finding, or blocker into the Goal Orchestrator's "
+                    "Knowledge Graph so the Planner and sibling Workers can act on it."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "anchor": {
+                            "type": "string",
+                            "description": "Exploration anchor (e.g. 'repo:app', 'file:src/main.py', 'check:ruff').",
+                        },
+                        "kind": {
+                            "type": "string",
+                            "enum": ["verified_fact", "finding", "artifact", "blocker", "hypothesis"],
+                            "description": "Fact category.",
+                        },
+                        "title": {"type": "string", "description": "Short 1-line summary."},
+                        "detail": {"type": "string", "description": "Evidence or concrete details."},
+                        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+                    },
+                    "required": ["anchor", "kind", "title", "detail"],
+                },
+            }
+        )
+
+    if spec.get("traces_dir"):
+        tools.append(
+            {
+                "name": "search_sibling_traces",
+                "description": (
+                    "Search raw execution logs of sibling Workers in this Goal campaign to learn how "
+                    "previous steps solved errors, flags, or repo quirks without duplicating work."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Case-insensitive substring to search for."},
+                        "intent_id": {"type": "string", "description": "Optional sibling intent ID filter."},
+                    },
+                    "required": ["query"],
+                },
+            }
+        )
+
     return tools
 
 
@@ -172,6 +220,7 @@ def _execute_tool(
     spec: dict[str, Any],
     work_dir: Path,
     artifact_dir: Path,
+    state_dir: Path,
     failed_cmd_counts: dict[str, int],
 ) -> tuple[str, bool, str | None]:
     """Execute one tool call. Returns (output_text, is_error, ask_user_question_or_none)."""
@@ -302,6 +351,52 @@ def _execute_tool(
             content = str(args.get("content") or "")
             dest.write_text(content, encoding="utf-8")
             return f"Saved artifact '{fname}' ({len(content)} chars).", False, None
+
+        if name == "record_fact":
+            fact_entry = {
+                "anchor": str(args.get("anchor") or "repo:default")[:160],
+                "kind": str(args.get("kind") or "verified_fact"),
+                "title": str(args.get("title") or "Recorded fact")[:240],
+                "detail": str(args.get("detail") or "")[:2000],
+                "confidence": str(args.get("confidence") or "high"),
+            }
+            facts_file = state_dir / "recorded_facts.jsonl"
+            with facts_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(fact_entry, ensure_ascii=False) + "\n")
+            return f"Recorded fact [{fact_entry['kind']}] on {fact_entry['anchor']}: {fact_entry['title']}", False, None
+
+        if name == "search_sibling_traces":
+            tdir_raw = spec.get("traces_dir")
+            if not tdir_raw:
+                return "No sibling trace directory available for this run.", False, None
+            tdir = Path(str(tdir_raw))
+            if not tdir.is_dir():
+                return "No sibling traces recorded yet.", False, None
+            q = str(args.get("query") or "").strip().lower()
+            if not q:
+                return "Query cannot be empty.", True, None
+            intent_filter = str(args.get("intent_id") or "").strip()
+            hits: list[str] = []
+            for p in sorted(tdir.glob("*.log")):
+                if intent_filter and intent_filter not in p.name:
+                    continue
+                try:
+                    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for idx, ln in enumerate(lines, start=1):
+                    if q in ln.lower():
+                        ctx_start = max(0, idx - 2)
+                        ctx_end = min(len(lines), idx + 2)
+                        excerpt = "\n".join(f"  L{j + 1}: {lines[j][:220]}" for j in range(ctx_start, ctx_end))
+                        hits.append(f"[{p.name} @ L{idx}]\n{excerpt}")
+                        if len(hits) >= 12:
+                            break
+                if len(hits) >= 12:
+                    break
+            if not hits:
+                return f"No matches for '{q}' in sibling traces.", False, None
+            return ("\n\n".join(hits))[:4000], False, None
 
         if name == "ask_user":
             q = str(args.get("question") or "Please confirm how you would like me to proceed.").strip()
@@ -621,7 +716,6 @@ def main() -> int:
     base_url = str(spec["base_url"])
     model = str(spec["model"])
     env_var = spec.get("env_var")
-    api_key = os.environ.get(str(env_var)) if env_var else None
     max_steps = int(spec.get("max_steps") or 10)
     system_prompt = str(spec["system_prompt"])
 
@@ -672,17 +766,60 @@ def main() -> int:
     final_response = ""
     pending_ask_id: str | None = None
 
+    brain_candidates: list[dict[str, Any]] = [
+        {
+            "id": str(spec.get("brain_id") or f"{provider}:{model}"),
+            "provider": provider,
+            "base_url": base_url,
+            "model": model,
+            "env_var": env_var,
+        }
+    ]
+    for fb in spec.get("fallback_brains") or []:
+        if isinstance(fb, dict) and fb.get("base_url") and fb.get("provider"):
+            brain_candidates.append(fb)
+    active_brain_idx = 0
+
     try:
         for _step in range(max_steps):
-            text, tool_calls, usage = _call_llm(
-                provider=provider,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
-                system_prompt=system_prompt,
-                messages=messages,
-                tools=tools,
-            )
+            last_err: Exception | None = None
+            text = ""
+            tool_calls: list[dict[str, Any]] = []
+            usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            while active_brain_idx < len(brain_candidates):
+                bc = brain_candidates[active_brain_idx]
+                bc_key = os.environ.get(str(bc["env_var"])) if bc.get("env_var") else None
+                try:
+                    text, tool_calls, usage = _call_llm(
+                        provider=str(bc["provider"]),
+                        base_url=str(bc["base_url"]),
+                        model=str(bc["model"]),
+                        api_key=bc_key,
+                        system_prompt=system_prompt,
+                        messages=messages,
+                        tools=tools,
+                    )
+                    last_err = None
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    err_s = str(exc)
+                    is_failover = any(
+                        tok in err_s
+                        for tok in ("HTTP 429", "HTTP 401", "HTTP 403", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "connection failed", "timed out")
+                    )
+                    if is_failover and active_brain_idx + 1 < len(brain_candidates):
+                        nxt = brain_candidates[active_brain_idx + 1]
+                        print(
+                            f"[agent-hub failover] Brain {bc.get('id')} failed ({err_s[:160]}); switching to {nxt.get('id')}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        active_brain_idx += 1
+                        continue
+                    raise
+            if last_err is not None:
+                raise last_err
             total_in += usage["input_tokens"]
             total_out += usage["output_tokens"]
 
@@ -754,6 +891,7 @@ def main() -> int:
                     spec=spec,
                     work_dir=work_dir,
                     artifact_dir=artifact_dir,
+                    state_dir=state_dir,
                     failed_cmd_counts=failed_cmd_counts,
                 )
                 _emit(

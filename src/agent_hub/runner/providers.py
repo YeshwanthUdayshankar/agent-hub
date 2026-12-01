@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -511,3 +512,130 @@ def register_cli_tool(config: HubConfig, req: RegisterCliToolRequest) -> tuple[s
     out_path = engines_dir / f"{slug}.yaml"
     out_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
     return f"engine_{slug}", out_path
+
+
+# ---------------------------------------------------------------------------
+# ARTEX-Style Self-Healing ModelPool (Automatic 429 / Quota / Timeout Failover)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _PoolEntry:
+    brain: ResolvedBrain
+    cooldown_until: float = 0.0
+    cooldown_reason: str = ""
+    fail_count: int = 0
+    success_count: int = 0
+
+
+class ModelPool:
+    """Ordered pool of model brains with automatic exponential cooldown & failover on
+    HTTP 429 rate-limits, auth expirations, 5xx errors, or timeouts."""
+
+    def __init__(self, brains: list[ResolvedBrain]) -> None:
+        self._entries: list[_PoolEntry] = [_PoolEntry(brain=b) for b in brains]
+        self._by_id: dict[str, _PoolEntry] = {e.brain.id: e for e in self._entries}
+
+    @property
+    def brains(self) -> list[ResolvedBrain]:
+        return [e.brain for e in self._entries]
+
+    def next_healthy(self, *, prefer_kind: str | None = None) -> ResolvedBrain | None:
+        if not self._entries:
+            return None
+        now = time.monotonic()
+        ordered = list(self._entries)
+        if prefer_kind:
+            ordered.sort(key=lambda e: 0 if e.brain.kind == prefer_kind else 1)
+        for entry in ordered:
+            if entry.cooldown_until <= now:
+                return entry.brain
+        # All brains on cooldown: return the one whose cooldown expires soonest
+        soonest = min(ordered, key=lambda e: e.cooldown_until)
+        return soonest.brain
+
+    def mark_healthy(self, brain_id: str) -> None:
+        entry = self._by_id.get(brain_id)
+        if entry is not None:
+            entry.cooldown_until = 0.0
+            entry.cooldown_reason = ""
+            entry.fail_count = 0
+            entry.success_count += 1
+
+    def mark_failed(
+        self,
+        brain_id: str,
+        reason: str,
+        *,
+        rate_limited: bool = False,
+    ) -> tuple[ResolvedBrain | None, str]:
+        entry = self._by_id.get(brain_id)
+        if entry is not None:
+            entry.fail_count += 1
+            base_cd = 60.0 if rate_limited else 30.0
+            cd = min(900.0, base_cd * (2 ** min(entry.fail_count - 1, 4)))
+            entry.cooldown_until = time.monotonic() + cd
+            entry.cooldown_reason = reason[:200]
+        nxt = self.next_healthy()
+        if nxt is not None and nxt.id != brain_id:
+            return nxt, f"Brain '{brain_id}' placed on cooldown ({reason[:120]}); failing over to '{nxt.id}'."
+        return nxt, f"Brain '{brain_id}' failed ({reason[:120]}); no healthy fallback brain available."
+
+    def status_snapshot(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        out: list[dict[str, Any]] = []
+        for e in self._entries:
+            rem = max(0, int(round(e.cooldown_until - now)))
+            out.append(
+                {
+                    "id": e.brain.id,
+                    "name": e.brain.name,
+                    "kind": e.brain.kind,
+                    "provider": e.brain.provider,
+                    "model": e.brain.model,
+                    "status": "cooldown" if rem > 0 else "healthy",
+                    "cooldown_remaining_s": rem,
+                    "cooldown_reason": e.cooldown_reason if rem > 0 else "",
+                    "success_count": e.success_count,
+                    "fail_count": e.fail_count,
+                }
+            )
+        return out
+
+
+def resolve_brain_pool(
+    config: HubConfig,
+    *,
+    brain_ids: list[str] | None,
+    env: dict[str, str],
+    env_profile: str | None = None,
+    model_override: str | None = None,
+) -> ModelPool:
+    """Resolve an ordered ModelPool (preferring Direct Model APIs first, then Coding CLIs)."""
+    resp = detect_brains(config, env=env, env_profile=env_profile)
+    candidates = [b.strip() for b in (brain_ids or []) if b and b.strip() and b.strip() != "auto"]
+    if not candidates:
+        # Auto-populate: ready direct model APIs first (strict JSON + fast 429 failover), then ready coding CLIs
+        api_ready = [b.id for b in resp.brains if b.available and b.kind == "model-api"]
+        cli_ready = [b.id for b in resp.brains if b.available and b.kind == "coding-cli"]
+        candidates = api_ready + cli_ready
+
+    resolved: list[ResolvedBrain] = []
+    seen: set[str] = set()
+    for cid in candidates:
+        if cid in seen:
+            continue
+        try:
+            rb = resolve_brain(
+                config,
+                brain_id=cid,
+                env=env,
+                env_profile=env_profile,
+                model_override=model_override if len(resolved) == 0 else None,
+            )
+            seen.add(rb.id)
+            resolved.append(rb)
+        except ValueError:
+            continue
+
+    return ModelPool(resolved)

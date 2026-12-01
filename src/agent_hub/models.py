@@ -497,5 +497,173 @@ class HealthStatus(BaseModel):
     langfuse_reachable: bool = False
     active_runs: int = 0
     active_schedules: int = 0
+    active_goals: int = 0
     needs_onboarding: bool = False
     service_status: ServiceStatusInfo | None = None
+
+
+# ---------------------------------------------------------------------------
+# ARTEX-Inspired Dual-Graph Goal Orchestrator Models
+# ---------------------------------------------------------------------------
+
+GoalStatus = Literal[
+    "planning",
+    "awaiting_approval",
+    "running",
+    "paused",
+    "awaiting_replan",
+    "succeeded",
+    "failed",
+    "cancelled",
+]
+GoalIntentStatus = Literal[
+    "proposed",
+    "approved",
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "skipped",
+]
+GoalFactKind = Literal[
+    "verified_fact",
+    "finding",
+    "artifact",
+    "blocker",
+    "hypothesis",
+    "diff_summary",
+]
+
+
+class GoalCreateRequest(BaseModel):
+    title: str = ""
+    goal_prompt: str = Field(min_length=3)
+    target_repo_ids: list[str] = Field(min_length=1)
+    allowed_asset_kinds: list[str] = Field(
+        default_factory=lambda: ["cli-engine", "subagent", "skill", "cli-agent"]
+    )
+    brain_pool: list[str] = Field(default_factory=list)
+    model_override: str | None = None
+    env_profile: str | None = None
+    security_profile: SecurityProfile = "safe_sandbox"
+    network_allowlist: list[str] = Field(default_factory=list)
+    allow_edits: bool = True
+    auto_approve_adaptive: bool = False
+    max_intents: int = Field(default=12, ge=1, le=50)
+    max_parallel_workers: int = Field(default=2, ge=1, le=6)
+    max_steps_per_worker: int = Field(default=10, ge=1, le=30)
+
+
+class GoalIntentUpdateRequest(BaseModel):
+    title: str | None = None
+    objective: str | None = None
+    status: Literal["proposed", "approved", "skipped"] | None = None
+    allow_edits: bool | None = None
+
+
+class GoalReplanRequest(BaseModel):
+    feedback: str = Field(min_length=1)
+
+
+class GoalApproveRequest(BaseModel):
+    intent_ids: list[str] = Field(default_factory=list)
+    auto_approve_adaptive: bool | None = None
+
+
+class GoalCampaignRecord(BaseModel):
+    id: str
+    title: str
+    goal_prompt: str
+    status: GoalStatus
+    target_repo_ids: list[str] = Field(default_factory=list)
+    allowed_asset_kinds: list[str] = Field(default_factory=list)
+    brain_pool: list[str] = Field(default_factory=list)
+    model_override: str | None = None
+    env_profile: str | None = None
+    security_profile: SecurityProfile = "safe_sandbox"
+    network_allowlist: list[str] = Field(default_factory=list)
+    allow_edits: bool = True
+    auto_approve_adaptive: bool = False
+    max_intents: int = 12
+    max_parallel_workers: int = 2
+    max_steps_per_worker: int = 10
+    campaign_worktrees: dict[str, dict[str, str]] = Field(default_factory=dict)
+    planner_summary: str = ""
+    final_report_md: str = ""
+    error_message: str | None = None
+    total_tokens: int = 0
+    intents_total: int = 0
+    intents_completed: int = 0
+    facts_count: int = 0
+    created_at: str
+    updated_at: str
+    finished_at: str | None = None
+
+
+class GoalIntentRecord(BaseModel):
+    id: str
+    campaign_id: str
+    seq: int
+    title: str
+    objective: str
+    anchor: str
+    dedup_key: str
+    depends_on: list[str] = Field(default_factory=list)
+    assigned_asset_id: str | None = None
+    assigned_asset_name: str = ""
+    assigned_asset_kind: str = "coding-cli"
+    cli_command: str | None = None
+    companion_clis: list[str] = Field(default_factory=list)
+    run_mode: Literal["direct", "agent"] = "agent"
+    target_repo_id: str
+    target_repo_name: str = ""
+    allow_edits: bool = True
+    is_adaptive: bool = False
+    status: GoalIntentStatus = "proposed"
+    run_id: str | None = None
+    brain_used: str | None = None
+    result_summary: str = ""
+    created_at: str
+    finished_at: str | None = None
+
+
+class GoalFactRecord(BaseModel):
+    id: str
+    campaign_id: str
+    source_intent_id: str | None = None
+    source_run_id: str | None = None
+    anchor: str
+    kind: GoalFactKind = "verified_fact"
+    confidence: Literal["high", "medium", "low"] = "high"
+    title: str
+    detail: str = ""
+    evidence_ref: str | None = None
+    created_at: str
+
+
+class GoalEventRecord(BaseModel):
+    id: str
+    campaign_id: str
+    seq: int
+    ts: str
+    kind: Literal["planner", "approval", "worker", "fact", "failover", "replan", "error", "complete"]
+    title: str
+    detail: str = ""
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class GoalTraceMatch(BaseModel):
+    intent_id: str
+    intent_title: str
+    run_id: str
+    line_number: int
+    snippet: str
+
+
+class GoalDetailResponse(BaseModel):
+    campaign: GoalCampaignRecord
+    intents: list[GoalIntentRecord] = Field(default_factory=list)
+    facts: list[GoalFactRecord] = Field(default_factory=list)
+    events: list[GoalEventRecord] = Field(default_factory=list)
+    brain_pool_status: list[dict[str, Any]] = Field(default_factory=list)
+    worktree_diffs: list[dict[str, Any]] = Field(default_factory=list)

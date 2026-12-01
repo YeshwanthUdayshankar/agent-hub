@@ -265,7 +265,8 @@ def build_cli_engine_plan(
 
     exec_mode: ExecMode = req.exec_mode or engine.execution.mode
     isolation_mode: IsolationMode = req.isolation_mode or engine.execution.default_isolation
-    engine_cwd = Path(engine.cwd).expanduser().resolve()
+    rendered_cwd = _render_token(engine.cwd, context) if engine.cwd else str(target_path)
+    engine_cwd = Path(rendered_cwd).expanduser().resolve()
 
     return ExecutionPlan(
         asset_name=engine.name,
@@ -630,6 +631,7 @@ def build_cli_agent_plan(
     run_dir: Path,
     work_dir: Path,
     artifact_dir: Path,
+    campaign_context: dict[str, Any] | None = None,
 ) -> ExecutionPlan:
     """Build an agentic execution plan wrapping any CLI Engine or Custom Local CLI.
 
@@ -678,8 +680,16 @@ def build_cli_agent_plan(
             "help_text": probe_info.help_text,
         }
         cli_cmd_display = " ".join([str(primary_exe), *primary_base_args])
+    elif asset is not None and asset.kind in ("skill", "subagent", "instruction"):
+        primary_name = asset.name
+        display_name = f"{asset.name} (Agent)"
+        asset_p = Path(asset.path)
+        extra_ro.append(asset_p if asset_p.is_dir() else asset_p.parent)
+        cli_cmd_display = f"{asset.kind}:{asset.name}"
     else:
-        raise ValueError("Provide either a CLI Engine asset or cli_command when run_mode='agent'")
+        primary_name = "workspace"
+        display_name = "Goal Worker Agent"
+        cli_cmd_display = "workspace-agent"
 
     # Optional companion CLI allowlist (strict discrete argv, never sh -c)
     for comp in req.companion_clis:
@@ -710,13 +720,27 @@ def build_cli_agent_plan(
     )
     help_section = (
         f"CLI `--help` reference for `{primary_name}`:\n```\n{allowed_clis[primary_name]['help_text'][:2200]}\n```"
-        if allowed_clis[primary_name].get("help_text")
-        else f"Primary CLI binary: `{cli_cmd_display}`"
+        if primary_name in allowed_clis and allowed_clis[primary_name].get("help_text")
+        else f"Assigned capability: `{cli_cmd_display}`"
     )
+    asset_guidance = ""
+    if asset is not None and asset.kind == "skill":
+        s_md = Path(asset.path) / "SKILL.md"
+        if s_md.is_file():
+            asset_guidance = f"Follow Skill '{asset.name}' ({s_md}):\n\n{s_md.read_text(encoding='utf-8', errors='ignore')[:4000]}"
+    elif asset is not None and asset.kind in ("subagent", "instruction"):
+        a_p = Path(asset.path)
+        if a_p.is_file():
+            _, body = parse_frontmatter(a_p.read_text(encoding="utf-8", errors="ignore"))
+            asset_guidance = f"Follow {asset.kind} '{asset.name}':\n\n{body.strip()[:4000]}"
     companion_note = (
         f"Allowed companion CLIs: {', '.join(k for k in allowed_clis if k != primary_name)}."
         if len(allowed_clis) > 1
-        else f"Strict single-CLI mode: ONLY `{primary_name}` is permitted via run_cli."
+        else (
+            f"Strict single-CLI mode: ONLY `{primary_name}` is permitted via run_cli."
+            if allowed_clis
+            else "No CLI binary attached; use file inspection, editing, artifact, fact, and trace tools."
+        )
     )
 
     # Path A: Coding CLI Brain (claude / agy / gemini / codex)
@@ -770,30 +794,37 @@ def build_cli_agent_plan(
     spec_path = agent_state_dir / "spec.json"
 
     system_prompt = "\n\n".join(
-        [
-            "You are Agent Hub's sandboxed CLI Agent. Accomplish the user's goal methodically using your tools.",
+        part
+        for part in [
+            "You are Agent Hub's sandboxed Worker Agent. Accomplish your assigned objective methodically using your tools.",
             f"Target workspace (isolated worktree): {work_dir}",
             f"Artifact output directory: {artifact_dir} (save reports/deliverables via write_artifact)",
             edit_rule,
             companion_note,
+            asset_guidance,
             help_section,
             "Workflow guidelines:\n"
-            "1. Start by running the primary CLI tool via `run_cli` (or listing files if needed).\n"
+            "1. Start by running the primary CLI tool via `run_cli` (if available) or inspecting workspace files.\n"
             "2. Inspect relevant files with `read_file` before making any edits.\n"
             "3. If edits are allowed and you fix issues, re-run the CLI to verify the fix succeeded.\n"
-            "4. Save a clean summary report with `write_artifact` when helpful.\n"
-            "5. If you need user confirmation or clarification, call `ask_user` with a concise question.\n"
+            "4. Record verified discoveries/findings with `record_fact` when available, and check sibling logs with `search_sibling_traces` if needed.\n"
+            "5. Save a clean summary report with `write_artifact` when helpful.\n"
             "6. When done, respond with a concise final summary.",
         ]
+        if part
     )
 
     session_id = f"cliagent-{run_id}"
-    spec_payload = {
+    cc = campaign_context or {}
+    fallback_brains: list[dict[str, Any]] = list(cc.get("fallback_brains") or [])
+    spec_payload: dict[str, Any] = {
         "session_id": session_id,
+        "brain_id": brain.id,
         "provider": brain.provider,
         "base_url": brain.base_url,
         "model": brain.model,
         "env_var": brain.env_var,
+        "fallback_brains": fallback_brains,
         "work_dir": str(work_dir),
         "artifact_dir": str(artifact_dir),
         "allow_edits": bool(req.allow_edits),
@@ -803,6 +834,13 @@ def build_cli_agent_plan(
         "system_prompt": system_prompt,
         "goal_prompt": goal_text,
     }
+    if cc.get("goal_campaign_id"):
+        spec_payload["goal_campaign_id"] = str(cc["goal_campaign_id"])
+    if cc.get("traces_dir"):
+        spec_payload["traces_dir"] = str(cc["traces_dir"])
+        tdir_p = Path(str(cc["traces_dir"]))
+        if tdir_p.is_dir():
+            extra_ro.append(tdir_p)
     spec_path.write_text(json.dumps(spec_payload, indent=2), encoding="utf-8")
 
     runner_script = Path(__file__).resolve().parent / "cli_agent_runner.py"
@@ -815,6 +853,11 @@ def build_cli_agent_plan(
     explicit_keys: set[str] = set()
     if brain.env_var:
         explicit_keys.add(brain.env_var)
+    for fb in fallback_brains:
+        if fb.get("api_host") and fb["api_host"] not in allow_hosts:
+            allow_hosts.append(str(fb["api_host"]))
+        if fb.get("env_var"):
+            explicit_keys.add(str(fb["env_var"]))
 
     # Deduplicate RO dirs
     dedup_ro: list[Path] = []

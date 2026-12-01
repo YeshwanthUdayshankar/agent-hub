@@ -103,6 +103,34 @@ while i < len(args):
     else:
         i += 1
 
+if "Strategist Planner" in prompt and "waking up on a Dual-Graph" in prompt:
+    out_obj = {
+        "action": "complete",
+        "reasoning": "All planned steps succeeded and facts are verified.",
+        "final_report_md": "# E2E Goal Achieved\\n\\nExecuted Demo Mutate Engine and verified all facts cleanly.\\n",
+    }
+    print(json.dumps({"event": "result", "result": {"conversation_id": "conv-planner-2", "status": "SUCCESS", "response": json.dumps(out_obj), "usage": {"total_tokens": 110}}}), flush=True)
+    sys.exit(0)
+if "Strategist Planner" in prompt:
+    out_obj = {
+        "title": "E2E Autonomous Audit Plan",
+        "summary": "Run Demo Mutate Engine in worktree to audit and update beta-app.",
+        "intents": [
+            {
+                "id": "step_1",
+                "title": "Run Demo Mutate Audit",
+                "objective": "Execute Demo Mutate Engine against beta-app in isolated campaign worktree.",
+                "anchor": "check:demo-audit",
+                "depends_on": [],
+                "assigned_asset_id": "engine_demo-mutate",
+                "run_mode": "direct",
+                "allow_edits": True,
+            }
+        ],
+    }
+    print(json.dumps({"event": "result", "result": {"conversation_id": "conv-planner-1", "status": "SUCCESS", "response": json.dumps(out_obj), "usage": {"total_tokens": 140}}}), flush=True)
+    sys.exit(0)
+
 # Persist mock session state in the run's artifact dir (RW + stable across turns inside bwrap)
 state_dir = Path(os.environ.get("AGENT_HUB_ARTIFACT_DIR") or ${JSON.stringify(mockCliStateDir)}) / ".mock-session"
 state_dir.mkdir(parents=True, exist_ok=True)
@@ -655,10 +683,31 @@ engines:
     await page.locator("span.rounded-full", { hasText: /^awaiting input$/ }).waitFor({ timeout: 15000 });
     console.log("✓ Flow 16: Register Local CLI, --help probe & Run Any CLI as Agent (Goal-Driven) verified");
 
+    // 17. ARTEX-Inspired Dual-Graph Goal Orchestrator (Plan -> Approve -> Execute -> Knowledge Graph -> Final Report)
+    await page.locator("aside").getByRole("button", { name: /^Goals/i }).click();
+    await page.getByText(/Goal Orchestrator \(Plan/i).waitFor();
+    await page
+      .getByPlaceholder(/Describe what you want achieved across your repo/i)
+      .fill("Audit beta-app using Demo Mutate Engine and synthesize a final report.");
+    // Pin cli:agy brain for deterministic E2E planning regardless of host Ollama/API keys
+    await page.getByRole("button", { name: "cli:agy", exact: true }).click();
+    await page.getByRole("button", { name: /Generate Execution Plan/i }).click();
+    await page.getByText("Execution Plan Ready — Review Steps & Grant Permission").waitFor({ timeout: 20000 });
+    await page.getByText("Run Demo Mutate Audit").first().waitFor();
+    await snap("21-goals-plan-approval.png");
+    await page.getByRole("button", { name: /Approve & Execute/i }).click();
+    await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 25000 });
+    await page.getByRole("button", { name: /Knowledge Graph/i }).click();
+    await page.getByText("check:demo-audit").first().waitFor();
+    await page.getByRole("button", { name: /Final Report & Diff/i }).click();
+    await page.getByText("E2E Goal Achieved").first().waitFor();
+    await snap("22-goals-completed.png");
+    console.log("✓ Flow 17: Goal Orchestrator (Plan -> Permission Gate -> Autonomous Execution -> Knowledge Graph -> Report) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 16 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 17 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

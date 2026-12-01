@@ -8,6 +8,10 @@ import type {
   DirectoryBrowseResponse,
   EnvProfileSummary,
   ExecMode,
+  GoalCampaignRecord,
+  GoalDetailResponse,
+  GoalIntentRecord,
+  GoalTraceMatch,
   HealthStatus,
   IsolationMode,
   LinkMode,
@@ -294,4 +298,72 @@ export const api = {
     request<{ discarded: boolean }>(`/api/runs/${id}/worktree/discard`, { method: "POST" }),
   readArtifact: (runId: string, relpath: string) =>
     request<string>(`/api/runs/${runId}/artifacts/${encodeURI(relpath)}`),
+
+  // ARTEX-Inspired Dual-Graph Goal Orchestrator
+  goals: () => request<GoalCampaignRecord[]>("/api/goals"),
+  createGoal: (payload: {
+    title?: string;
+    goal_prompt: string;
+    target_repo_ids: string[];
+    allowed_asset_kinds?: string[];
+    brain_pool?: string[];
+    model_override?: string | null;
+    env_profile?: string | null;
+    security_profile?: SecurityProfile;
+    network_allowlist?: string[];
+    allow_edits?: boolean;
+    auto_approve_adaptive?: boolean;
+    max_intents?: number;
+    max_parallel_workers?: number;
+    max_steps_per_worker?: number;
+  }) =>
+    request<GoalCampaignRecord>("/api/goals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  goalDetail: (id: string) => request<GoalDetailResponse>(`/api/goals/${id}`),
+  deleteGoal: (id: string) => request<{ deleted: string }>(`/api/goals/${id}`, { method: "DELETE" }),
+  updateGoalIntent: (
+    campaignId: string,
+    intentId: string,
+    payload: {
+      title?: string;
+      objective?: string;
+      status?: "proposed" | "approved" | "skipped";
+      allow_edits?: boolean;
+    }
+  ) =>
+    request<GoalIntentRecord>(`/api/goals/${campaignId}/intents/${intentId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  replanGoal: (campaignId: string, feedback: string) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/replan`, {
+      method: "POST",
+      body: JSON.stringify({ feedback }),
+    }),
+  approveGoal: (
+    campaignId: string,
+    payload?: { intent_ids?: string[]; auto_approve_adaptive?: boolean }
+  ) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+  pauseGoal: (campaignId: string) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/pause`, { method: "POST" }),
+  resumeGoal: (campaignId: string) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/resume`, { method: "POST" }),
+  cancelGoal: (campaignId: string) =>
+    request<GoalCampaignRecord>(`/api/goals/${campaignId}/cancel`, { method: "POST" }),
+  searchGoalTraces: (campaignId: string, q: string) =>
+    request<GoalTraceMatch[]>(`/api/goals/${campaignId}/traces/search?q=${encodeURIComponent(q)}`),
+  applyGoalWorktrees: (campaignId: string) =>
+    request<{ applied: Record<string, string[]> }>(`/api/goals/${campaignId}/worktree/apply`, {
+      method: "POST",
+    }),
+  discardGoalWorktrees: (campaignId: string) =>
+    request<{ discarded: boolean }>(`/api/goals/${campaignId}/worktree/discard`, {
+      method: "POST",
+    }),
 };

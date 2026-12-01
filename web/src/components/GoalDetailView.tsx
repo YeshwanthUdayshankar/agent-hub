@@ -1,0 +1,788 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Play,
+  Pause,
+  Square,
+  Sparkles,
+  RefreshCw,
+  Search,
+  ExternalLink,
+  GitBranch,
+  Database,
+  Activity,
+  FileText,
+  AlertTriangle,
+  Shield,
+  Download,
+  Loader2,
+  Check,
+  SkipForward,
+} from "lucide-react";
+import { api, wsUrl } from "../api";
+import type { GoalDetailResponse, GoalFactRecord, GoalIntentRecord, GoalTraceMatch } from "../types";
+import { goalStatusLabel, goalStatusStyle } from "./GoalsView";
+
+interface Props {
+  goalId: string;
+  onBack: () => void;
+  onOpenRun: (runId: string) => void;
+}
+
+type GoalTab = "plan" | "facts" | "timeline" | "report";
+
+export function GoalDetailView({ goalId, onBack, onOpenRun }: Props) {
+  const [detail, setDetail] = useState<GoalDetailResponse | null>(null);
+  const [tab, setTab] = useState<GoalTab>("plan");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reviseFeedback, setReviseFeedback] = useState("");
+  const [showRevise, setShowRevise] = useState(false);
+  const [traceQuery, setTraceQuery] = useState("");
+  const [traceResults, setTraceResults] = useState<GoalTraceMatch[] | null>(null);
+  const [applyMsg, setApplyMsg] = useState<string | null>(null);
+  const [editingIntentId, setEditingIntentId] = useState<string | null>(null);
+  const [editObjective, setEditObjective] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await api.goalDetail(goalId);
+      setDetail(res);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [goalId]);
+
+  useEffect(() => {
+    setLoading(true);
+    void refresh();
+    const ws = new WebSocket(wsUrl(`/api/goals/${goalId}/stream`));
+    ws.onmessage = () => {
+      void refresh();
+    };
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 2000);
+    return () => {
+      ws.close();
+      window.clearInterval(timer);
+    };
+  }, [goalId, refresh]);
+
+  const factsByAnchor = useMemo(() => {
+    const map: Record<string, GoalFactRecord[]> = {};
+    for (const f of detail?.facts || []) {
+      (map[f.anchor] ||= []).push(f);
+    }
+    return Object.entries(map);
+  }, [detail?.facts]);
+
+  const handleApprove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.approveGoal(goalId);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevise = async () => {
+    if (!reviseFeedback.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.replanGoal(goalId, reviseFeedback.trim());
+      setReviseFeedback("");
+      setShowRevise(false);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleSkip = async (it: GoalIntentRecord) => {
+    const nextStatus = it.status === "skipped" ? "proposed" : "skipped";
+    try {
+      await api.updateGoalIntent(goalId, it.id, { status: nextStatus });
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSaveObjective = async (it: GoalIntentRecord) => {
+    if (!editObjective.trim()) return;
+    try {
+      await api.updateGoalIntent(goalId, it.id, { objective: editObjective.trim() });
+      setEditingIntentId(null);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSearchTraces = async () => {
+    if (!traceQuery.trim()) {
+      setTraceResults(null);
+      return;
+    }
+    try {
+      const hits = await api.searchGoalTraces(goalId, traceQuery.trim());
+      setTraceResults(hits);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleApplyWorktrees = async () => {
+    setBusy(true);
+    try {
+      const res = await api.applyGoalWorktrees(goalId);
+      const summary = Object.entries(res.applied)
+        .map(([repo, files]) => `${repo}: ${files.length} file(s)`)
+        .join(", ");
+      setApplyMsg(`Applied campaign changes (${summary || "up to date"}).`);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDiscardWorktrees = async () => {
+    setBusy(true);
+    try {
+      await api.discardGoalWorktrees(goalId);
+      setApplyMsg("Discarded campaign worktrees.");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const downloadReport = () => {
+    if (!detail?.campaign.final_report_md) return;
+    const blob = new Blob([detail.campaign.final_report_md], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${detail.campaign.id}-report.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (loading && !detail) {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-xs text-slate-400">
+        <Loader2 className="h-4 w-4 animate-spin text-violet-400" />
+        Loading Goal campaign...
+      </div>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <div className="space-y-3">
+        <button onClick={onBack} className="inline-flex items-center gap-1.5 text-xs text-sky-400 hover:underline">
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Goals
+        </button>
+        <div className="rounded-xl border border-rose-800 bg-rose-950/40 p-4 text-xs text-rose-200">
+          {error || "Goal campaign not found."}
+        </div>
+      </div>
+    );
+  }
+
+  const { campaign, intents, facts, events, brain_pool_status, worktree_diffs } = detail;
+  const needsApproval = campaign.status === "awaiting_approval" || campaign.status === "awaiting_replan";
+  const seqById = Object.fromEntries(intents.map((i) => [i.id, i.seq]));
+  const totalChanges = worktree_diffs.reduce((acc, d) => acc + d.files.length, 0);
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <button
+              onClick={onBack}
+              className="mt-0.5 rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-white">{campaign.title}</h2>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${goalStatusStyle(
+                    campaign.status
+                  )}`}
+                >
+                  {goalStatusLabel(campaign.status)}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                  <Shield className="h-3 w-3" />
+                  {campaign.security_profile.replace("_", " ")}
+                </span>
+                {campaign.total_tokens > 0 && (
+                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                    {campaign.total_tokens.toLocaleString()} tok
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-slate-300">{campaign.goal_prompt}</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {campaign.status === "running" && (
+              <button
+                onClick={async () => {
+                  await api.pauseGoal(goalId);
+                  await refresh();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
+              >
+                <Pause className="h-3.5 w-3.5" /> Pause
+              </button>
+            )}
+            {campaign.status === "paused" && (
+              <button
+                onClick={async () => {
+                  await api.resumeGoal(goalId);
+                  await refresh();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                <Play className="h-3.5 w-3.5" /> Resume
+              </button>
+            )}
+            {["planning", "awaiting_approval", "awaiting_replan", "running", "paused"].includes(
+              campaign.status
+            ) && (
+              <button
+                onClick={async () => {
+                  await api.cancelGoal(goalId);
+                  await refresh();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/40 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+              >
+                <Square className="h-3.5 w-3.5" /> Cancel
+              </button>
+            )}
+            <button
+              onClick={() => void refresh()}
+              className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+              title="Refresh"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* ModelPool Failover Strip */}
+        {brain_pool_status.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2.5 text-[11px]">
+            <span className="text-slate-400">ModelPool:</span>
+            {brain_pool_status.map((b) => (
+              <span
+                key={b.id}
+                title={b.cooldown_reason || `${b.name} (${b.model || "default"})`}
+                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
+                  b.status === "cooldown"
+                    ? "border-amber-600/60 bg-amber-950/50 text-amber-300"
+                    : "border-emerald-700/40 bg-emerald-950/30 text-emerald-300"
+                }`}
+              >
+                {b.id}
+                {b.status === "cooldown" ? ` (cooldown ${b.cooldown_remaining_s}s)` : ""}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-700/60 bg-rose-950/40 px-4 py-2.5 text-xs text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {campaign.error_message && (
+        <div className="flex items-start gap-2 rounded-xl border border-rose-700/60 bg-rose-950/40 px-4 py-3 text-xs text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <div>
+            <div className="font-semibold">Campaign Error</div>
+            <div className="mt-0.5">{campaign.error_message}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Planning Spinner Banner */}
+      {campaign.status === "planning" && (
+        <div className="flex items-center gap-3 rounded-xl border border-sky-700/50 bg-sky-950/30 px-4 py-3.5 text-xs text-sky-200">
+          <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+          <div>
+            <div className="font-semibold">Strategist Planner is building your Execution Plan...</div>
+            <div className="text-sky-300/80">
+              Inspecting all available Agents, CLI Engines, Skills, and Target Repos (zero shell/tool execution).
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Human Permission Gate Banner */}
+      {needsApproval && (
+        <div className="space-y-3 rounded-xl border border-amber-500/50 bg-amber-950/25 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-200">
+                <Sparkles className="h-4 w-4 text-amber-400" />
+                {campaign.status === "awaiting_replan"
+                  ? "Adaptive Follow-Up Steps Proposed — Permission Required"
+                  : "Execution Plan Ready — Review Steps & Grant Permission"}
+              </div>
+              {campaign.planner_summary && (
+                <p className="mt-1 text-xs text-amber-100/90">{campaign.planner_summary}</p>
+              )}
+              <p className="mt-1 text-[11px] text-amber-200/75">
+                Review each step below (you can skip or edit any step), request a revision, or approve to launch isolated sandboxed Workers.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRevise((v) => !v)}
+                className="rounded-lg border border-amber-600/60 bg-slate-900/80 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-slate-800"
+              >
+                Revise Plan
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleApprove()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {busy ? "Starting..." : "Approve & Execute"}
+              </button>
+            </div>
+          </div>
+
+          {showRevise && (
+            <div className="flex gap-2 border-t border-amber-800/40 pt-3">
+              <input
+                value={reviseFeedback}
+                onChange={(e) => setReviseFeedback(e.target.value)}
+                placeholder="Tell the Planner how to adjust the steps (e.g. 'Add a pytest verification step after linting')..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+              />
+              <button
+                type="button"
+                disabled={busy || !reviseFeedback.trim()}
+                onClick={() => void handleRevise()}
+                className="rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                Regenerate Plan
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-800">
+        {(
+          [
+            ["plan", `Plan & Execution (${intents.length})`, Play],
+            ["facts", `Knowledge Graph (${facts.length})`, Database],
+            ["timeline", `Timeline & Traces (${events.length})`, Activity],
+            ["report", `Final Report & Diff${totalChanges ? ` (${totalChanges})` : ""}`, FileText],
+          ] as const
+        ).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            className={`inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
+              tab === id
+                ? "border-violet-400 text-violet-200"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab 1: Action Graph (Intents) */}
+      {tab === "plan" && (
+        <div className="space-y-2.5">
+          {intents.map((it) => {
+            const isEditable = it.status === "proposed" || it.status === "skipped";
+            return (
+              <div
+                key={it.id}
+                className={`rounded-xl border p-4 transition ${
+                  it.status === "running"
+                    ? "border-violet-500/60 bg-violet-950/20"
+                    : it.status === "completed"
+                    ? "border-emerald-800/50 bg-slate-900/60"
+                    : it.status === "failed"
+                    ? "border-rose-800/60 bg-rose-950/15"
+                    : it.status === "skipped"
+                    ? "border-slate-800/60 bg-slate-950/40 opacity-60"
+                    : "border-slate-800 bg-slate-900/60"
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-300">
+                        #{it.seq}
+                      </span>
+                      <span className="text-sm font-semibold text-white">{it.title}</span>
+                      <span className="rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                        {it.status}
+                      </span>
+                      {it.is_adaptive && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                          Adaptive
+                        </span>
+                      )}
+                      <span className="rounded bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+                        {it.assigned_asset_name} ({it.run_mode})
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-200">
+                        <GitBranch className="h-2.5 w-2.5" /> {it.target_repo_name}
+                      </span>
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        anchor:{it.anchor}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] ${
+                          it.allow_edits
+                            ? "bg-amber-500/10 text-amber-300"
+                            : "bg-emerald-500/10 text-emerald-300"
+                        }`}
+                      >
+                        {it.allow_edits ? "worktree edits" : "read-only"}
+                      </span>
+                      {it.depends_on.length > 0 && (
+                        <span className="text-[10px] text-slate-400">
+                          after {it.depends_on.map((d) => `#${seqById[d] ?? "?"}`).join(", ")}
+                        </span>
+                      )}
+                    </div>
+
+                    {editingIntentId === it.id ? (
+                      <div className="flex gap-2 pt-1">
+                        <input
+                          value={editObjective}
+                          onChange={(e) => setEditObjective(e.target.value)}
+                          className="flex-1 rounded border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                        />
+                        <button
+                          onClick={() => void handleSaveObjective(it)}
+                          className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-300">{it.objective}</p>
+                    )}
+
+                    {it.result_summary && (
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-1.5 text-[11px] text-slate-300">
+                        <strong className="text-emerald-300">Outcome:</strong> {it.result_summary}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isEditable && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingIntentId(it.id);
+                            setEditObjective(it.objective);
+                          }}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSkip(it)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                        >
+                          <SkipForward className="h-3 w-3" />
+                          {it.status === "skipped" ? "Include" : "Skip"}
+                        </button>
+                      </>
+                    )}
+                    {it.run_id && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRun(it.run_id!)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-sky-600/60 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Inspect Run
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Tab 2: Knowledge Graph (Facts grouped by Anchor) */}
+      {tab === "facts" && (
+        <div className="space-y-3">
+          {factsByAnchor.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+              No verified facts committed yet. Facts appear here automatically as Workers complete steps.
+            </div>
+          ) : (
+            factsByAnchor.map(([anchor, list]) => (
+              <div key={anchor} className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-semibold text-violet-300">{anchor}</span>
+                  <span className="text-[11px] text-slate-500">{list.length} fact(s)</span>
+                </div>
+                <div className="space-y-2">
+                  {list.map((f) => (
+                    <div
+                      key={f.id}
+                      className="rounded-lg border border-slate-800/80 bg-slate-950/70 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                              f.kind === "blocker"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : f.kind === "finding"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : f.kind === "artifact"
+                                ? "bg-sky-500/20 text-sky-300"
+                                : "bg-emerald-500/15 text-emerald-300"
+                            }`}
+                          >
+                            {f.kind}
+                          </span>
+                          <span className="font-semibold text-white">{f.title}</span>
+                          <span className="font-mono text-[10px] text-slate-500">{f.id}</span>
+                        </div>
+                        {f.source_run_id && (
+                          <button
+                            onClick={() => onOpenRun(f.source_run_id!)}
+                            className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" /> {f.source_run_id}
+                          </button>
+                        )}
+                      </div>
+                      {f.detail && (
+                        <p className="mt-1.5 whitespace-pre-wrap text-[11px] text-slate-300">{f.detail}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Timeline & Cross-Worker Trace Search */}
+      {tab === "timeline" && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-2.5">
+            <div className="text-xs font-semibold text-white">Cross-Worker Trace Search</div>
+            <div className="flex gap-2">
+              <input
+                value={traceQuery}
+                onChange={(e) => setTraceQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleSearchTraces();
+                }}
+                placeholder="Search across all Worker execution logs in this campaign..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+              />
+              <button
+                onClick={() => void handleSearchTraces()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+              >
+                <Search className="h-3.5 w-3.5" /> Search Traces
+              </button>
+            </div>
+            {traceResults !== null && (
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pt-1">
+                {traceResults.length === 0 ? (
+                  <div className="text-xs text-slate-500">No trace matches found.</div>
+                ) : (
+                  traceResults.map((m, idx) => (
+                    <div
+                      key={`${m.run_id}-${m.line_number}-${idx}`}
+                      className="rounded border border-slate-800 bg-slate-950 px-3 py-2 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between text-slate-400">
+                        <span>
+                          <strong className="text-slate-200">{m.intent_title}</strong> · L{m.line_number}
+                        </span>
+                        <button
+                          onClick={() => onOpenRun(m.run_id)}
+                          className="text-sky-400 hover:underline"
+                        >
+                          {m.run_id}
+                        </button>
+                      </div>
+                      <div className="mt-1 font-mono text-slate-300">{m.snippet}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {events.map((ev) => (
+              <div
+                key={ev.id}
+                className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                  ev.kind === "failover"
+                    ? "border-amber-600/60 bg-amber-950/25"
+                    : ev.kind === "error"
+                    ? "border-rose-700/60 bg-rose-950/25"
+                    : ev.kind === "complete"
+                    ? "border-emerald-700/60 bg-emerald-950/25"
+                    : "border-slate-800 bg-slate-900/50"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                      {ev.kind}
+                    </span>
+                    <span className="font-semibold text-white">{ev.title}</span>
+                  </div>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {new Date(ev.ts).toLocaleTimeString()}
+                  </span>
+                </div>
+                {ev.detail && <p className="mt-1 text-[11px] text-slate-300">{ev.detail}</p>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Final Synthesis Report & Unified Worktree Diff */}
+      {tab === "report" && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-white">Synthesized Goal Report</h3>
+              {campaign.final_report_md && (
+                <button
+                  onClick={downloadReport}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download .md
+                </button>
+              )}
+            </div>
+            {campaign.final_report_md ? (
+              <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-950 p-4 font-sans text-xs leading-relaxed text-slate-200">
+                {campaign.final_report_md}
+              </pre>
+            ) : (
+              <p className="text-xs text-slate-500">
+                The Planner will generate the final synthesis report once all approved steps finish.
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-white">
+                  Unified Campaign Worktree Diff ({totalChanges} modified file(s))
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  All mutating Workers serialize onto one isolated branch per target repo for clean review.
+                </p>
+              </div>
+              {totalChanges > 0 && (
+                <div className="flex gap-2">
+                  <button
+                    disabled={busy}
+                    onClick={() => void handleDiscardWorktrees()}
+                    className="rounded-lg border border-rose-700/60 bg-rose-950/40 px-3 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-900/50"
+                  >
+                    Discard Worktrees
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => void handleApplyWorktrees()}
+                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Apply to Target Repo
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {applyMsg && (
+              <div className="rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+                {applyMsg}
+              </div>
+            )}
+
+            {worktree_diffs.length === 0 ? (
+              <p className="text-xs text-slate-500">No active campaign worktrees.</p>
+            ) : (
+              worktree_diffs.map((d) => (
+                <div key={d.repo_id} className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-sky-300">
+                      {d.repo_name} ({d.branch || "worktree"})
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {d.has_changes ? `${d.files.length} changed file(s)` : "Clean (no edits)"}
+                    </span>
+                  </div>
+                  {d.has_changes && (
+                    <pre className="max-h-80 overflow-auto rounded bg-black/60 p-3 font-mono text-[11px] text-slate-300">
+                      {d.diff}
+                    </pre>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

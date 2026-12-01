@@ -34,6 +34,11 @@ from agent_hub.models import (
     CliProbeResponse,
     DirectoryBrowseItem,
     DirectoryBrowseResponse,
+    GoalApproveRequest,
+    GoalCreateRequest,
+    GoalDetailResponse,
+    GoalIntentUpdateRequest,
+    GoalReplanRequest,
     HealthStatus,
     RegisterCliToolRequest,
     RunInputRequest,
@@ -52,6 +57,7 @@ from agent_hub.models import (
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable, list_env_profiles
+from agent_hub.runner.goal_orchestrator import GoalOrchestrator
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import detect_brains, probe_cli_binary, register_cli_tool
 from agent_hub.runner.sandbox import detect_security_capabilities
@@ -95,6 +101,7 @@ def create_app(config: HubConfig) -> FastAPI:
                 pass
 
     orchestrator = RunOrchestrator(config, db, on_run_event=broadcast_event)
+    goal_orchestrator = GoalOrchestrator(config, db, orchestrator)
     scheduler = ScheduleRunner(db, orchestrator)
 
     async def do_scan() -> dict[str, int]:
@@ -130,6 +137,7 @@ def create_app(config: HubConfig) -> FastAPI:
             await scheduler.stop()
             if watcher_ref["instance"] is not None:
                 watcher_ref["instance"].stop()
+            await goal_orchestrator.shutdown()
             await orchestrator.shutdown()
             await db.close()
 
@@ -141,6 +149,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.config = config
     app.state.db = db
     app.state.orchestrator = orchestrator
+    app.state.goal_orchestrator = goal_orchestrator
     app.state.scheduler = scheduler
     app.state.csrf_token = csrf_token
     app.state.do_scan = do_scan
@@ -181,6 +190,7 @@ def create_app(config: HubConfig) -> FastAPI:
             langfuse_reachable=lf_ok,
             active_runs=orchestrator.active_count,
             active_schedules=active_schedules,
+            active_goals=goal_orchestrator.active_count,
             needs_onboarding=config.needs_onboarding,
             service_status=svc,
         )
@@ -1046,6 +1056,124 @@ def create_app(config: HubConfig) -> FastAPI:
         finally:
             if active is not None:
                 active.subscribers.discard(q)
+
+    # --- ARTEX-Inspired Dual-Graph Goal Orchestrator Endpoints ---
+    @app.get("/api/goals")
+    async def list_goals(limit: int = Query(default=100, ge=1, le=500)):
+        return await db.list_goals(limit=limit)
+
+    @app.post("/api/goals")
+    async def create_goal(req: GoalCreateRequest):
+        try:
+            return await goal_orchestrator.create_campaign(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/goals/{campaign_id}", response_model=GoalDetailResponse)
+    async def get_goal_detail(campaign_id: str) -> GoalDetailResponse:
+        try:
+            return await goal_orchestrator.get_detail(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/goals/{campaign_id}")
+    async def delete_goal(campaign_id: str):
+        try:
+            await goal_orchestrator.cancel_campaign(campaign_id)
+        except FileNotFoundError:
+            pass
+        await db.delete_goal(campaign_id)
+        return {"deleted": campaign_id}
+
+    @app.patch("/api/goals/{campaign_id}/intents/{intent_id}")
+    async def patch_goal_intent(campaign_id: str, intent_id: str, req: GoalIntentUpdateRequest):
+        try:
+            return await goal_orchestrator.update_intent(campaign_id, intent_id, req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/replan")
+    async def replan_goal(campaign_id: str, req: GoalReplanRequest):
+        try:
+            return await goal_orchestrator.revise_plan(campaign_id, req.feedback)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/approve")
+    async def approve_goal(campaign_id: str, req: GoalApproveRequest | None = None):
+        try:
+            return await goal_orchestrator.approve_and_start(campaign_id, req)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/pause")
+    async def pause_goal(campaign_id: str):
+        try:
+            return await goal_orchestrator.pause_campaign(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/resume")
+    async def resume_goal(campaign_id: str):
+        try:
+            return await goal_orchestrator.resume_campaign(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/cancel")
+    async def cancel_goal(campaign_id: str):
+        try:
+            return await goal_orchestrator.cancel_campaign(campaign_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/goals/{campaign_id}/traces/search")
+    async def search_goal_traces(campaign_id: str, q: str = Query(default="")):
+        try:
+            return await goal_orchestrator.search_traces(campaign_id, q)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/worktree/apply")
+    async def apply_goal_worktrees(campaign_id: str):
+        try:
+            applied = await goal_orchestrator.apply_campaign_worktrees(campaign_id)
+            return {"applied": applied}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/goals/{campaign_id}/worktree/discard")
+    async def discard_goal_worktrees(campaign_id: str):
+        try:
+            ok = await goal_orchestrator.discard_campaign_worktrees(campaign_id)
+            return {"discarded": ok}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.websocket("/api/goals/{campaign_id}/stream")
+    async def ws_goal_stream(websocket: WebSocket, campaign_id: str):
+        origin = websocket.headers.get("origin")
+        if origin and not _is_local_origin(origin):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        q = goal_orchestrator.subscribe(campaign_id)
+        try:
+            while True:
+                msg = await q.get()
+                await websocket.send_json(msg)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            goal_orchestrator.unsubscribe(campaign_id, q)
 
     # --- Static Frontend SPA (when built) ---
     web_dist = _find_web_dist()

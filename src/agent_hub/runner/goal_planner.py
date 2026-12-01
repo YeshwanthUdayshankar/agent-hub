@@ -1,0 +1,772 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agent_hub.config import HubConfig
+from agent_hub.models import (
+    ArtifactItem,
+    AssetInfo,
+    GoalCampaignRecord,
+    GoalFactRecord,
+    GoalIntentRecord,
+    RepoInfo,
+    RunRecord,
+)
+from agent_hub.runner.adapters import load_cli_drivers
+from agent_hub.runner.providers import ModelPool, ResolvedBrain
+
+JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+def compute_dedup_key(
+    target_repo_id: str,
+    anchor: str,
+    assigned_asset_id: str | None,
+    cli_command: str | None,
+    run_mode: str,
+) -> str:
+    raw = "|".join(
+        [
+            target_repo_id.strip().lower(),
+            anchor.strip().lower(),
+            (assigned_asset_id or cli_command or "agent").strip().lower(),
+            run_mode.strip().lower(),
+        ]
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass
+class PlannedIntentSpec:
+    ref_id: str
+    title: str
+    objective: str
+    anchor: str
+    depends_on_refs: list[str] = field(default_factory=list)
+    assigned_asset_id: str | None = None
+    cli_command: str | None = None
+    companion_clis: list[str] = field(default_factory=list)
+    run_mode: str = "agent"  # "direct" | "agent"
+    target_repo_id: str = ""
+    allow_edits: bool = True
+
+
+@dataclass
+class PlannerPlanResult:
+    title: str
+    summary: str
+    intents: list[PlannedIntentSpec]
+    brain_used: str
+    tokens_used: int = 0
+
+
+@dataclass
+class PlannerWakeupResult:
+    action: str  # "continue" | "spawn_intents" | "complete" | "fail"
+    reasoning: str
+    new_intents: list[PlannedIntentSpec] = field(default_factory=list)
+    skip_intent_ids: list[str] = field(default_factory=list)
+    final_report_md: str = ""
+    brain_used: str = ""
+    tokens_used: int = 0
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any]:
+    txt = raw_text.strip()
+    if not txt:
+        raise ValueError("Planner returned empty output")
+    m = JSON_FENCE_RE.search(txt)
+    if m:
+        return json.loads(m.group(1))
+    # Try direct parse
+    try:
+        obj = json.loads(txt)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    # Find outermost {...}
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        obj = json.loads(txt[start : end + 1])
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError(f"Could not extract JSON object from Planner output: {txt[:300]}")
+
+
+def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: float = 60.0) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", **headers}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Connection failed ({url}): {exc.reason}") from exc
+
+
+def _call_single_brain_reasoning(
+    config: HubConfig,
+    brain: ResolvedBrain,
+    env: dict[str, str],
+    system_prompt: str,
+    user_prompt: str,
+) -> tuple[str, int]:
+    """Pure-reasoning (zero tools) call to one brain. Returns (text, total_tokens)."""
+    if brain.kind == "model-api":
+        api_key = env.get(brain.env_var) if brain.env_var else None
+        base_url = str(brain.base_url or "")
+        model = str(brain.model or "default")
+
+        if brain.provider == "anthropic":
+            headers = {"anthropic-version": "2023-06-01"}
+            if api_key:
+                headers["x-api-key"] = api_key
+            data = _post_json(
+                base_url,
+                {
+                    "model": model,
+                    "max_tokens": 2500,
+                    "system": system_prompt,
+                    "messages": [{"role": "user", "content": user_prompt}],
+                },
+                headers,
+            )
+            texts = [str(b.get("text") or "") for b in (data.get("content") or []) if b.get("type") == "text"]
+            u = data.get("usage") or {}
+            toks = int(u.get("input_tokens") or 0) + int(u.get("output_tokens") or 0)
+            return "\n".join(texts).strip(), toks
+
+        if brain.provider == "gemini":
+            url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
+            headers = {"x-goog-api-key": api_key} if api_key else {}
+            data = _post_json(
+                url,
+                {
+                    "systemInstruction": {"parts": [{"text": system_prompt}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
+                headers,
+            )
+            cands = data.get("candidates") or []
+            parts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+            texts = [str(p.get("text") or "") for p in parts if "text" in p]
+            u = data.get("usageMetadata") or {}
+            toks = int(u.get("totalTokenCount") or 0)
+            return "\n".join(texts).strip(), toks
+
+        # OpenAI / OpenRouter / Ollama / OpenAI-compatible
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        data = _post_json(
+            base_url,
+            {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.2,
+            },
+            headers,
+        )
+        choices = data.get("choices") or []
+        content = str((choices[0].get("message") or {}).get("content") or "") if choices else ""
+        u = data.get("usage") or {}
+        toks = int(u.get("total_tokens") or ((u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0)))
+        return content.strip(), toks
+
+    # Fallback: Coding CLI brain in pure-reasoning text-only prompt (no tools needed)
+    drivers = {d.id: d for d in load_cli_drivers(config)}
+    drv = drivers.get(brain.coding_cli_id or "")
+    if drv is None:
+        raise RuntimeError(f"Unknown coding CLI driver: {brain.coding_cli_id}")
+    exe = shutil.which(drv.binary)
+    if not exe:
+        raise RuntimeError(f"Coding CLI binary not found: {drv.binary}")
+
+    combined = (
+        f"{system_prompt}\n\n"
+        "IMPORTANT: Do NOT run any shell commands or edit any files. "
+        "Reply ONLY with the requested JSON object.\n\n"
+        f"{user_prompt}"
+    )
+    rendered = [tok.replace("{{prompt}}", combined) for tok in drv.stream_args]
+    argv = [exe, *rendered]
+    res = subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        env=env,
+        timeout=90,
+        check=False,
+    )
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()[-400:]
+        raise RuntimeError(f"Coding CLI planner exit={res.returncode}: {err}")
+
+    # Parse stream-json if emitted, otherwise raw stdout
+    text_chunks: list[str] = []
+    tokens = 0
+    for line in (res.stdout or "").splitlines():
+        ln = line.strip()
+        if not ln:
+            continue
+        try:
+            ev = json.loads(ln)
+        except json.JSONDecodeError:
+            text_chunks.append(ln)
+            continue
+        if isinstance(ev, dict):
+            if ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+                resp_txt = ev["result"].get("response")
+                if resp_txt:
+                    text_chunks = [str(resp_txt)]
+                u = ev["result"].get("usage") or {}
+                tokens = int(u.get("total_tokens") or tokens)
+            elif ev.get("event") == "step_update" and isinstance(ev.get("step_update"), dict):
+                su = ev["step_update"]
+                if su.get("step_type") == "agent_response" and su.get("text_delta"):
+                    text_chunks.append(str(su["text_delta"]))
+            elif ev.get("type") == "result" and ev.get("result"):
+                text_chunks = [str(ev["result"])]
+    return "\n".join(text_chunks).strip(), tokens
+
+
+def call_planner_json(
+    config: HubConfig,
+    pool: ModelPool,
+    env: dict[str, str],
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    on_failover: Callable[[str, str, str], None] | None = None,
+) -> tuple[dict[str, Any], str, int]:
+    """Call the Planner with automatic ModelPool rate-limit/429/timeout failover."""
+    tried: set[str] = set()
+    last_err: Exception | None = None
+    max_attempts = max(1, len(pool.brains))
+
+    for _ in range(max_attempts):
+        brain = pool.next_healthy(prefer_kind="model-api")
+        if brain is None:
+            break
+        if brain.id in tried:
+            # Find any untried brain
+            untried = [b for b in pool.brains if b.id not in tried]
+            if not untried:
+                break
+            brain = untried[0]
+        tried.add(brain.id)
+        try:
+            raw_text, tokens = _call_single_brain_reasoning(config, brain, env, system_prompt, user_prompt)
+            parsed = _extract_json_object(raw_text)
+            pool.mark_healthy(brain.id)
+            return parsed, brain.id, tokens
+        except Exception as exc:
+            last_err = exc
+            err_s = str(exc)
+            is_429 = "HTTP 429" in err_s or "rate" in err_s.lower() or "quota" in err_s.lower()
+            nxt, msg = pool.mark_failed(brain.id, err_s, rate_limited=is_429)
+            if on_failover and nxt is not None and nxt.id != brain.id:
+                on_failover(brain.id, nxt.id, msg)
+            continue
+
+    raise RuntimeError(f"All brains in ModelPool failed during planning: {last_err}")
+
+
+def build_capability_catalog(
+    target_repos: list[RepoInfo],
+    assets: list[AssetInfo],
+    allowed_asset_kinds: list[str],
+) -> dict[str, Any]:
+    allowed_kinds = set(allowed_asset_kinds or ["cli-engine", "subagent", "skill"])
+    cap_assets: list[dict[str, Any]] = []
+    for a in assets:
+        if a.kind not in allowed_kinds:
+            continue
+        cap_assets.append(
+            {
+                "id": a.id,
+                "kind": a.kind,
+                "name": a.name,
+                "repo_name": a.repo_name or a.scope,
+                "description": (a.description or "")[:180],
+            }
+        )
+    return {
+        "target_repositories": [
+            {
+                "id": r.id,
+                "name": r.name,
+                "stack": r.stack,
+                "git_branch": r.git_branch,
+                "readme_excerpt": (r.readme_excerpt or "")[:200],
+            }
+            for r in target_repos
+        ],
+        "available_capabilities": cap_assets[:45],
+    }
+
+
+def _build_dual_graph_snapshot(
+    campaign: GoalCampaignRecord,
+    target_repos: list[RepoInfo],
+    assets: list[AssetInfo],
+    intents: list[GoalIntentRecord],
+    facts: list[GoalFactRecord],
+) -> dict[str, Any]:
+    facts_by_anchor: dict[str, list[dict[str, Any]]] = {}
+    for f in facts[-60:]:
+        facts_by_anchor.setdefault(f.anchor, []).append(
+            {
+                "id": f.id,
+                "kind": f.kind,
+                "confidence": f.confidence,
+                "title": f.title,
+                "detail": f.detail[:350],
+                "source_intent_id": f.source_intent_id,
+            }
+        )
+    return {
+        "goal_id": campaign.id,
+        "goal_prompt": campaign.goal_prompt,
+        "scope_policy": {
+            "target_repo_ids": campaign.target_repo_ids,
+            "allow_edits": campaign.allow_edits,
+            "security_profile": campaign.security_profile,
+            "max_intents_remaining": max(0, campaign.max_intents - len(intents)),
+        },
+        "catalog": build_capability_catalog(target_repos, assets, campaign.allowed_asset_kinds),
+        "action_graph_intents": [
+            {
+                "id": it.id,
+                "seq": it.seq,
+                "title": it.title,
+                "anchor": it.anchor,
+                "assigned_asset_id": it.assigned_asset_id,
+                "assigned_asset_name": it.assigned_asset_name,
+                "run_mode": it.run_mode,
+                "target_repo_id": it.target_repo_id,
+                "allow_edits": it.allow_edits,
+                "depends_on": it.depends_on,
+                "status": it.status,
+                "result_summary": it.result_summary[:300],
+            }
+            for it in intents
+        ],
+        "knowledge_graph_facts_by_anchor": facts_by_anchor,
+    }
+
+
+def _parse_planned_intents(
+    raw_intents: list[Any],
+    *,
+    default_repo_id: str,
+    allowed_repo_ids: set[str],
+    assets_by_id: dict[str, AssetInfo],
+    allow_edits_global: bool,
+) -> list[PlannedIntentSpec]:
+    specs: list[PlannedIntentSpec] = []
+    for idx, item in enumerate(raw_intents, start=1):
+        if not isinstance(item, dict):
+            continue
+        ref_id = str(item.get("id") or f"step_{idx}")
+        title = str(item.get("title") or f"Step {idx}").strip()[:140]
+        objective = str(item.get("objective") or title).strip()
+        anchor = str(item.get("anchor") or f"step:{idx}").strip()[:120]
+        repo_id = str(item.get("target_repo_id") or default_repo_id).strip()
+        if repo_id not in allowed_repo_ids:
+            repo_id = default_repo_id
+        asset_id = item.get("assigned_asset_id")
+        if asset_id and str(asset_id) not in assets_by_id:
+            asset_id = None
+        cli_cmd = str(item.get("cli_command") or "").strip() or None
+        raw_mode = str(item.get("run_mode") or "agent").strip().lower()
+        run_mode = "direct" if raw_mode == "direct" and asset_id and assets_by_id[str(asset_id)].kind == "cli-engine" else "agent"
+        step_edits = bool(item.get("allow_edits", allow_edits_global)) and allow_edits_global
+        deps = [str(d) for d in (item.get("depends_on") or []) if d]
+        comps = [str(c).strip() for c in (item.get("companion_clis") or []) if str(c).strip()]
+        specs.append(
+            PlannedIntentSpec(
+                ref_id=ref_id,
+                title=title,
+                objective=objective,
+                anchor=anchor,
+                depends_on_refs=deps,
+                assigned_asset_id=str(asset_id) if asset_id else None,
+                cli_command=cli_cmd,
+                companion_clis=comps,
+                run_mode=run_mode,
+                target_repo_id=repo_id,
+                allow_edits=step_edits,
+            )
+        )
+    return specs
+
+
+def generate_goal_plan(
+    config: HubConfig,
+    pool: ModelPool,
+    env: dict[str, str],
+    *,
+    campaign: GoalCampaignRecord,
+    target_repos: list[RepoInfo],
+    assets: list[AssetInfo],
+    existing_intents: list[GoalIntentRecord] | None = None,
+    existing_facts: list[GoalFactRecord] | None = None,
+    revision_feedback: str | None = None,
+    on_failover: Callable[[str, str, str], None] | None = None,
+) -> PlannerPlanResult:
+    """Stateless Strategist Planner: reads catalog + goal and proposes a structured Intent DAG."""
+    snapshot = _build_dual_graph_snapshot(
+        campaign, target_repos, assets, existing_intents or [], existing_facts or []
+    )
+    system_prompt = (
+        "You are the Strategist Planner in Agent Hub's ARTEX-inspired Dual-Graph Goal Orchestrator.\n"
+        "Strict Role Isolation: you have ZERO shell/file/network tools. Your sole job is to design a crisp, "
+        "minimal, high-leverage multi-step Intent DAG using the available CLI Engines, Skills, Subagents, "
+        "and Repositories to achieve the user's goal.\n\n"
+        "Rules:\n"
+        "1. Prefer registered CLI Engines (either `run_mode='direct'` for fast deterministic checks or "
+        "`run_mode='agent'` for inspect-fix-verify loops) and matching Skills/Subagents from `available_capabilities`.\n"
+        "2. Keep plans focused (2 to 6 concrete steps unless the goal clearly needs more).\n"
+        "3. Mark independent read-only steps with `depends_on: []` so Workers can run them in parallel; "
+        "chain fix/verification steps via `depends_on: ['step_1']`.\n"
+        "4. Assign a meaningful `anchor` to each step (e.g. `repo:<name>`, `check:lint`, `check:tests`, `security:audit`) "
+        "for Knowledge Graph deduplication.\n"
+        "5. Only set `allow_edits: true` on steps that genuinely need to modify code (and never if `scope_policy.allow_edits` is false).\n"
+        "6. Respond ONLY with valid JSON matching this schema:\n"
+        "{\n"
+        '  "title": "Short campaign title",\n'
+        '  "summary": "2-sentence strategic overview of the plan",\n'
+        '  "intents": [\n'
+        "    {\n"
+        '      "id": "step_1",\n'
+        '      "title": "Short step title",\n'
+        '      "objective": "Clear, actionable objective for the isolated Worker",\n'
+        '      "anchor": "check:lint",\n'
+        '      "depends_on": [],\n'
+        '      "assigned_asset_id": "engine_... or skill_... or null",\n'
+        '      "cli_command": null,\n'
+        '      "run_mode": "direct or agent",\n'
+        '      "target_repo_id": "repo_...",\n'
+        '      "allow_edits": false\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    )
+
+    user_parts = [f"Dual-Graph State & Capability Catalog:\n{json.dumps(snapshot, indent=2)}"]
+    if revision_feedback:
+        user_parts.append(
+            f"User requested a PLAN REVISION with this feedback:\n{revision_feedback}\n"
+            "Generate an updated JSON plan addressing the feedback."
+        )
+    user_prompt = "\n\n".join(user_parts)
+
+    assets_by_id = {a.id: a for a in assets}
+    allowed_repo_ids = {r.id for r in target_repos}
+    default_repo_id = target_repos[0].id
+
+    if not pool.brains:
+        # Deterministic fallback plan when no LLM brains are configured at all
+        fallback_intents = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        return PlannerPlanResult(
+            title=campaign.title or campaign.goal_prompt[:60],
+            summary="Deterministic plan generated from discovered capabilities (no LLM brain configured).",
+            intents=fallback_intents,
+            brain_used="heuristic",
+            tokens_used=0,
+        )
+
+    parsed, brain_used, tokens = call_planner_json(
+        config,
+        pool,
+        env,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        on_failover=on_failover,
+    )
+    intents = _parse_planned_intents(
+        parsed.get("intents") or [],
+        default_repo_id=default_repo_id,
+        allowed_repo_ids=allowed_repo_ids,
+        assets_by_id=assets_by_id,
+        allow_edits_global=campaign.allow_edits,
+    )
+    if not intents:
+        intents = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+
+    return PlannerPlanResult(
+        title=str(parsed.get("title") or campaign.title or campaign.goal_prompt[:60]).strip()[:120],
+        summary=str(parsed.get("summary") or "Structured multi-step plan ready for approval.").strip(),
+        intents=intents[: campaign.max_intents],
+        brain_used=brain_used,
+        tokens_used=tokens,
+    )
+
+
+def _build_heuristic_fallback_plan(
+    campaign: GoalCampaignRecord,
+    target_repos: list[RepoInfo],
+    assets: list[AssetInfo],
+) -> list[PlannedIntentSpec]:
+    repo = target_repos[0]
+    cli_eng = next((a for a in assets if a.kind == "cli-engine"), None)
+    return [
+        PlannedIntentSpec(
+            ref_id="step_1",
+            title=f"Execute {cli_eng.name}" if cli_eng else f"Analyze {repo.name}",
+            objective=campaign.goal_prompt,
+            anchor=f"repo:{repo.name}",
+            assigned_asset_id=cli_eng.id if cli_eng else None,
+            run_mode="direct" if cli_eng else "agent",
+            target_repo_id=repo.id,
+            allow_edits=campaign.allow_edits,
+        )
+    ]
+
+
+def evaluate_graph_wakeup(
+    config: HubConfig,
+    pool: ModelPool,
+    env: dict[str, str],
+    *,
+    campaign: GoalCampaignRecord,
+    target_repos: list[RepoInfo],
+    assets: list[AssetInfo],
+    intents: list[GoalIntentRecord],
+    facts: list[GoalFactRecord],
+    on_failover: Callable[[str, str, str], None] | None = None,
+) -> PlannerWakeupResult:
+    """Stateless Planner wake-up triggered whenever a Worker commits new facts."""
+    pending_or_active = [
+        it for it in intents if it.status in ("approved", "queued", "running")
+    ]
+    snapshot = _build_dual_graph_snapshot(campaign, target_repos, assets, intents, facts)
+
+    if not pool.brains:
+        if pending_or_active:
+            return PlannerWakeupResult(action="continue", reasoning="Continuing remaining approved intents.", brain_used="heuristic")
+        report = _build_fallback_report(campaign, intents, facts)
+        return PlannerWakeupResult(
+            action="complete",
+            reasoning="All planned intents finished.",
+            final_report_md=report,
+            brain_used="heuristic",
+        )
+
+    system_prompt = (
+        "You are the Strategist Planner waking up on a Dual-Graph state change in Agent Hub.\n"
+        "You see ONLY the structured Action Graph (`action_graph_intents`) and Knowledge Graph (`knowledge_graph_facts_by_anchor`).\n"
+        "Decide the next strategic action:\n"
+        '- `"continue"`: Approved intents are still running or queued and no new adaptive steps are needed yet.\n'
+        '- `"spawn_intents"`: Newly discovered facts justify adding 1-3 follow-up intents (do NOT duplicate anchors/assets already completed!).\n'
+        '- `"complete"`: All necessary work is done and the overall goal is achieved. Provide a concise Markdown `final_report_md` citing fact IDs & artifacts.\n'
+        '- `"fail"`: Unrecoverable blocker prevents achieving the goal.\n\n'
+        "Respond ONLY with valid JSON:\n"
+        "{\n"
+        '  "action": "continue | spawn_intents | complete | fail",\n'
+        '  "reasoning": "1-2 sentences explaining why",\n'
+        '  "skip_intent_ids": [],\n'
+        '  "new_intents": [],\n'
+        '  "final_report_md": ""\n'
+        "}"
+    )
+
+    user_prompt = (
+        f"Current Dual-Graph Snapshot:\n{json.dumps(snapshot, indent=2)}\n\n"
+        f"Remaining active/queued approved intents: {len(pending_or_active)}."
+    )
+
+    parsed, brain_used, tokens = call_planner_json(
+        config,
+        pool,
+        env,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        on_failover=on_failover,
+    )
+
+    action = str(parsed.get("action") or ("continue" if pending_or_active else "complete")).strip().lower()
+    if action not in ("continue", "spawn_intents", "complete", "fail"):
+        action = "continue" if pending_or_active else "complete"
+
+    assets_by_id = {a.id: a for a in assets}
+    allowed_repo_ids = {r.id for r in target_repos}
+    new_intents = _parse_planned_intents(
+        parsed.get("new_intents") or [],
+        default_repo_id=target_repos[0].id,
+        allowed_repo_ids=allowed_repo_ids,
+        assets_by_id=assets_by_id,
+        allow_edits_global=campaign.allow_edits,
+    )
+    if action == "spawn_intents" and not new_intents:
+        action = "continue" if pending_or_active else "complete"
+
+    report_md = str(parsed.get("final_report_md") or "").strip()
+    if action == "complete" and not report_md:
+        report_md = _build_fallback_report(campaign, intents, facts)
+
+    return PlannerWakeupResult(
+        action=action,
+        reasoning=str(parsed.get("reasoning") or "").strip(),
+        new_intents=new_intents,
+        skip_intent_ids=[str(x) for x in (parsed.get("skip_intent_ids") or []) if x],
+        final_report_md=report_md,
+        brain_used=brain_used,
+        tokens_used=tokens,
+    )
+
+
+def _build_fallback_report(
+    campaign: GoalCampaignRecord,
+    intents: list[GoalIntentRecord],
+    facts: list[GoalFactRecord],
+) -> str:
+    lines = [
+        f"# Goal Report — {campaign.title}",
+        "",
+        f"**Goal:** {campaign.goal_prompt}",
+        "",
+        f"## Executed Steps ({sum(1 for i in intents if i.status == 'completed')}/{len(intents)})",
+        "",
+    ]
+    for it in intents:
+        lines.append(f"- **#{it.seq} {it.title}** (`{it.status}`) — {it.result_summary or it.objective}")
+    lines.extend(["", f"## Verified Knowledge Graph Facts ({len(facts)})", ""])
+    for f in facts:
+        lines.append(f"- `[{f.kind}]` **{f.title}** (`{f.anchor}`): {f.detail[:260]}")
+    return "\n".join(lines) + "\n"
+
+
+def distill_worker_run_to_facts(
+    *,
+    campaign_id: str,
+    intent: GoalIntentRecord,
+    run: RunRecord,
+    artifacts: list[ArtifactItem],
+    diff_files: list[str],
+    now_iso: str,
+) -> tuple[list[GoalFactRecord], str]:
+    """Distill noisy Worker execution output into concise structured Knowledge Graph facts."""
+    import uuid
+
+    facts: list[GoalFactRecord] = []
+    run_dir = Path(run.log_path).parent
+
+    # 1. Ingest any explicit facts emitted by the Worker via `record_fact` tool
+    recorded_path = run_dir / "agent_state" / "recorded_facts.jsonl"
+    if recorded_path.is_file():
+        for raw_ln in recorded_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            kind = str(obj.get("kind") or "verified_fact")
+            if kind not in ("verified_fact", "finding", "artifact", "blocker", "hypothesis", "diff_summary"):
+                kind = "verified_fact"
+            conf = str(obj.get("confidence") or "high")
+            if conf not in ("high", "medium", "low"):
+                conf = "high"
+            facts.append(
+                GoalFactRecord(
+                    id=f"fact_{uuid.uuid4().hex[:8]}",
+                    campaign_id=campaign_id,
+                    source_intent_id=intent.id,
+                    source_run_id=run.id,
+                    anchor=str(obj.get("anchor") or intent.anchor)[:160],
+                    kind=kind,  # type: ignore[arg-type]
+                    confidence=conf,  # type: ignore[arg-type]
+                    title=str(obj.get("title") or "Worker discovery")[:220],
+                    detail=str(obj.get("detail") or "")[:1500],
+                    evidence_ref=f"run:{run.id}",
+                    created_at=now_iso,
+                )
+            )
+
+    # 2. Distill structured outcome from run status + log summary tail
+    log_tail = ""
+    lp = Path(run.log_path)
+    if lp.is_file():
+        lines = [
+            ln.strip()
+            for ln in lp.read_text(encoding="utf-8", errors="replace").splitlines()
+            if ln.strip() and not ln.strip().startswith(("[agent-hub]", "---", "==="))
+        ]
+        log_tail = "\n".join(lines[-8:])[:900]
+
+    summary_text = (run.awaiting_input_prompt or "").strip() or log_tail or f"Run finished with status={run.status} (exit={run.exit_code})."
+    summary_one_line = summary_text.splitlines()[0][:240]
+
+    facts.append(
+        GoalFactRecord(
+            id=f"fact_{uuid.uuid4().hex[:8]}",
+            campaign_id=campaign_id,
+            source_intent_id=intent.id,
+            source_run_id=run.id,
+            anchor=intent.anchor,
+            kind="blocker" if run.status in ("failed", "timed_out", "cancelled") else "verified_fact",
+            confidence="high",
+            title=f"{intent.title}: {run.status} (exit={run.exit_code})",
+            detail=summary_text[:1000],
+            evidence_ref=f"run:{run.id}",
+            created_at=now_iso,
+        )
+    )
+
+    # 3. Record artifact facts
+    for art in artifacts[:8]:
+        facts.append(
+            GoalFactRecord(
+                id=f"fact_{uuid.uuid4().hex[:8]}",
+                campaign_id=campaign_id,
+                source_intent_id=intent.id,
+                source_run_id=run.id,
+                anchor=intent.anchor,
+                kind="artifact",
+                confidence="high",
+                title=f"Generated artifact: {art.relpath}",
+                detail=f"File `{art.relpath}` ({art.size_bytes} bytes) produced by {intent.title}.",
+                evidence_ref=f"artifact:{run.id}/{art.relpath}",
+                created_at=now_iso,
+            )
+        )
+
+    # 4. Record worktree diff fact if files were modified
+    if diff_files:
+        facts.append(
+            GoalFactRecord(
+                id=f"fact_{uuid.uuid4().hex[:8]}",
+                campaign_id=campaign_id,
+                source_intent_id=intent.id,
+                source_run_id=run.id,
+                anchor=f"repo:{intent.target_repo_name or intent.target_repo_id}",
+                kind="diff_summary",
+                confidence="high",
+                title=f"Modified {len(diff_files)} file(s) in campaign worktree",
+                detail=", ".join(diff_files[:20]),
+                evidence_ref=f"diff:{run.id}",
+                created_at=now_iso,
+            )
+        )
+
+    return facts, summary_one_line

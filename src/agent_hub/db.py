@@ -10,6 +10,10 @@ import aiosqlite
 from agent_hub.models import (
     AssetInfo,
     AssetLinkInfo,
+    GoalCampaignRecord,
+    GoalEventRecord,
+    GoalFactRecord,
+    GoalIntentRecord,
     RepoInfo,
     RunRecord,
     ScheduleRecord,
@@ -143,11 +147,94 @@ CREATE TABLE IF NOT EXISTS templates (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS goal_campaigns (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  goal_prompt TEXT NOT NULL,
+  status TEXT NOT NULL,
+  target_repo_ids_json TEXT NOT NULL DEFAULT '[]',
+  allowed_asset_kinds_json TEXT NOT NULL DEFAULT '[]',
+  brain_pool_json TEXT NOT NULL DEFAULT '[]',
+  model_override TEXT,
+  env_profile TEXT,
+  security_profile TEXT NOT NULL DEFAULT 'safe_sandbox',
+  network_allowlist_json TEXT NOT NULL DEFAULT '[]',
+  allow_edits INTEGER NOT NULL DEFAULT 1,
+  auto_approve_adaptive INTEGER NOT NULL DEFAULT 0,
+  max_intents INTEGER NOT NULL DEFAULT 12,
+  max_parallel_workers INTEGER NOT NULL DEFAULT 2,
+  max_steps_per_worker INTEGER NOT NULL DEFAULT 10,
+  campaign_worktrees_json TEXT NOT NULL DEFAULT '{}',
+  planner_summary TEXT NOT NULL DEFAULT '',
+  final_report_md TEXT NOT NULL DEFAULT '',
+  error_message TEXT,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS goal_intents (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL,
+  anchor TEXT NOT NULL,
+  dedup_key TEXT NOT NULL,
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  assigned_asset_id TEXT,
+  assigned_asset_name TEXT NOT NULL DEFAULT '',
+  assigned_asset_kind TEXT NOT NULL DEFAULT 'coding-cli',
+  cli_command TEXT,
+  companion_clis_json TEXT NOT NULL DEFAULT '[]',
+  run_mode TEXT NOT NULL DEFAULT 'agent',
+  target_repo_id TEXT NOT NULL,
+  target_repo_name TEXT NOT NULL DEFAULT '',
+  allow_edits INTEGER NOT NULL DEFAULT 1,
+  is_adaptive INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'proposed',
+  run_id TEXT,
+  brain_used TEXT,
+  result_summary TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS goal_facts (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL,
+  source_intent_id TEXT,
+  source_run_id TEXT,
+  anchor TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'verified_fact',
+  confidence TEXT NOT NULL DEFAULT 'high',
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  evidence_ref TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_events (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  data_json TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_schedules_next ON schedules(enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_templates_updated ON templates(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_goals_updated ON goal_campaigns(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_goal_intents_campaign ON goal_intents(campaign_id, seq);
+CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, anchor);
+CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
 """
 
 
@@ -875,3 +962,361 @@ class HubDatabase:
     async def delete_template(self, template_id: str) -> None:
         await self.conn.execute("DELETE FROM templates WHERE id = ?", (template_id,))
         await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Goal Campaigns, Dual-Graph Intents, Facts & Timeline Events
+    # ------------------------------------------------------------------
+
+    def _row_to_goal(
+        self,
+        r: aiosqlite.Row,
+        *,
+        intents_total: int = 0,
+        intents_completed: int = 0,
+        facts_count: int = 0,
+    ) -> GoalCampaignRecord:
+        return GoalCampaignRecord(
+            id=r["id"],
+            title=r["title"],
+            goal_prompt=r["goal_prompt"],
+            status=r["status"],
+            target_repo_ids=json.loads(r["target_repo_ids_json"] or "[]"),
+            allowed_asset_kinds=json.loads(r["allowed_asset_kinds_json"] or "[]"),
+            brain_pool=json.loads(r["brain_pool_json"] or "[]"),
+            model_override=r["model_override"],
+            env_profile=r["env_profile"],
+            security_profile=r["security_profile"] or "safe_sandbox",
+            network_allowlist=json.loads(r["network_allowlist_json"] or "[]"),
+            allow_edits=bool(r["allow_edits"]),
+            auto_approve_adaptive=bool(r["auto_approve_adaptive"]),
+            max_intents=int(r["max_intents"]),
+            max_parallel_workers=int(r["max_parallel_workers"]),
+            max_steps_per_worker=int(r["max_steps_per_worker"]),
+            campaign_worktrees=json.loads(r["campaign_worktrees_json"] or "{}"),
+            planner_summary=r["planner_summary"] or "",
+            final_report_md=r["final_report_md"] or "",
+            error_message=r["error_message"],
+            total_tokens=int(r["total_tokens"] or 0),
+            intents_total=intents_total,
+            intents_completed=intents_completed,
+            facts_count=facts_count,
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+            finished_at=r["finished_at"],
+        )
+
+    def _row_to_intent(self, r: aiosqlite.Row) -> GoalIntentRecord:
+        return GoalIntentRecord(
+            id=r["id"],
+            campaign_id=r["campaign_id"],
+            seq=int(r["seq"]),
+            title=r["title"],
+            objective=r["objective"],
+            anchor=r["anchor"],
+            dedup_key=r["dedup_key"],
+            depends_on=json.loads(r["depends_on_json"] or "[]"),
+            assigned_asset_id=r["assigned_asset_id"],
+            assigned_asset_name=r["assigned_asset_name"] or "",
+            assigned_asset_kind=r["assigned_asset_kind"] or "coding-cli",
+            cli_command=r["cli_command"],
+            companion_clis=json.loads(r["companion_clis_json"] or "[]"),
+            run_mode=r["run_mode"] or "agent",
+            target_repo_id=r["target_repo_id"],
+            target_repo_name=r["target_repo_name"] or "",
+            allow_edits=bool(r["allow_edits"]),
+            is_adaptive=bool(r["is_adaptive"]),
+            status=r["status"],
+            run_id=r["run_id"],
+            brain_used=r["brain_used"],
+            result_summary=r["result_summary"] or "",
+            created_at=r["created_at"],
+            finished_at=r["finished_at"],
+        )
+
+    def _row_to_fact(self, r: aiosqlite.Row) -> GoalFactRecord:
+        return GoalFactRecord(
+            id=r["id"],
+            campaign_id=r["campaign_id"],
+            source_intent_id=r["source_intent_id"],
+            source_run_id=r["source_run_id"],
+            anchor=r["anchor"],
+            kind=r["kind"],
+            confidence=r["confidence"] or "high",
+            title=r["title"],
+            detail=r["detail"] or "",
+            evidence_ref=r["evidence_ref"],
+            created_at=r["created_at"],
+        )
+
+    def _row_to_goal_event(self, r: aiosqlite.Row) -> GoalEventRecord:
+        return GoalEventRecord(
+            id=r["id"],
+            campaign_id=r["campaign_id"],
+            seq=int(r["seq"]),
+            ts=r["ts"],
+            kind=r["kind"],
+            title=r["title"],
+            detail=r["detail"] or "",
+            data=json.loads(r["data_json"] or "{}"),
+        )
+
+    async def create_goal(self, g: GoalCampaignRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO goal_campaigns (
+                  id, title, goal_prompt, status, target_repo_ids_json, allowed_asset_kinds_json,
+                  brain_pool_json, model_override, env_profile, security_profile, network_allowlist_json,
+                  allow_edits, auto_approve_adaptive, max_intents, max_parallel_workers,
+                  max_steps_per_worker, campaign_worktrees_json, planner_summary, final_report_md,
+                  error_message, total_tokens, created_at, updated_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    g.id,
+                    g.title,
+                    g.goal_prompt,
+                    g.status,
+                    json.dumps(g.target_repo_ids),
+                    json.dumps(g.allowed_asset_kinds),
+                    json.dumps(g.brain_pool),
+                    g.model_override,
+                    g.env_profile,
+                    g.security_profile,
+                    json.dumps(g.network_allowlist),
+                    int(g.allow_edits),
+                    int(g.auto_approve_adaptive),
+                    g.max_intents,
+                    g.max_parallel_workers,
+                    g.max_steps_per_worker,
+                    json.dumps(g.campaign_worktrees),
+                    g.planner_summary,
+                    g.final_report_md,
+                    g.error_message,
+                    g.total_tokens,
+                    g.created_at,
+                    g.updated_at,
+                    g.finished_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def _goal_counts(self, campaign_id: str) -> tuple[int, int, int]:
+        c1 = await self.conn.execute(
+            "SELECT COUNT(*) AS tot, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done FROM goal_intents WHERE campaign_id = ? AND status != 'skipped'",
+            (campaign_id,),
+        )
+        r1 = await c1.fetchone()
+        c2 = await self.conn.execute("SELECT COUNT(*) AS cnt FROM goal_facts WHERE campaign_id = ?", (campaign_id,))
+        r2 = await c2.fetchone()
+        tot = int(r1["tot"] or 0) if r1 else 0
+        done = int(r1["done"] or 0) if r1 else 0
+        facts = int(r2["cnt"] or 0) if r2 else 0
+        return tot, done, facts
+
+    async def list_goals(self, limit: int = 100) -> list[GoalCampaignRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_campaigns ORDER BY updated_at DESC LIMIT ?", (limit,)
+        )
+        rows = await cur.fetchall()
+        out: list[GoalCampaignRecord] = []
+        for r in rows:
+            tot, done, facts = await self._goal_counts(r["id"])
+            out.append(self._row_to_goal(r, intents_total=tot, intents_completed=done, facts_count=facts))
+        return out
+
+    async def get_goal(self, campaign_id: str) -> GoalCampaignRecord | None:
+        cur = await self.conn.execute("SELECT * FROM goal_campaigns WHERE id = ?", (campaign_id,))
+        r = await cur.fetchone()
+        if r is None:
+            return None
+        tot, done, facts = await self._goal_counts(campaign_id)
+        return self._row_to_goal(r, intents_total=tot, intents_completed=done, facts_count=facts)
+
+    async def update_goal(self, campaign_id: str, **fields: Any) -> GoalCampaignRecord | None:
+        col_map = {
+            "title": "title",
+            "status": "status",
+            "brain_pool": "brain_pool_json",
+            "auto_approve_adaptive": "auto_approve_adaptive",
+            "campaign_worktrees": "campaign_worktrees_json",
+            "planner_summary": "planner_summary",
+            "final_report_md": "final_report_md",
+            "error_message": "error_message",
+            "total_tokens": "total_tokens",
+            "updated_at": "updated_at",
+            "finished_at": "finished_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for key, val in fields.items():
+            if key not in col_map:
+                continue
+            col = col_map[key]
+            if key in ("brain_pool", "campaign_worktrees"):
+                val = json.dumps(val)
+            elif key == "auto_approve_adaptive":
+                val = int(bool(val))
+            updates.append(f"{col} = ?")
+            params.append(val)
+        if not updates:
+            return await self.get_goal(campaign_id)
+        params.append(campaign_id)
+        async with self._write_lock:
+            await self.conn.execute(f"UPDATE goal_campaigns SET {', '.join(updates)} WHERE id = ?", params)
+            await self.conn.commit()
+        return await self.get_goal(campaign_id)
+
+    async def delete_goal(self, campaign_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM goal_events WHERE campaign_id = ?", (campaign_id,))
+            await self.conn.execute("DELETE FROM goal_facts WHERE campaign_id = ?", (campaign_id,))
+            await self.conn.execute("DELETE FROM goal_intents WHERE campaign_id = ?", (campaign_id,))
+            await self.conn.execute("DELETE FROM goal_campaigns WHERE id = ?", (campaign_id,))
+            await self.conn.commit()
+
+    async def add_goal_intent(self, intent: GoalIntentRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO goal_intents (
+                  id, campaign_id, seq, title, objective, anchor, dedup_key, depends_on_json,
+                  assigned_asset_id, assigned_asset_name, assigned_asset_kind, cli_command,
+                  companion_clis_json, run_mode, target_repo_id, target_repo_name,
+                  allow_edits, is_adaptive, status, run_id, brain_used, result_summary,
+                  created_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    intent.id,
+                    intent.campaign_id,
+                    intent.seq,
+                    intent.title,
+                    intent.objective,
+                    intent.anchor,
+                    intent.dedup_key,
+                    json.dumps(intent.depends_on),
+                    intent.assigned_asset_id,
+                    intent.assigned_asset_name,
+                    intent.assigned_asset_kind,
+                    intent.cli_command,
+                    json.dumps(intent.companion_clis),
+                    intent.run_mode,
+                    intent.target_repo_id,
+                    intent.target_repo_name,
+                    int(intent.allow_edits),
+                    int(intent.is_adaptive),
+                    intent.status,
+                    intent.run_id,
+                    intent.brain_used,
+                    intent.result_summary,
+                    intent.created_at,
+                    intent.finished_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_goal_intents(self, campaign_id: str) -> list[GoalIntentRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_intents WHERE campaign_id = ? ORDER BY seq ASC", (campaign_id,)
+        )
+        return [self._row_to_intent(r) for r in await cur.fetchall()]
+
+    async def get_goal_intent(self, intent_id: str) -> GoalIntentRecord | None:
+        cur = await self.conn.execute("SELECT * FROM goal_intents WHERE id = ?", (intent_id,))
+        r = await cur.fetchone()
+        return self._row_to_intent(r) if r is not None else None
+
+    async def update_goal_intent(self, intent_id: str, **fields: Any) -> GoalIntentRecord | None:
+        col_map = {
+            "title": "title",
+            "objective": "objective",
+            "status": "status",
+            "allow_edits": "allow_edits",
+            "run_id": "run_id",
+            "brain_used": "brain_used",
+            "result_summary": "result_summary",
+            "finished_at": "finished_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for key, val in fields.items():
+            if key not in col_map:
+                continue
+            col = col_map[key]
+            if key == "allow_edits":
+                val = int(bool(val))
+            updates.append(f"{col} = ?")
+            params.append(val)
+        if not updates:
+            return await self.get_goal_intent(intent_id)
+        params.append(intent_id)
+        async with self._write_lock:
+            await self.conn.execute(f"UPDATE goal_intents SET {', '.join(updates)} WHERE id = ?", params)
+            await self.conn.commit()
+        return await self.get_goal_intent(intent_id)
+
+    async def delete_proposed_intents(self, campaign_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "DELETE FROM goal_intents WHERE campaign_id = ? AND status = 'proposed'",
+                (campaign_id,),
+            )
+            await self.conn.commit()
+
+    async def add_goal_fact(self, fact: GoalFactRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO goal_facts (
+                  id, campaign_id, source_intent_id, source_run_id, anchor, kind,
+                  confidence, title, detail, evidence_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    fact.id,
+                    fact.campaign_id,
+                    fact.source_intent_id,
+                    fact.source_run_id,
+                    fact.anchor,
+                    fact.kind,
+                    fact.confidence,
+                    fact.title,
+                    fact.detail,
+                    fact.evidence_ref,
+                    fact.created_at,
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_goal_facts(self, campaign_id: str) -> list[GoalFactRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_facts WHERE campaign_id = ? ORDER BY created_at ASC", (campaign_id,)
+        )
+        return [self._row_to_fact(r) for r in await cur.fetchall()]
+
+    async def add_goal_event(self, ev: GoalEventRecord) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO goal_events (id, campaign_id, seq, ts, kind, title, detail, data_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev.id,
+                    ev.campaign_id,
+                    ev.seq,
+                    ev.ts,
+                    ev.kind,
+                    ev.title,
+                    ev.detail,
+                    json.dumps(ev.data),
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_goal_events(self, campaign_id: str) -> list[GoalEventRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_events WHERE campaign_id = ? ORDER BY seq ASC", (campaign_id,)
+        )
+        return [self._row_to_goal_event(r) for r in await cur.fetchall()]

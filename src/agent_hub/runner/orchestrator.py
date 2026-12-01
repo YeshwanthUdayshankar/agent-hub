@@ -315,7 +315,15 @@ class RunOrchestrator:
         joined = "\n\n".join(snippets[-12:])
         return joined[-8000:]
 
-    async def start_run(self, req: RunRequest) -> RunRecord:
+    async def start_run(
+        self,
+        req: RunRequest,
+        *,
+        shared_worktree_path: Path | None = None,
+        shared_worktree_branch: str | None = None,
+        extra_campaign_ro_dirs: list[Path] | None = None,
+        campaign_context: dict[str, Any] | None = None,
+    ) -> RunRecord:
         run_id = f"run_{uuid.uuid4().hex[:10]}"
         asset: AssetInfo | None = None
         if req.asset_id:
@@ -388,7 +396,20 @@ class RunOrchestrator:
         effective_target = target_path
         startup_notes: list[str] = []
 
-        if prelim_isolation == "worktree":
+        if shared_worktree_path is not None and shared_worktree_path.is_dir():
+            worktree_path = shared_worktree_path.resolve()
+            worktree_branch = shared_worktree_branch
+            effective_target = worktree_path
+            prelim_isolation = "worktree"
+            startup_notes.append(
+                f"Using shared Goal campaign worktree ({worktree_branch or worktree_path.name})."
+            )
+            to_stage: list[AssetInfo] = list(ephemeral_assets)
+            if asset and asset.kind in ("skill", "subagent") and asset.id not in {a.id for a in to_stage}:
+                to_stage.insert(0, asset)
+            if to_stage:
+                stage_ephemeral_assets(worktree_path, to_stage)
+        elif prelim_isolation == "worktree":
             if is_git_repo(target_path) and has_commits(target_path):
                 if is_git_dirty(target_path):
                     startup_notes.append(
@@ -435,6 +456,7 @@ class RunOrchestrator:
                 run_dir=run_dir,
                 work_dir=effective_target,
                 artifact_dir=artifact_dir,
+                campaign_context=campaign_context,
             )
             plan.isolation_mode = prelim_isolation
         elif is_custom_cli_direct:
@@ -465,6 +487,11 @@ class RunOrchestrator:
                 artifact_dir=artifact_dir,
             )
             plan.isolation_mode = prelim_isolation
+
+        if extra_campaign_ro_dirs:
+            for d in extra_campaign_ro_dirs:
+                if d.is_dir() and d not in plan.extra_ro_dirs:
+                    plan.extra_ro_dirs.append(d)
 
         env, redactor = build_run_env(
             self.config,

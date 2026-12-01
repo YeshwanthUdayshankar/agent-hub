@@ -405,3 +405,151 @@ export interface EnvProfileSummary {
   path: string;
   keys: string[];
 }
+
+export type GoalStatus =
+  | "planning"
+  | "awaiting_approval"
+  | "running"
+  | "paused"
+  | "awaiting_replan"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export type GoalIntentStatus =
+  | "proposed"
+  | "approved"
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "skipped";
+
+export type GoalFactKind =
+  | "verified_fact"
+  | "finding"
+  | "artifact"
+  | "blocker"
+  | "hypothesis"
+  | "diff_summary";
+
+export interface GoalCampaignRecord {
+  id: string;
+  title: string;
+  goal_prompt: string;
+  status: GoalStatus;
+  target_repo_ids: string[];
+  allowed_asset_kinds: string[];
+  brain_pool: string[];
+  model_override: string | null;
+  env_profile: string | null;
+  security_profile: SecurityProfile;
+  network_allowlist: string[];
+  allow_edits: boolean;
+  auto_approve_adaptive: boolean;
+  max_intents: number;
+  max_parallel_workers: number;
+  max_steps_per_worker: number;
+  campaign_worktrees: Record<string, Record<string, string>>;
+  planner_summary: string;
+  final_report_md: string;
+  error_message: string | null;
+  total_tokens: number;
+  intents_total: number;
+  intents_completed: number;
+  facts_count: number;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+export interface GoalIntentRecord {
+  id: string;
+  campaign_id: string;
+  seq: number;
+  title: string;
+  objective: string;
+  anchor: string;
+  dedup_key: string;
+  depends_on: string[];
+  assigned_asset_id: string | null;
+  assigned_asset_name: string;
+  assigned_asset_kind: string;
+  cli_command: string | null;
+  companion_clis: string[];
+  run_mode: "direct" | "agent";
+  target_repo_id: string;
+  target_repo_name: string;
+  allow_edits: boolean;
+  is_adaptive: boolean;
+  status: GoalIntentStatus;
+  run_id: string | null;
+  brain_used: string | null;
+  result_summary: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface GoalFactRecord {
+  id: string;
+  campaign_id: string;
+  source_intent_id: string | null;
+  source_run_id: string | null;
+  anchor: string;
+  kind: GoalFactKind;
+  confidence: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  evidence_ref: string | null;
+  created_at: string;
+}
+
+export interface GoalEventRecord {
+  id: string;
+  campaign_id: string;
+  seq: number;
+  ts: string;
+  kind: "planner" | "approval" | "worker" | "fact" | "failover" | "replan" | "error" | "complete";
+  title: string;
+  detail: string;
+  data: Record<string, unknown>;
+}
+
+export interface GoalTraceMatch {
+  intent_id: string;
+  intent_title: string;
+  run_id: string;
+  line_number: number;
+  snippet: string;
+}
+
+export interface GoalBrainPoolItem {
+  id: string;
+  name: string;
+  kind: string;
+  provider: string;
+  model: string | null;
+  status: "healthy" | "cooldown";
+  cooldown_remaining_s: number;
+  cooldown_reason: string;
+  success_count: number;
+  fail_count: number;
+}
+
+export interface GoalWorktreeDiff {
+  repo_id: string;
+  repo_name: string;
+  branch: string | null;
+  has_changes: boolean;
+  files: string[];
+  diff: string;
+}
+
+export interface GoalDetailResponse {
+  campaign: GoalCampaignRecord;
+  intents: GoalIntentRecord[];
+  facts: GoalFactRecord[];
+  events: GoalEventRecord[];
+  brain_pool_status: GoalBrainPoolItem[];
+  worktree_diffs: GoalWorktreeDiff[];
+}

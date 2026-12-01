@@ -25,6 +25,7 @@ import {
   Pencil,
   Plus,
   Power,
+  Target,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
 import type {
@@ -32,6 +33,7 @@ import type {
   AssetLinkInfo,
   BrainInfo,
   EnvProfileSummary,
+  GoalCampaignRecord,
   HealthStatus,
   RepoInfo,
   RunRecord,
@@ -40,6 +42,8 @@ import type {
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
 import { BootstrapModal } from "./components/BootstrapModal";
+import { GoalDetailView } from "./components/GoalDetailView";
+import { GoalsView } from "./components/GoalsView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
 import { RelationshipMap } from "./components/RelationshipMap";
 import { RunModal } from "./components/RunModal";
@@ -51,6 +55,7 @@ import { groupCatalogAssets } from "./utils/assetGrouping";
 
 type Section =
   | "dashboard"
+  | "goals"
   | "graph"
   | "repos"
   | "skills"
@@ -73,6 +78,8 @@ export function App() {
   const [allLinks, setAllLinks] = useState<AssetLinkInfo[]>([]);
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [brains, setBrains] = useState<BrainInfo[]>([]);
+  const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
+  const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
@@ -108,7 +115,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -118,6 +125,7 @@ export function App() {
       api.links(),
       api.envProfiles(),
       api.brains().catch(() => ({ brains: [], recommended_brain_id: null })),
+      api.goals().catch(() => [] as GoalCampaignRecord[]),
     ]);
     setHealth(h);
     setRepos(r);
@@ -128,6 +136,7 @@ export function App() {
     setAllLinks(lnk);
     setEnvProfiles(ep);
     setBrains(br.brains);
+    setGoals(gl);
   }, []);
 
   useEffect(() => {
@@ -313,6 +322,7 @@ export function App() {
 
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
+    { id: "goals", label: "Goals", icon: Target, count: goals.length },
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
     { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
@@ -353,6 +363,7 @@ export function App() {
                   setSection(item.id);
                   setSelectedRunId(null);
                   setSelectedRepoId(null);
+                  if (item.id === "goals") setSelectedGoalId(null);
                 }}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
                   active
@@ -583,6 +594,29 @@ export function App() {
               onRunAsset={(asset) => setRunModalCtx({ asset })}
               onAttachAsset={(asset) => setAttachAsset(asset)}
             />
+          ) : section === "goals" ? (
+            selectedGoalId ? (
+              <GoalDetailView
+                goalId={selectedGoalId}
+                onBack={() => {
+                  setSelectedGoalId(null);
+                  void refreshAll();
+                }}
+                onOpenRun={(runId) => {
+                  setSelectedRunId(runId);
+                  setSection("runs");
+                }}
+              />
+            ) : (
+              <GoalsView
+                repos={repos}
+                brains={brains}
+                envProfiles={envProfiles}
+                goals={goals}
+                onRefresh={() => void refreshAll()}
+                onSelectGoal={(gid) => setSelectedGoalId(gid)}
+              />
+            )
           ) : section === "repos" ? (
             selectedRepo ? (
               <div className="space-y-4">
