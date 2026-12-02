@@ -589,7 +589,11 @@ def generate_goal_plan(
         "Rules:\n"
         "1. Prefer registered CLI Engines (either `run_mode='direct'` for fast deterministic checks or "
         "`run_mode='agent'` for inspect-fix-verify loops) and matching Skills/Subagents from `available_capabilities`.\n"
-        "2. Keep plans focused (2 to 6 concrete steps unless the goal clearly needs more).\n"
+        "   - IMPORTANT: In `run_mode='direct'`, a `cli-engine` executes its fixed manifest command and ignores `cli_command`. "
+        "NEVER schedule two `direct` steps using the same CLI engine on the same repo unless an intermediate step modifies code.\n"
+        "2. Keep plans strictly minimal (1 to 5 concrete steps). If a single CLI Engine or Agent accomplishes the task, emit just 1 step.\n"
+        "   - IMPORTANT: Do NOT add a separate 'Generate Report' or 'Summarize Findings' worker step — you (the Planner) "
+        "automatically synthesize the final Markdown report once all worker steps finish.\n"
         "3. Mark independent read-only steps with `depends_on: []` so Workers can run them in parallel; "
         "chain fix/verification steps via `depends_on: ['step_1']`.\n"
         "4. Assign a meaningful `anchor` to each step (e.g. `repo:<name>`, `check:lint`, `check:tests`, `security:audit`) "
@@ -631,7 +635,7 @@ def generate_goal_plan(
         "}"
     )
 
-    user_parts = [f"Dual-Graph State & Capability Catalog:\n{json.dumps(snapshot, indent=2)}"]
+    user_parts = [f"Dual-Graph State & Capability Catalog:\n{json.dumps(snapshot, separators=(',', ':'))}"]
     if campaign.phase > 1 or campaign.parent_campaign_id or existing_facts:
         user_parts.append(
             f"CONTINUATION CONTEXT (Phase {campaign.phase}): This goal continues from saved campaign state "
@@ -820,8 +824,14 @@ def evaluate_graph_wakeup(
         "}"
     )
 
+    # On clean final synthesis (0 remaining active steps, 0 failed steps), omit the bulky full catalog to save ~50% tokens
+    has_failed = any(it.status == "failed" for it in intents)
+    wakeup_snapshot = dict(snapshot)
+    if not pending_or_active and not has_failed:
+        wakeup_snapshot.pop("catalog", None)
+
     user_prompt = (
-        f"Current Dual-Graph Snapshot:\n{json.dumps(snapshot, indent=2)}\n\n"
+        f"Current Dual-Graph Snapshot:\n{json.dumps(wakeup_snapshot, separators=(',', ':'))}\n\n"
         f"Remaining active/queued approved intents: {len(pending_or_active)}."
     )
 
@@ -1042,7 +1052,20 @@ def distill_worker_run_to_facts(
         log_tail = "\n".join(lines[-8:])[:900]
 
     summary_text = (run.awaiting_input_prompt or "").strip() or log_tail or f"Run finished with status={run.status} (exit={run.exit_code})."
-    summary_one_line = summary_text.splitlines()[0][:240]
+    # Pick the most informative outcome line (prefer explicit summary/result/finding lines over initial Target: banners)
+    summary_lines = [ln.strip() for ln in summary_text.splitlines() if ln.strip()]
+    summary_one_line = ""
+    for ln in reversed(summary_lines):
+        low = ln.lower()
+        if any(k in low for k in ("summary:", "finding", "passed", "failed", "error", "clean", "status:", "result:")):
+            summary_one_line = ln[:240]
+            break
+    if not summary_one_line:
+        non_banner = [
+            ln for ln in summary_lines
+            if not re.search(r"\b(target|mode|wrote .* to)\b\s*:", ln.lower())
+        ]
+        summary_one_line = (non_banner[-1] if non_banner else summary_lines[-1])[:240]
 
     facts.append(
         GoalFactRecord(

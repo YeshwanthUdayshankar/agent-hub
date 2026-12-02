@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -41,6 +41,155 @@ interface Props {
 
 type GoalTab = "plan" | "facts" | "timeline" | "report";
 
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      nodes.push(text.slice(lastIdx, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      nodes.push(
+        <code
+          key={`c-${keyIdx++}`}
+          className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[11px] text-sky-200"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    } else if (tok.startsWith("**") && tok.endsWith("**")) {
+      nodes.push(
+        <strong key={`b-${keyIdx++}`} className="font-semibold text-white">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    lastIdx = match.index + tok.length;
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
+function MarkdownReport({ markdown }: { markdown: string }) {
+  const blocks = useMemo(() => {
+    const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+    const out: ReactNode[] = [];
+    let i = 0;
+    let key = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        i += 1;
+        continue;
+      }
+      if (trimmed.startsWith("```")) {
+        const codeLines: string[] = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        out.push(
+          <pre
+            key={key++}
+            className="overflow-x-auto rounded-lg border border-slate-800 bg-black/50 p-3 font-mono text-[11px] text-slate-200"
+          >
+            {codeLines.join("\n")}
+          </pre>
+        );
+        continue;
+      }
+      if (/^[-*_]{3,}$/.test(trimmed)) {
+        out.push(<hr key={key++} className="border-slate-800" />);
+        i += 1;
+        continue;
+      }
+      const hMatch = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const content = renderInlineMarkdown(hMatch[2]);
+        if (level === 1) {
+          out.push(
+            <h1 key={key++} className="border-b border-slate-800 pb-1.5 text-sm font-bold text-white">
+              {content}
+            </h1>
+          );
+        } else if (level === 2) {
+          out.push(
+            <h2 key={key++} className="pt-1 text-[13px] font-bold text-violet-200">
+              {content}
+            </h2>
+          );
+        } else {
+          out.push(
+            <h3 key={key++} className="pt-0.5 text-xs font-semibold text-sky-200">
+              {content}
+            </h3>
+          );
+        }
+        i += 1;
+        continue;
+      }
+      if (/^[-*]\s+/.test(trimmed)) {
+        const items: string[] = [];
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          items.push(lines[i].trim().replace(/^[-*]\s+/, ""));
+          i += 1;
+        }
+        out.push(
+          <ul key={key++} className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-200">
+            {items.map((it, idx) => (
+              <li key={idx}>{renderInlineMarkdown(it)}</li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const items: string[] = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
+          i += 1;
+        }
+        out.push(
+          <ol key={key++} className="list-decimal space-y-1 pl-5 text-xs leading-relaxed text-slate-200">
+            {items.map((it, idx) => (
+              <li key={idx}>{renderInlineMarkdown(it)}</li>
+            ))}
+          </ol>
+        );
+        continue;
+      }
+      const paraLines: string[] = [trimmed];
+      i += 1;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,4}\s+|[-*]\s+|\d+\.\s+|```|[-*_]{3,}$)/.test(lines[i].trim())
+      ) {
+        paraLines.push(lines[i].trim());
+        i += 1;
+      }
+      out.push(
+        <p key={key++} className="text-xs leading-relaxed text-slate-200">
+          {renderInlineMarkdown(paraLines.join(" "))}
+        </p>
+      );
+    }
+    return out;
+  }, [markdown]);
+
+  return <div className="space-y-2.5">{blocks}</div>;
+}
+
 export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Props) {
   const [detail, setDetail] = useState<GoalDetailResponse | null>(null);
   const [tab, setTab] = useState<GoalTab>("plan");
@@ -59,6 +208,7 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   const [continueMode, setContinueMode] = useState<"append" | "fork">("append");
   const [continueAllowEdits, setContinueAllowEdits] = useState<boolean>(true);
   const [pkgConfirmById, setPkgConfirmById] = useState<Record<string, string>>({});
+  const [reportMode, setReportMode] = useState<"formatted" | "raw">("formatted");
 
   const refresh = useCallback(async () => {
     try {
@@ -1209,21 +1359,53 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
       {tab === "report" && (
         <div className="space-y-4">
           <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-white">Synthesized Goal Report</h3>
               {campaign.final_report_md && (
-                <button
-                  onClick={downloadReport}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
-                >
-                  <Download className="h-3.5 w-3.5" /> Download .md
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setReportMode("formatted")}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        reportMode === "formatted"
+                          ? "bg-violet-500/20 text-violet-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      Formatted
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReportMode("raw")}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        reportMode === "raw"
+                          ? "bg-violet-500/20 text-violet-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      Raw .md
+                    </button>
+                  </div>
+                  <button
+                    onClick={downloadReport}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download .md
+                  </button>
+                </div>
               )}
             </div>
             {campaign.final_report_md ? (
-              <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-950 p-4 font-sans text-xs leading-relaxed text-slate-200">
-                {campaign.final_report_md}
-              </pre>
+              reportMode === "formatted" ? (
+                <div className="max-h-[460px] overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4">
+                  <MarkdownReport markdown={campaign.final_report_md} />
+                </div>
+              ) : (
+                <pre className="max-h-[460px] overflow-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-[11px] leading-relaxed text-slate-200">
+                  {campaign.final_report_md}
+                </pre>
+              )
             ) : (
               <p className="text-xs text-slate-500">
                 The Planner will generate the final synthesis report once all approved steps finish.

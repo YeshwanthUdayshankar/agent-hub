@@ -202,6 +202,9 @@ export function App() {
         if (msgStatus.startsWith("goal:")) {
           void api.goals().then(setGoals).catch(() => {});
           void api.health().then(setHealth).catch(() => {});
+          if (msgStatus === "goal:worker" || msgStatus === "goal:fact" || msgStatus === "goal:complete") {
+            void api.runs().then(setRuns).catch(() => {});
+          }
         } else if (msgType === "run_updated" && msgStatus !== "catalog_updated") {
           void api.runs().then(setRuns).catch(() => {});
           void api.health().then(setHealth).catch(() => {});

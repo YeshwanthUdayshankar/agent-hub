@@ -878,7 +878,10 @@ class GoalOrchestrator:
             detail_msg,
         )
         await self._save_campaign_snapshot(campaign_id)
-        self._spawn_task(self._run_planning_pass(campaign_id), name=f"goal-plan-{campaign_id}")
+        self._spawn_task(
+            self._run_planning_pass(campaign_id, preserve_title=bool(req.title.strip())),
+            name=f"goal-plan-{campaign_id}",
+        )
         return rec
 
     async def continue_campaign(
@@ -987,10 +990,19 @@ class GoalOrchestrator:
         )
         await self._save_campaign_snapshot(campaign_id)
         self._publish_campaign(campaign_id, {"type": "status", "status": "planning"})
-        self._spawn_task(self._run_planning_pass(campaign_id), name=f"goal-continue-{campaign_id}")
+        self._spawn_task(
+            self._run_planning_pass(campaign_id, preserve_title=bool(req.title and req.title.strip())),
+            name=f"goal-continue-{campaign_id}",
+        )
         return updated
 
-    async def _run_planning_pass(self, campaign_id: str, revision_feedback: str | None = None) -> None:
+    async def _run_planning_pass(
+        self,
+        campaign_id: str,
+        revision_feedback: str | None = None,
+        *,
+        preserve_title: bool = False,
+    ) -> None:
         campaign = await self.db.get_goal(campaign_id)
         if campaign is None:
             return
@@ -1056,7 +1068,7 @@ class GoalOrchestrator:
             )
             await self.db.update_goal(
                 campaign_id,
-                title=plan_res.title or campaign.title,
+                title=campaign.title if preserve_title else (plan_res.title or campaign.title),
                 status="awaiting_approval",
                 planner_summary=plan_res.summary,
                 total_tokens=campaign.total_tokens + plan_res.tokens_used,
@@ -1133,13 +1145,20 @@ class GoalOrchestrator:
         return updated
 
     async def _ensure_campaign_worktrees(self, campaign: GoalCampaignRecord) -> dict[str, dict[str, str]]:
-        """Create 1 shared isolated Git worktree per Git repo referenced by approved intents."""
+        """Create 1 shared isolated Git worktree per Git repo referenced by approved mutating intents."""
         wt_map = dict(campaign.campaign_worktrees)
+        if not campaign.allow_edits:
+            return wt_map
         all_repos = {r.id: r for r in await self.db.list_repos()}
         intents = await self.db.list_goal_intents(campaign.id)
-        needed_repo_ids: list[str] = list(campaign.target_repo_ids)
+        needed_repo_ids: list[str] = []
         for it in intents:
-            if it.status in ("approved", "queued", "running") and it.target_repo_id and it.target_repo_id not in needed_repo_ids:
+            if (
+                it.allow_edits
+                and it.status in ("approved", "queued", "running")
+                and it.target_repo_id
+                and it.target_repo_id not in needed_repo_ids
+            ):
                 needed_repo_ids.append(it.target_repo_id)
         changed = False
         for rid in needed_repo_ids:
@@ -1581,8 +1600,8 @@ class GoalOrchestrator:
         if act is None or campaign is None or intent is None:
             return
 
-        # Ensure worktree exists if this intent targets a repo added during adaptive planning
-        if intent.target_repo_id and intent.target_repo_id not in campaign.campaign_worktrees:
+        # Ensure worktree exists if this mutating intent targets a repo added during adaptive planning
+        if intent.allow_edits and intent.target_repo_id and intent.target_repo_id not in campaign.campaign_worktrees:
             await self._ensure_campaign_worktrees(campaign)
 
         # Serialize mutating intents on the same repo/workspace;
@@ -1618,6 +1637,7 @@ class GoalOrchestrator:
                     intent.objective[:240],
                     {"intent_id": intent.id, "mcp_server_id": srv_id, "tool_name": tool_name},
                 )
+                mcp_failed = False
                 try:
                     srv = await self.db.get_mcp_server(srv_id)
                     if srv is None:
@@ -1652,6 +1672,7 @@ class GoalOrchestrator:
                         summary_line=output_text.splitlines()[0][:240] if output_text else tool_name,
                     )
                     final_st = "failed" if (is_err or ver_st == "failed") else "completed"
+                    mcp_failed = final_st == "failed"
                     await self.db.update_goal_intent(
                         intent.id,
                         status=final_st,
@@ -1671,6 +1692,7 @@ class GoalOrchestrator:
                     )
                     await self._save_campaign_snapshot(campaign.id)
                 except Exception as exc:
+                    mcp_failed = True
                     await self.db.update_goal_intent(
                         intent.id,
                         status="failed",
@@ -1683,7 +1705,8 @@ class GoalOrchestrator:
                     )
                     await self._emit_event(campaign.id, "error", f"Step #{intent.seq} MCP call failed", str(exc))
                 finally:
-                    act.needs_wakeup_eval = True
+                    if campaign.auto_approve_adaptive or mcp_failed:
+                        act.needs_wakeup_eval = True
                     act.wake_ev.set()
                 return
 
@@ -1698,7 +1721,7 @@ class GoalOrchestrator:
         shared_wt_branch = wt_info["worktree_branch"] if wt_info else None
         use_target_repo_id = intent.target_repo_id or None
         use_target_path = None if use_target_repo_id else str(scratch_ws)
-        use_isolation = "worktree" if use_target_repo_id else "direct"
+        use_isolation = "worktree" if (use_target_repo_id and shared_wt_path is not None) else "direct"
 
         # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover
         primary_brain = act.pool.next_healthy(prefer_kind="model-api")
@@ -1795,6 +1818,7 @@ class GoalOrchestrator:
             {"intent_id": intent.id, "brain_id": chosen_brain_id},
         )
 
+        worker_failed = False
         try:
             run_rec = await self.run_orchestrator.start_run(
                 run_req,
@@ -1876,6 +1900,7 @@ class GoalOrchestrator:
                 summary_line=summary_line,
             )
             intent_status = "completed" if (final_run.status == "succeeded" and ver_status != "failed") else "failed"
+            worker_failed = intent_status == "failed"
             await self.db.update_goal_intent(
                 intent.id,
                 status=intent_status,
@@ -1908,6 +1933,7 @@ class GoalOrchestrator:
             )
             await self._save_campaign_snapshot(campaign.id)
         except Exception as exc:
+            worker_failed = True
             await self.db.update_goal_intent(
                 intent.id,
                 status="failed",
@@ -1922,7 +1948,10 @@ class GoalOrchestrator:
                 {"intent_id": intent.id},
             )
         finally:
-            act.needs_wakeup_eval = True
+            # Only wake Strategist mid-flight when adaptive auto-approval is enabled or a step failed;
+            # otherwise let approved steps finish and run the single final synthesis wake-up cleanly.
+            if latest_campaign.auto_approve_adaptive or worker_failed:
+                act.needs_wakeup_eval = True
             act.wake_ev.set()
 
     async def get_detail(self, campaign_id: str) -> GoalDetailResponse:
