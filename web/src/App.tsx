@@ -194,11 +194,17 @@ export function App() {
         "runs",
         "settings",
       ];
-      if (parts[0] && valid.includes(parts[0] as Section)) {
-        setSection(parts[0] as Section);
-        setSelectedGoalId(parts[0] === "goals" ? parts[1] || null : null);
-        setSelectedRunId(parts[0] === "runs" ? parts[1] || null : null);
-        setSelectedRepoId(parts[0] === "repos" ? parts[1] || null : null);
+      const aliases: Record<string, Section> = {
+        overview: "dashboard",
+        agents: "subagents",
+      };
+      const rawSec = parts[0] ? aliases[parts[0]] || parts[0] : "";
+      if (rawSec && valid.includes(rawSec as Section)) {
+        const sec = rawSec as Section;
+        setSection(sec);
+        setSelectedGoalId(sec === "goals" ? parts[1] || null : null);
+        setSelectedRunId(sec === "runs" ? parts[1] || null : null);
+        setSelectedRepoId(sec === "repos" ? parts[1] || null : null);
       }
     };
     applyHash();
@@ -1912,7 +1918,7 @@ export function App() {
                     value={budgetInput}
                     onChange={(e) => setBudgetInput(e.target.value)}
                     placeholder="e.g. 50 (blank = unlimited)"
-                    className="w-52 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                    className="w-64 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
                   />
                   <button
                     type="button"

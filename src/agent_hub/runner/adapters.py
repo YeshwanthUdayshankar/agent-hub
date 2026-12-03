@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -158,7 +160,25 @@ def load_cli_drivers(config: HubConfig) -> list[CliDriverSpec]:
     return list(drivers.values())
 
 
-def detect_coding_clis(config: HubConfig) -> list[RunnerAdapterInfo]:
+_CODING_CLI_CACHE: dict[tuple[str, str, float], tuple[float, list[RunnerAdapterInfo]]] = {}
+_CODING_CLI_CACHE_TTL_SEC = 30.0
+
+
+def detect_coding_clis(
+    config: HubConfig, *, force_refresh: bool = False
+) -> list[RunnerAdapterInfo]:
+    drivers_path = config.config_dir / "cli_drivers.yaml"
+    try:
+        drivers_mtime = drivers_path.stat().st_mtime if drivers_path.is_file() else 0.0
+    except OSError:
+        drivers_mtime = 0.0
+    cache_key = (str(config.config_dir), os.environ.get("PATH", ""), drivers_mtime)
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _CODING_CLI_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _CODING_CLI_CACHE_TTL_SEC:
+            return [item.model_copy() for item in cached[1]]
+
     results: list[RunnerAdapterInfo] = []
     for drv in load_cli_drivers(config):
         exe = shutil.which(drv.binary)
@@ -189,6 +209,7 @@ def detect_coding_clis(config: HubConfig) -> list[RunnerAdapterInfo]:
                 supports_stream=True,
             )
         )
+    _CODING_CLI_CACHE[cache_key] = (now, [item.model_copy() for item in results])
     return results
 
 

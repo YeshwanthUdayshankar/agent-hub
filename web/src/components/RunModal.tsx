@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Play, Terminal, GitBranch, Shield, ShieldCheck, Lock, Eye, AlertTriangle, Bookmark, ChevronDown, ChevronRight, Sparkles, Search, CheckCircle2 } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -117,6 +117,14 @@ export function RunModal({
   );
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
   const [showSandboxDetails, setShowSandboxDetails] = useState(false);
+  const sandboxDetailsRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (showSandboxDetails) {
+      window.requestAnimationFrame(() => {
+        sandboxDetailsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    }
+  }, [showSandboxDetails]);
   const [allowlistText, setAllowlistText] = useState("");
   const [sandboxBackend, setSandboxBackend] = useState<import("../types").SandboxBackendPreference>("auto");
   const [cliAuthPassthrough, setCliAuthPassthrough] = useState(true);
@@ -879,7 +887,10 @@ export function RunModal({
                   Sandbox Policy &amp; Network Allowlist Details
                 </button>
                 {showSandboxDetails && (
-                  <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px]">
+                  <div
+                    ref={sandboxDetailsRef}
+                    className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px]"
+                  >
                     {(securityProfile === "safe_sandbox" || securityProfile === "airgapped") && (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="font-medium text-slate-300">

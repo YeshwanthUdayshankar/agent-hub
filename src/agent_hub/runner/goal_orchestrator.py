@@ -438,7 +438,8 @@ class GoalOrchestrator:
             artifact_dir=cdir,
             env_profile=campaign.env_profile,
         )
-        pool = resolve_brain_pool(
+        pool = await asyncio.to_thread(
+            resolve_brain_pool,
             self.config,
             brain_ids=campaign.brain_pool,
             env=env,

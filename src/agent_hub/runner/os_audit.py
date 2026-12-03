@@ -155,12 +155,14 @@ class OsAuditCollector:
             return "worktree", False
         if p == self.artifact_dir or self.artifact_dir in p.parents:
             return "artifact", False
-        for d in self.extra_ro_dirs:
-            if p == d or d in p.parents:
-                return "skill", False
         for d in self.runtime_dirs:
             if p == d or d in p.parents:
                 return "runtime", True
+        for d in self.extra_ro_dirs:
+            if p == d or d in p.parents:
+                if ".venv" in p.parts or "site-packages" in p.parts or "dist-packages" in p.parts:
+                    return "runtime", True
+                return "skill", False
         if s.startswith("/tmp/") or s == "/tmp" or "/sandbox_home" in s:
             return "tmp", False
         if _is_system_noise_path(s):

@@ -1116,13 +1116,33 @@ class RunOrchestrator:
                 if proxy is not None and sandbox_plan.zero_key_routes:
                     proxy.gateway_routes.update(sandbox_plan.zero_key_routes)
 
-                # Start synchronous Linux FIFO + inotify canary trap watcher BEFORE spawning child
+                # Start synchronous Linux FIFO + inotify canary trap watcher BEFORE spawning child.
+                # If inotify_init1 fails (e.g. host hit fs.inotify.max_user_instances), convert any
+                # FIFO decoy back into a regular file so strace/proxy kill-switch still fires cleanly
+                # instead of leaving an unwatched FIFO that blocks open() indefinitely.
                 if sandbox_plan.canary_fifo_pairs:
                     canary_watcher = CanaryTrapWatcher(
                         sandbox_plan.canary_fifo_pairs,
                         on_triggered=_trigger_kill_switch,
                     )
-                    canary_watcher.start(asyncio.get_running_loop())
+                    if not canary_watcher.start(asyncio.get_running_loop()):
+                        canary_watcher = None
+                        for host_p, _lbl in sandbox_plan.canary_fifo_pairs:
+                            try:
+                                if host_p.is_fifo():
+                                    host_p.unlink()
+                                    tok = (
+                                        sandbox_plan.canary_tokens[0]
+                                        if sandbox_plan.canary_tokens
+                                        else "AGENTHUB_CANARY_FALLBACK"
+                                    )
+                                    host_p.write_text(
+                                        f"-----BEGIN OPENSSH PRIVATE KEY-----\n{tok}\n-----END OPENSSH PRIVATE KEY-----\n",
+                                        encoding="utf-8",
+                                    )
+                                    host_p.chmod(0o400)
+                            except OSError:
+                                pass
 
                 init_or_update_ledger(
                     run_dir=run_dir,

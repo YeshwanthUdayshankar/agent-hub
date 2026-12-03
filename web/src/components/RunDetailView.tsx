@@ -531,7 +531,7 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
     }
   };
 
-  const handleOpenArtifact = async (relpath: string) => {
+  const handleOpenArtifact = useCallback(async (relpath: string) => {
     setSelectedArtifact(relpath);
     try {
       const txt = await api.readArtifact(runId, relpath);
@@ -539,7 +539,13 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
     } catch (e) {
       setArtifactContent(`Failed to load artifact: ${e instanceof Error ? e.message : String(e)}`);
     }
-  };
+  }, [runId]);
+
+  useEffect(() => {
+    if (tab === "artifacts" && !selectedArtifact && artifacts.length > 0) {
+      void handleOpenArtifact(artifacts[0].relpath);
+    }
+  }, [tab, selectedArtifact, artifacts, handleOpenArtifact]);
 
   const handleCancel = async () => {
     await api.cancelRun(runId);

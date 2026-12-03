@@ -28,6 +28,7 @@ from agent_hub.models import (
 from agent_hub.notifications import (
     NotificationConfig,
     NotificationFormat,
+    _validate_webhook_url,
     load_notification_config,
     mask_webhook_url,
     notifications_config_path,
@@ -719,6 +720,11 @@ async def api_update_notifications(
     eff_url = existing.webhook_url if (req.webhook_url is None or not req.webhook_url.strip()) else req.webhook_url.strip()
     if req.enabled and not eff_url:
         raise HTTPException(status_code=400, detail="Webhook URL is required when notifications are enabled.")
+    if eff_url:
+        try:
+            _validate_webhook_url(eff_url, allow_local=req.allow_local_webhook)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     updated = NotificationConfig(
         enabled=req.enabled,
         webhook_url=eff_url,

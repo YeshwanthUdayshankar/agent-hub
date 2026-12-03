@@ -94,7 +94,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   // Quarantine intake form
   const [intakeName, setIntakeName] = useState("");
   const [intakeRef, setIntakeRef] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -176,7 +176,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
 
   const handleLaunchArena = async () => {
     if (!arenaPrompt.trim() || !arenaRepoId) return;
-    setBusy(true);
+    setBusyAction("arena");
     setErr(null);
     setMsg(null);
     try {
@@ -193,33 +193,33 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
       });
       setArenaTitle("");
       setArenaPrompt("");
-      setMsg(`Launched A/B Arena match '${m.title}' with ${m.entries.length} parallel sandboxed candidates.`);
       await loadAll();
+      setMsg(`Launched A/B Arena match '${m.title}' with ${m.entries.length} parallel sandboxed candidates.`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleProbeTrial = async (trialId: string) => {
-    setBusy(true);
+    setBusyAction(`probe:${trialId}`);
     setErr(null);
     setMsg(null);
     try {
       const res = await api.probeTrial(trialId, { security_profile: "safe_sandbox", sandbox_backend: "auto" });
-      setMsg(`Launched sandboxed probe run ${res.run.id} for '${res.trial.name}'.`);
       await loadAll();
+      setMsg(`Launched sandboxed probe run ${res.run.id} for '${res.trial.name}'.`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleIntake = async () => {
     if (!intakeRef.trim()) return;
-    setBusy(true);
+    setBusyAction("intake");
     setErr(null);
     setMsg(null);
     try {
@@ -229,12 +229,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
       });
       setIntakeName("");
       setIntakeRef("");
-      setMsg(`Quarantined '${tr.name}' — Static Trust Score: ${tr.trust_score}/100 (${tr.static_findings.length} finding(s)).`);
       await loadAll();
+      setMsg(`Quarantined '${tr.name}' — Static Trust Score: ${tr.trust_score}/100 (${tr.static_findings.length} finding(s)).`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -254,32 +254,32 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   };
 
   const handleSyncSarif = async () => {
-    setBusy(true);
+    setBusyAction("sync-sarif");
     setErr(null);
     try {
       const r = await api.syncSarifFromRuns();
-      setMsg(`Scanned ${r.artifact_files_scanned} SARIF/lint artifact(s); upserted ${r.findings_upserted} finding(s).`);
       await loadAll();
+      setMsg(`Scanned ${r.artifact_files_scanned} SARIF/lint artifact(s); upserted ${r.findings_upserted} finding(s).`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleInstallArsenal = async (capId: string) => {
-    setBusy(true);
+    setBusyAction(`install:${capId}`);
     setErr(null);
     setMsg(null);
     try {
       const r = await api.installSecurityCapability(capId);
-      setMsg(`Installed '${capId}' (${r.asset_id}) into Agent Hub.`);
       onCatalogUpdated();
       await loadAll();
+      setMsg(`Installed '${capId}' (${r.asset_id}) into Agent Hub.`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -371,9 +371,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                   {canGuiGvisor && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busyAction === "gvisor"}
                       onClick={async () => {
-                        setBusy(true);
+                        setBusyAction("gvisor");
                         setErr(null);
                         setMsg(null);
                         try {
@@ -383,12 +383,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                         } catch (e) {
                           setErr(e instanceof Error ? e.message : String(e));
                         } finally {
-                          setBusy(false);
+                          setBusyAction(null);
                         }
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
                     >
-                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                      {busyAction === "gvisor" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                       Enable Tier-4 gVisor KVM (OS Prompt)
                     </button>
                   )}
@@ -438,9 +438,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 )}
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busyAction === "save-image"}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("save-image");
                     setErr(null);
                     setMsg(null);
                     try {
@@ -454,7 +454,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     } catch (e) {
                       setErr(e instanceof Error ? e.message : String(e));
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   className="rounded-lg bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
@@ -543,11 +543,11 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  disabled={busy || !intakeRef.trim()}
+                  disabled={busyAction === "intake" || !intakeRef.trim()}
                   onClick={() => void handleIntake()}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
                 >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
+                  {busyAction === "intake" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
                   Quarantine &amp; Scan
                 </button>
                 <button
@@ -639,12 +639,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busyAction === `probe:${tr.id}`}
                         onClick={() => void handleProbeTrial(tr.id)}
                         className="inline-flex items-center gap-1 rounded-lg bg-sky-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
                         title="Run a live sandboxed probe against this quarantined repo"
                       >
-                        <Play className="h-3 w-3" /> Safe Probe
+                        {busyAction === `probe:${tr.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Safe Probe
                       </button>
                       {(["sandbox_only", "approved", "rejected"] as const).map((tier) => (
                         <button
@@ -821,11 +821,11 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
 
             <button
               type="button"
-              disabled={busy || !arenaPrompt.trim() || !arenaRepoId}
+              disabled={busyAction === "arena" || !arenaPrompt.trim() || !arenaRepoId}
               onClick={() => void handleLaunchArena()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
             >
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
+              {busyAction === "arena" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
               Launch Parallel A/B Arena
             </button>
           </div>
@@ -1188,14 +1188,14 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                disabled={busy || isWinner}
+                                disabled={busyAction === `winner:${ent.run_id}` || isWinner}
                                 onClick={async () => {
-                                  setBusy(true);
+                                  setBusyAction(`winner:${ent.run_id}`);
                                   try {
                                     await api.pickArenaWinner(m.id, { winner_run_id: ent.run_id });
                                     await loadAll();
                                   } finally {
-                                    setBusy(false);
+                                    setBusyAction(null);
                                   }
                                 }}
                                 className="rounded-lg border border-emerald-600/50 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45"
@@ -1206,20 +1206,20 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                               {diff && diff.files_changed > 0 && (
                                 <button
                                   type="button"
-                                  disabled={busy}
+                                  disabled={busyAction === `apply:${ent.run_id}`}
                                   onClick={async () => {
-                                    setBusy(true);
+                                    setBusyAction(`apply:${ent.run_id}`);
                                     try {
                                       await api.pickArenaWinner(m.id, {
                                         winner_run_id: ent.run_id,
                                         apply_worktree: true,
                                       });
-                                      setMsg(`Applied winning worktree diff from '${ent.label}'.`);
                                       await loadAll();
+                                      setMsg(`Applied winning worktree diff from '${ent.label}'.`);
                                     } catch (e) {
                                       setErr(e instanceof Error ? e.message : String(e));
                                     } finally {
-                                      setBusy(false);
+                                      setBusyAction(null);
                                     }
                                   }}
                                   className="rounded-lg bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
@@ -1287,9 +1287,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     <span className="font-mono text-[10px] text-slate-400">{pb.security_profile}</span>
                     <button
                       type="button"
-                      disabled={busy || !pbRepoId}
+                      disabled={busyAction === `playbook:${pb.id}` || !pbRepoId}
                       onClick={async () => {
-                        setBusy(true);
+                        setBusyAction(`playbook:${pb.id}`);
                         setErr(null);
                         try {
                           const goal = await api.launchSecurityPlaybook(pb.id, { target_repo_id: pbRepoId });
@@ -1297,12 +1297,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                         } catch (e) {
                           setErr(e instanceof Error ? e.message : String(e));
                         } finally {
-                          setBusy(false);
+                          setBusyAction(null);
                         }
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
                     >
-                      <Play className="h-3 w-3" /> Launch Playbook
+                      {busyAction === `playbook:${pb.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Launch Playbook
                     </button>
                   </div>
                 </div>
@@ -1330,25 +1330,25 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 />
                 <button
                   type="button"
-                  disabled={busy || !ephUrl.trim()}
+                  disabled={busyAction === "ephemeral" || !ephUrl.trim()}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("ephemeral");
                     setErr(null);
                     setMsg(null);
                     try {
                       const r = await api.ephemeralUrlAudit(ephUrl.trim(), true);
                       setEphResult(r);
-                      setMsg(`Ephemeral audit completed & wiped scratch clone for '${r.repo_name}' (Trust Score: ${r.trust_score}/100).`);
                       await loadAll();
+                      setMsg(`Ephemeral audit completed & wiped scratch clone for '${r.repo_name}' (Trust Score: ${r.trust_score}/100).`);
                     } catch (e) {
                       setErr(e instanceof Error ? e.message : String(e));
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
                 >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                  {busyAction === "ephemeral" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                   Audit &amp; Wipe
                 </button>
               </div>
@@ -1436,9 +1436,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busyAction === "save-notif"}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("save-notif");
                     setErr(null);
                     setMsg(null);
                     try {
@@ -1451,12 +1451,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                         notify_on_goal_approval: notifGoal,
                       });
                       setNotifUrlInput("");
-                      setMsg("Saved security alert webhook configuration (mode 0600 on disk).");
                       await loadAll();
+                      setMsg("Saved security alert webhook configuration (mode 0600 on disk).");
                     } catch (e) {
                       setErr(e instanceof Error ? e.message : String(e));
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-45"
@@ -1465,9 +1465,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !notifCfg?.has_webhook_url}
+                  disabled={busyAction === "test-notif" || !notifCfg?.has_webhook_url}
                   onClick={async () => {
-                    setBusy(true);
+                    setBusyAction("test-notif");
                     setErr(null);
                     setMsg(null);
                     try {
@@ -1476,7 +1476,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     } catch (e) {
                       setErr(e instanceof Error ? e.message : String(e));
                     } finally {
-                      setBusy(false);
+                      setBusyAction(null);
                     }
                   }}
                   className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-45"
@@ -1519,11 +1519,11 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
             </div>
             <button
               type="button"
-              disabled={busy}
+              disabled={busyAction === "sync-sarif"}
               onClick={() => void handleSyncSarif()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${busyAction === "sync-sarif" ? "animate-spin" : ""}`} />
               Sync SARIF from Runs
             </button>
           </div>
@@ -1564,20 +1564,21 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     {f.status === "open" && (
                       <button
                         type="button"
+                        disabled={busyAction === `fix:${f.id}`}
                         onClick={async () => {
-                          setBusy(true);
+                          setBusyAction(`fix:${f.id}`);
                           try {
                             const goal = await api.remediateSecurityFinding(f.id);
                             onOpenGoal(goal.id);
                           } catch (e) {
                             setErr(e instanceof Error ? e.message : String(e));
                           } finally {
-                            setBusy(false);
+                            setBusyAction(null);
                           }
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500"
+                        className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
                       >
-                        <Wrench className="h-3 w-3" /> Fix &amp; Verify
+                        {busyAction === `fix:${f.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />} Fix &amp; Verify
                       </button>
                     )}
                     <button
@@ -1640,11 +1641,11 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 {!item.already_installed && (
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busyAction === `install:${item.id}`}
                     onClick={() => void handleInstallArsenal(item.id)}
                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
                   >
-                    <PackagePlus className="h-3.5 w-3.5" /> Install
+                    {busyAction === `install:${item.id}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <PackagePlus className="h-3.5 w-3.5" />} Install
                   </button>
                 )}
               </div>

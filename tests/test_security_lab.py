@@ -795,10 +795,9 @@ async def test_security_playbooks_22_arsenal_webhooks_ephemeral_audit_and_strict
                     },
                     headers=csrf_hdr,
                 )
-                assert save_bad.status_code == 200
-                assert "***" in save_bad.json()["webhook_url_masked"]
-                test_blocked = await client.post("/api/security/notifications/test", headers=csrf_hdr)
-                assert test_blocked.status_code == 400
+                # SSRF guard rejects loopback/non-HTTPS webhook URLs immediately on Save
+                assert save_bad.status_code == 400
+                assert "https" in save_bad.json()["detail"].lower() or "private" in save_bad.json()["detail"].lower()
 
                 # With allow_local_webhook=True, test alert delivers Slack payload cleanly!
                 await client.put(
@@ -847,3 +846,53 @@ async def test_security_playbooks_22_arsenal_webhooks_ephemeral_audit_and_strict
     finally:
         wh_srv.close()
         await wh_srv.wait_closed()
+
+
+def test_os_audit_venv_runtime_scope_and_cli_detection_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_hub.config import HubConfig
+    from agent_hub.runner import adapters
+    from agent_hub.runner.env_redactor import SecretRedactor
+    from agent_hub.runner.os_audit import OsAuditCollector
+
+    work = tmp_path / "repo"
+    art = tmp_path / "art"
+    venv_dir = tmp_path / ".venv"
+    sp_file = venv_dir / "lib" / "python3.12" / "site-packages" / "demo" / "mod.py"
+    sp_file.parent.mkdir(parents=True)
+    sp_file.write_text("# demo\n", encoding="utf-8")
+    work.mkdir()
+    art.mkdir()
+
+    coll = OsAuditCollector(
+        audit_path=tmp_path / "os_audit.jsonl",
+        summary_path=tmp_path / "os_audit_summary.json",
+        work_dir=work,
+        target_path=work,
+        worktree_dir=None,
+        artifact_dir=art,
+        extra_ro_dirs=[venv_dir],
+        redactor=SecretRedactor([]),
+    )
+    scope, is_noise = coll._classify_path_scope(str(sp_file))
+    assert scope == "runtime"
+    assert is_noise is True
+
+    # detect_coding_clis TTL cache avoids repeated subprocess probes
+    cfg = HubConfig(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data")
+    cfg.config_dir.mkdir(parents=True)
+    calls = 0
+
+    def _fake_run(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(args[0], 0, stdout="1.0.0\n", stderr="")
+
+    adapters._CODING_CLI_CACHE.clear()
+    monkeypatch.setattr(adapters.shutil, "which", lambda b: "/usr/bin/fake" if b == "claude" else None)
+    monkeypatch.setattr(adapters.subprocess, "run", _fake_run)
+    r1 = adapters.detect_coding_clis(cfg)
+    r2 = adapters.detect_coding_clis(cfg)
+    assert any(x.id == "claude" and x.available for x in r1)
+    assert any(x.id == "claude" and x.available for x in r2)
+    assert calls == 1
+
