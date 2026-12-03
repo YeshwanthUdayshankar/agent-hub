@@ -217,7 +217,7 @@ cd web && npm run build
 ```
 
 ### Automated End-to-End UI Tests (Headless Chrome via Playwright)
-Runs all 13 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, templates + cron scheduler CRUD + Run Now, interactive relationship map, settings + OS service status, multi-turn cross-repo skill session with native context resume & inline user input, and failed run error diagnostics/filtering) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
+Runs all 18 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, templates + cron scheduler CRUD + Run Now, interactive relationship map, settings + OS service status, multi-turn cross-repo skill session with native context resume & inline user input, failed run diagnostics, multi-folder setup, Safe Sandbox OS audit + Data Shared, CLI-as-Agent, Goal Orchestrator multi-phase continuation, and Permission-Gated Capability Install) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
 
 ```bash
 cd web
@@ -232,6 +232,7 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 ## Documentation Index
 
 - **[docs/ARCHITECTURE_AND_CAPABILITIES.md](docs/ARCHITECTURE_AND_CAPABILITIES.md)** — Complete architecture diagram, module map, security invariants, and full API reference.
+- **[docs/ROADMAP_AND_PENDING.md](docs/ROADMAP_AND_PENDING.md)** — v0.2.0 launch checklist, optional host/UI refinements, and deferred Team/Enterprise roadmap.
 - **[docs/MONETIZATION_AND_SELF_HOSTING.md](docs/MONETIZATION_AND_SELF_HOSTING.md)** — Self-contained wheel/Docker release guide, offline Ed25519 licensing, checkout webhook setup, Policy-as-Code reference, and Signed Audit Bundle verification.
 - **[docs/USER_JOURNEY.md](docs/USER_JOURNEY.md)** — Full visual walkthrough with screenshots of every UI flow.
 - **Dedicated Input & Output User Journeys (`docs/journeys/`):**

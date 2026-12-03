@@ -1,0 +1,49 @@
+# Agent Hub — Roadmap & Pending Items
+
+This document tracks what is **ready to ship today (v0.2.0)** versus what remains across **Launch & Distribution**, **Host Ops**, and **Future Team / Enterprise Milestones**.
+
+---
+
+## 1. Completed Core & Security Lab Baseline (v0.2.0 Ready)
+
+- Local-first multi-repo scanner, cross-repo symlink/copy/ephemeral sharing, SHA-256 drift sync, Relationship Map, and Repo Bootstrap wizard.
+- Dual-Graph **Goal Orchestrator** (Strategist Planner, human approval gates, isolated worktree Workers, Verifier, durable checkpoints, Phase `N → N+1` continuation/fork, ModelPool failover, Workspace Knowledge Store).
+- Bidirectional **MCP** (sandboxed stdio/HTTP consumer + `POST /api/mcp` & `agent-hub mcp` producer).
+- **4-Tier OS & MicroVM Sandbox**: Linux `bwrap --unshare-net` + 22-syscall cBPF `seccomp` filter + Synchronous FIFO+`inotify` Honeypot Canary `SIGKILL` traps + HTTP-to-HTTPS Zero-Key LLM Reverse Gateway + zero-noise `strace` OS Interactions & Data Shared provenance; macOS Apple Seatbelt (`sandbox-exec`); Docker/Podman containers; Tier-4 MicroVMs (rootless gVisor KVM/Systrap with active AppArmor probing, Firecracker KVM, Kata Containers, macOS Lima).
+- **Security Lab (`#/security`)**: Agent Quarantine Lab (hardened clone + calibrated Trust Scorecard + 1-click Safe Probe), Side-by-Side Multi-Agent A/B Arena (parallel worktrees + composite scoring + Pick & Apply Diff), 5 built-in 1-click Security Playbooks, Ephemeral Git URL Audits (clone → scan → Ed25519 signed report → wipe), SSRF-hardened Slack/Discord/Webhook alerts, Unified SARIF 2.1.0 Findings Hub + 1-click Fix & Verify, and 22-item vetted Security Arsenal.
+- **Commercial & Governance Foundation**: Self-contained PyPI wheel bundling `web/dist`, Docker multi-stage build, offline RFC 8032 Ed25519 licensing (`AHPRO-...`), Polar.sh/Dodo Payments checkout webhook server, static Cloudflare Pages launch site (`site/index.html`), USD Cost & Local-Model Savings analytics + CSV export, 1-Click Worktree → GitHub/GitLab PR with Security Scorecard, declarative Policy-as-Code (`policy.yaml`), and tamper-evident Ed25519 Signed Audit Bundles.
+
+---
+
+## 2. Pending — Launch & Revenue Activation (v0.2.0 Go-Live)
+
+These are operational/publishing tasks to move from local readiness to public adoption and Indie Pro cash flow:
+
+- [ ] **PyPI Trusted Publishing & First Public Wheel:** Configure PyPI Trusted Publisher (or `PYPI_API_TOKEN`) on GitHub Actions and push tag `v0.2.0` via `.github/workflows/release.yml` so `uvx agent-hub serve` resolves publicly.
+- [ ] **GHCR Docker Image Publish:** Verify automated multi-stage image push to `ghcr.io` on the `v0.2.0` release tag.
+- [ ] **Production Ed25519 License Keypair:** Generate production signing keypair (`scripts/issue_license.py`), embed the public key in `src/agent_hub/licensing.py`, and store the private seed securely in checkout webhook hosting secrets.
+- [ ] **Deploy Static Launch Site (`$0/mo`):** Publish `site/index.html` to Cloudflare Pages with custom domain and live Polar.sh / Dodo Payments checkout URLs.
+- [ ] **Deploy Checkout License Webhook:** Host `scripts/license_webhook_server.py` (Cloudflare Worker / Fly.io / Railway) connected to Polar.sh / Dodo Payments HMAC webhooks + transactional email delivery of `AHPRO-...` keys.
+- [ ] **Launch Demo Video & Distribution:** Record a 60–90s end-to-end walkthrough (*Quarantine an untrusted agent → Synchronous Canary `SIGKILL` → A/B Arena diff → 1-Click PR with Security Scorecard*) and publish launch posts (Show HN, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, LinkedIn/X).
+- [ ] **Expand Playwright E2E Coverage:** Add dedicated Playwright E2E assertions covering the new Security Lab tabs (`Quarantine`, `A/B Arena`, `Playbooks & Alerts`, `SARIF Findings`, `Security Arsenal`) alongside the existing 18 E2E flows.
+
+---
+
+## 3. Pending — Optional Host & UX Refinements
+
+- [ ] **Linux `systemd --user` AppArmor Profile for Tier-4 `gvisor-kvm`:** On Ubuntu 24.04+ hosts (`kernel.apparmor_restrict_unprivileged_userns=1`), run `sudo apt install runsc` (or install an `/etc/apparmor.d/runsc` profile granting `userns`) so `agent-hub.service` activates `microvm:gvisor-kvm` directly under systemd.
+- [ ] **Real-World UI Journey Audit & Polish:** Walk through interactive UI flows (Goals, Security Lab, A/B Arena, Playbooks, Run Detail, Settings/Policy/License) and polish any layout, copy, or interaction rough edges discovered.
+- [ ] **macOS & Windows Verification:** Run end-to-end smoke checks on an Apple Silicon macOS host (Seatbelt + Lima MicroVM) and a Windows WSL2/Docker host before wide team rollout.
+- [ ] **Homebrew Formula:** Publish a Homebrew tap (`brew install agent-hub`) once the PyPI release stabilizes.
+
+---
+
+## 4. Deferred — Team & Enterprise Scale (Post-Design-Partner Validation)
+
+Intentionally deferred until initial Indie Pro / Founding traction and 3–5 Team design partners validate willingness to pay:
+
+- [ ] **Team Server Mode (`$299/mo` tier):** PostgreSQL storage backend alongside SQLite, OIDC/SSO login, RBAC (`Viewer`, `Developer`, `Approver`, `Admin`), and two-person approval gates for mutating goals or installs.
+- [ ] **Org-Wide Skill & MCP Fleet Sync:** Central team registry pushing blessed `SKILL.md`, `AGENTS.md`, and vetted MCP configs across 50+ repositories via automated drift PRs.
+- [ ] **GitHub / GitLab / Slack Inbound Triggers:** Allow `@agent-hub` PR/issue comments or Slack slash commands to draft Goal plans, request approval inline, and open worktree PRs.
+- [ ] **Enterprise SIEM & OpenTelemetry Streaming:** Live export of OS Interactions, Canary alerts, and Signed Audit Bundles to Datadog, Splunk, and Elastic.
+- [ ] **Remote / Hybrid Sandbox Runner Fleet:** Dispatch heavy builds or hostile-code evaluations from the same UI to isolated Kubernetes or cloud Firecracker worker pools.
