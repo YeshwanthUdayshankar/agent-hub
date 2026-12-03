@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
 from agent_hub.audit_bundle import build_signed_audit_bundle
+from agent_hub.config import save_config
 from agent_hub.models import (
     GoalCreateRequest,
     GoalInstallRequestRecord,
@@ -45,6 +46,13 @@ from agent_hub.runner.capability_installer import (
     install_capability_request,
     list_installable_capabilities,
 )
+from agent_hub.runner.microvm import (
+    can_gui_enable_gvisor,
+    enable_gvisor_via_pkexec,
+    gvisor_apparmor_shell_snippet,
+    list_local_container_images,
+)
+from agent_hub.runner.sandbox import detect_security_capabilities
 from agent_hub.runner.worktree import SAFE_GIT_BASE_FLAGS
 from agent_hub.sarif_hub import (
     ingest_sarif_payload,
@@ -189,7 +197,13 @@ async def api_probe_trial(
     cli_args = list(req.cli_base_args)
     if not cli_cmd:
         cli_cmd = sys.executable
-        cli_args = ["-m", "agent_hub.builtin_tools.mcp_skill_auditor", str(q_path)]
+        cli_args = [
+            "-m",
+            "agent_hub.builtin_tools.mcp_skill_auditor",
+            str(q_path),
+            "--out",
+            "{{artifact_dir}}",
+        ]
 
     run_req = RunRequest(
         adapter="coding-cli",
@@ -731,3 +745,49 @@ async def api_test_notifications(request: Request) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# UI-Native Isolation Setup (Tier-3 Docker Image + 1-Click Tier-4 gVisor KVM)
+# ---------------------------------------------------------------------------
+
+
+class SandboxImagePatchRequest(BaseModel):
+    sandbox_image: str = ""
+
+
+@router.get("/api/security/isolation/options")
+async def api_isolation_options(request: Request) -> dict[str, Any]:
+    cfg = request.app.state.config
+    caps = await asyncio.to_thread(detect_security_capabilities, force_refresh=True)
+    images = await asyncio.to_thread(list_local_container_images, caps.container_runtime)
+    return {
+        "capabilities": caps.model_dump(),
+        "sandbox_image": cfg.sandbox_image or "",
+        "local_container_images": images,
+        "can_gui_enable_gvisor": can_gui_enable_gvisor(),
+        "gvisor_cli_snippet": gvisor_apparmor_shell_snippet(),
+    }
+
+
+@router.put("/api/security/sandbox-image")
+async def api_update_sandbox_image(
+    request: Request, req: SandboxImagePatchRequest
+) -> dict[str, Any]:
+    cfg = request.app.state.config
+    clean_img = req.sandbox_image.strip()
+    cfg.sandbox_image = clean_img or None
+    save_config(cfg)
+    caps = await asyncio.to_thread(detect_security_capabilities, force_refresh=True)
+    return {"sandbox_image": cfg.sandbox_image or "", "capabilities": caps.model_dump()}
+
+
+@router.post("/api/security/microvm/enable-gvisor")
+async def api_enable_gvisor_microvm() -> dict[str, Any]:
+    """1-Click UI enablement of Tier-4 gVisor KVM via native OS Polkit dialog (zero terminal needed)."""
+    try:
+        result = await asyncio.to_thread(enable_gvisor_via_pkexec)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    caps = await asyncio.to_thread(detect_security_capabilities, force_refresh=True)
+    return {**result, "capabilities": caps.model_dump()}

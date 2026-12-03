@@ -183,8 +183,8 @@ def detect_microvm_capabilities() -> MicroVmCapabilities:
     elif runsc_bin and "permission denied" in runsc_probe_err.lower():
         hint = (
             f"gVisor `runsc` is installed ({runsc_bin}), but Ubuntu AppArmor restricted unprivileged userns "
-            "(`kernel.apparmor_restrict_unprivileged_userns=1`). Install via `sudo apt install runsc` or add an "
-            "AppArmor profile granting `userns` to `runsc` (or configure Docker `--runtime=runsc` + AGENT_HUB_SANDBOX_IMAGE)."
+            "(`kernel.apparmor_restrict_unprivileged_userns=1`). Click 'Enable gVisor KVM' below to authorize "
+            "/etc/apparmor.d/runsc via your OS prompt (no terminal needed)."
         )
     elif plat == "darwin":
         hint = (
@@ -524,3 +524,183 @@ def build_microvm_argv(
         return cmd, mounts, notes
 
     raise RuntimeError(f"Unsupported Tier-4 MicroVM backend: {backend}")
+
+
+GVISOR_APPARMOR_PROFILE = """abi <abi/4.0>,
+include <tunables/global>
+
+profile runsc /{usr/bin,home/*/.local/bin}/runsc flags=(unconfined) {
+  userns,
+  include if exists <local/runsc>
+}
+"""
+
+
+def gvisor_apparmor_shell_snippet() -> str:
+    return (
+        "sudo tee /etc/apparmor.d/runsc >/dev/null <<'EOF'\n"
+        + GVISOR_APPARMOR_PROFILE.strip()
+        + "\nEOF\nsudo apparmor_parser -r /etc/apparmor.d/runsc"
+    )
+
+
+def can_gui_enable_gvisor() -> bool:
+    """Return True if Linux desktop Polkit (`pkexec`) and `apparmor_parser` are available."""
+    if platform.system().lower() != "linux":
+        return False
+    has_pkexec = bool(shutil.which("pkexec"))
+    has_parser = bool(shutil.which("apparmor_parser") or Path("/usr/sbin/apparmor_parser").is_file())
+    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    return has_pkexec and has_parser and has_display
+
+
+def list_local_container_images(runtime: str | None = None) -> list[str]:
+    """Return locally available Docker/Podman image tags for the UI Tier-3 sandbox picker."""
+    rt = runtime or ("docker" if shutil.which("docker") else ("podman" if shutil.which("podman") else None))
+    if not rt:
+        return []
+    try:
+        res = subprocess.run(
+            [rt, "images", "--format", "{{.Repository}}:{{.Tag}}"],
+            capture_output=True,
+            text=True,
+            timeout=4.0,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+        images: list[str] = []
+        for line in res.stdout.splitlines():
+            tag = line.strip()
+            if tag and "<none>" not in tag and tag not in images:
+                images.append(tag)
+        return images[:40]
+    except Exception:
+        return []
+
+
+def ensure_runsc_installed() -> str:
+    """Ensure `runsc` is available on PATH or in `~/.local/bin/runsc` (downloads Ubuntu pkg without root if needed)."""
+    existing = _find_runsc()
+    if existing:
+        return existing
+    if platform.system().lower() != "linux":
+        raise RuntimeError("gVisor `runsc` is supported on Linux hosts only.")
+    apt_get = shutil.which("apt-get")
+    dpkg_deb = shutil.which("dpkg-deb")
+    if not apt_get or not dpkg_deb:
+        raise RuntimeError("`runsc` not found and apt-get/dpkg-deb unavailable for automatic download.")
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="agent_hub_runsc_") as td:
+        td_path = Path(td)
+        dl = subprocess.run(
+            [apt_get, "download", "runsc"],
+            cwd=str(td_path),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if dl.returncode != 0:
+            raise RuntimeError(f"Failed to download runsc package: {dl.stderr.strip() or dl.stdout.strip()}")
+        debs = list(td_path.glob("runsc_*.deb"))
+        if not debs:
+            raise RuntimeError("apt-get download did not produce a runsc .deb archive.")
+        ext_dir = td_path / "extracted"
+        ext_dir.mkdir()
+        ex = subprocess.run(
+            [dpkg_deb, "-x", str(debs[0]), str(ext_dir)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if ex.returncode != 0:
+            raise RuntimeError(f"Failed to extract runsc archive: {ex.stderr.strip()}")
+        bin_src = ext_dir / "usr" / "bin" / "runsc"
+        if not bin_src.is_file():
+            raise RuntimeError("Extracted runsc package did not contain /usr/bin/runsc.")
+        dest = Path.home() / ".local" / "bin" / "runsc"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(bin_src, dest)
+        os.chmod(dest, 0o755)
+        return str(dest)
+
+
+def enable_gvisor_via_pkexec() -> dict[str, Any]:
+    """Ensure `runsc` is installed and authorize `/etc/apparmor.d/runsc` via native OS Polkit GUI prompt."""
+    runsc_bin = ensure_runsc_installed()
+    kvm_ok = Path("/dev/kvm").exists() and os.access("/dev/kvm", os.R_OK | os.W_OK)
+    gvisor_plat = "kvm" if kvm_ok else "systrap"
+    already_ok, probe_err = _probe_runsc(runsc_bin, gvisor_plat)
+    if already_ok:
+        return {
+            "enabled": True,
+            "backend": f"gvisor-{gvisor_plat}",
+            "runsc_path": runsc_bin,
+            "message": f"Tier-4 gVisor ({gvisor_plat}) is already active and ready.",
+        }
+
+    pkexec_bin = shutil.which("pkexec")
+    parser_bin = shutil.which("apparmor_parser") or (
+        "/usr/sbin/apparmor_parser" if Path("/usr/sbin/apparmor_parser").is_file() else None
+    )
+    if not pkexec_bin or not parser_bin:
+        raise RuntimeError(
+            "Native OS Polkit (`pkexec`) or `apparmor_parser` is unavailable in this session. "
+            "Use the Copy Command button to authorize /etc/apparmor.d/runsc manually."
+        )
+
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="agent_hub_runsc_setup_", suffix=".py", delete=False, encoding="utf-8"
+    ) as sf:
+        sf.write(
+            "import os, shutil, subprocess, sys\n"
+            "src, dst, parser = sys.argv[1], '/etc/apparmor.d/runsc', sys.argv[2]\n"
+            "shutil.copyfile(src, dst)\n"
+            "os.chmod(dst, 0o644)\n"
+            "raise SystemExit(subprocess.run([parser, '-r', dst], check=False).returncode)\n"
+        )
+        helper_script = Path(sf.name)
+    with tempfile.NamedTemporaryFile(
+        "w", prefix="agent_hub_runsc_aa_", suffix=".profile", delete=False, encoding="utf-8"
+    ) as tf:
+        tf.write(GVISOR_APPARMOR_PROFILE)
+        tmp_profile = Path(tf.name)
+    try:
+        os.chmod(tmp_profile, 0o644)
+        os.chmod(helper_script, 0o644)
+        # Single atomic Polkit prompt using discrete argv (zero sh -c)
+        py_bin = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+        res = subprocess.run(
+            [pkexec_bin, py_bin, str(helper_script), str(tmp_profile), parser_bin],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            if res.returncode in (126, 127) or "dismissed" in err_msg.lower():
+                raise RuntimeError("OS authentication dialog was cancelled.")
+            raise RuntimeError(f"AppArmor authorization failed (exit {res.returncode}): {err_msg or probe_err}")
+    finally:
+        for p_tmp in (tmp_profile, helper_script):
+            try:
+                p_tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    now_ok, err2 = _probe_runsc(runsc_bin, gvisor_plat)
+    if not now_ok:
+        raise RuntimeError(f"Profile installed, but runsc probe still failed: {err2}")
+    return {
+        "enabled": True,
+        "backend": f"gvisor-{gvisor_plat}",
+        "runsc_path": runsc_bin,
+        "message": f"Tier-4 MicroVM (gvisor-{gvisor_plat}) authorized and active!",
+    }

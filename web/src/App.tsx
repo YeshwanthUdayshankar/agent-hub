@@ -196,9 +196,9 @@ export function App() {
       ];
       if (parts[0] && valid.includes(parts[0] as Section)) {
         setSection(parts[0] as Section);
-        if (parts[0] === "goals") setSelectedGoalId(parts[1] || null);
-        if (parts[0] === "runs") setSelectedRunId(parts[1] || null);
-        if (parts[0] === "repos") setSelectedRepoId(parts[1] || null);
+        setSelectedGoalId(parts[0] === "goals" ? parts[1] || null : null);
+        setSelectedRunId(parts[0] === "runs" ? parts[1] || null : null);
+        setSelectedRepoId(parts[0] === "repos" ? parts[1] || null : null);
       }
     };
     applyHash();

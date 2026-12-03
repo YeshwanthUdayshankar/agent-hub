@@ -598,10 +598,11 @@ class RunOrchestrator:
                 rt_ok = (req.sandbox_backend == "docker" and host_caps.docker_available) or (
                     req.sandbox_backend == "podman" and host_caps.podman_available
                 )
-                if not rt_ok or not os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip():
+                eff_img = self.config.sandbox_image or os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip()
+                if not rt_ok or not eff_img:
                     raise ValueError(
                         f"Container sandbox '{req.sandbox_backend}' requested, but requires "
-                        f"{req.sandbox_backend} installed and AGENT_HUB_SANDBOX_IMAGE set."
+                        f"{req.sandbox_backend} installed and a Sandbox Image configured in Security Lab."
                     )
 
         # Persist security preferences in inputs so follow-up turns inherit the exact same policy
@@ -1050,6 +1051,7 @@ class RunOrchestrator:
                     exec_mode=active.exec_mode,
                     uds_proxy_path=proxy.unix_socket_path if proxy else None,
                     tcp_proxy_port=proxy.listen_port if proxy else None,
+                    container_image=self.config.sandbox_image,
                     sandbox_backend_override=sandbox_backend_override,
                 )
 

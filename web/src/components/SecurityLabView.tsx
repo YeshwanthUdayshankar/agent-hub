@@ -71,6 +71,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   const [playbooks, setPlaybooks] = useState<SecurityPlaybookItem[]>([]);
   const [notifCfg, setNotifCfg] = useState<NotificationConfigResponse | null>(null);
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
+  const [showMicrovmHint, setShowMicrovmHint] = useState(false);
+  const [canGuiGvisor, setCanGuiGvisor] = useState(false);
+  const [gvisorCliSnippet, setGvisorCliSnippet] = useState("");
+  const [sandboxImageInput, setSandboxImageInput] = useState("");
+  const [localImages, setLocalImages] = useState<string[]>([]);
+  const [copiedCmd, setCopiedCmd] = useState(false);
 
   // Playbooks, Ephemeral URL Audit & Webhook Alerts state
   const [pbRepoId, setPbRepoId] = useState<string>(repos[0]?.id || "");
@@ -118,12 +124,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   }, [arenaRepoId, pbRepoId, repos]);
 
   const loadAll = useCallback(async () => {
-    const [tr, fnd, ars, arena, caps, pbs, ncfg] = await Promise.all([
+    const [tr, fnd, ars, arena, iso, pbs, ncfg] = await Promise.all([
       api.quarantineTrials().catch(() => [] as AgentTrialRecord[]),
       api.securityFindings({ status: statusFilter, severity: sevFilter }).catch(() => null),
       api.securityArsenal().catch(() => [] as SecurityArsenalItem[]),
       api.arenaMatches().catch(() => [] as ArenaMatchRecord[]),
-      api.securityCapabilities().catch(() => null),
+      api.isolationOptions().catch(() => null),
       api.securityPlaybooks().catch(() => [] as SecurityPlaybookItem[]),
       api.securityNotifications().catch(() => null),
     ]);
@@ -131,7 +137,16 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
     setFindingsResp(fnd);
     setArsenal(ars);
     setArenaMatches(arena);
-    setSecCaps(caps);
+    if (iso) {
+      setSecCaps(iso.capabilities);
+      setCanGuiGvisor(iso.can_gui_enable_gvisor);
+      setGvisorCliSnippet(iso.gvisor_cli_snippet);
+      setSandboxImageInput(iso.sandbox_image || "");
+      setLocalImages(iso.local_container_images || []);
+    } else {
+      const caps = await api.securityCapabilities().catch(() => null);
+      setSecCaps(caps);
+    }
     setPlaybooks(pbs);
     if (ncfg) {
       setNotifCfg(ncfg);
@@ -308,17 +323,26 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
             >
               Tier 1–2: {secCaps.bwrap_works ? "bwrap + strace ✓" : secCaps.seatbelt_works ? "macOS Seatbelt ✓" : "host-monitored"}
             </span>
-            <span
-              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+            <button
+              type="button"
+              onClick={() => setShowMicrovmHint((v) => !v)}
+              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition hover:brightness-110 ${
                 secCaps.docker_available || secCaps.podman_available
                   ? "border-sky-600/50 bg-sky-500/15 text-sky-200"
                   : "border-slate-700 bg-slate-800 text-slate-400"
               }`}
             >
-              Tier 3: {secCaps.container_runtime ? `${secCaps.container_runtime} ready` : "no container runtime"}
-            </span>
-            <span
-              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+              Tier 3:{" "}
+              {secCaps.container_runtime
+                ? sandboxImageInput
+                  ? `${secCaps.container_runtime} (${sandboxImageInput}) ✓`
+                  : `${secCaps.container_runtime} (pick image)`
+                : "no container runtime"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowMicrovmHint((v) => !v)}
+              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] transition hover:brightness-110 ${
                 secCaps.microvm_ready
                   ? "border-violet-500/60 bg-violet-500/20 text-violet-200"
                   : secCaps.kvm_available
@@ -331,9 +355,113 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
               {secCaps.microvm_ready
                 ? `${secCaps.microvm_backend} ready ✓`
                 : secCaps.kvm_available
-                ? "/dev/kvm present (configure Firecracker/Kata/gVisor)"
-                : "not configured"}
-            </span>
+                ? "/dev/kvm present (click to enable)"
+                : "click to configure"}
+            </button>
+          </div>
+        )}
+        {showMicrovmHint && secCaps && (
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-700/80 bg-slate-950/75 p-3.5 text-xs md:grid-cols-2">
+            <div className="space-y-2">
+              <div className="font-semibold text-violet-200">Tier-4 Hardware MicroVM (gVisor KVM / Systrap)</div>
+              <p className="text-[11px] text-slate-300">{secCaps.microvm_setup_hint}</p>
+              {!secCaps.microvm_ready && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {canGuiGvisor && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErr(null);
+                        setMsg(null);
+                        try {
+                          const r = await api.enableGvisorMicrovm();
+                          setSecCaps(r.capabilities);
+                          setMsg(r.message);
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
+                    >
+                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                      Enable Tier-4 gVisor KVM (OS Prompt)
+                    </button>
+                  )}
+                  {gvisorCliSnippet && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(gvisorCliSnippet);
+                        setCopiedCmd(true);
+                        window.setTimeout(() => setCopiedCmd(false), 2000);
+                      }}
+                      className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800"
+                    >
+                      {copiedCmd ? "Copied ✓" : "Copy Headless Command"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-slate-800 pt-2 md:border-l md:border-t-0 md:pl-3 md:pt-0">
+              <div className="font-semibold text-sky-200">Tier-3 Container Sandbox Image ({secCaps.container_runtime || "Docker"})</div>
+              <p className="text-[11px] text-slate-400">
+                Select a local Docker/Podman image to enable Tier-3 read-only container isolation directly from the UI (persisted in <code className="font-mono">config.yaml</code>).
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {localImages.length > 0 ? (
+                  <select
+                    value={sandboxImageInput}
+                    onChange={(e) => setSandboxImageInput(e.target.value)}
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-mono text-white"
+                  >
+                    <option value="">— Disabled —</option>
+                    {localImages.map((img) => (
+                      <option key={img} value={img}>
+                        {img}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={sandboxImageInput}
+                    onChange={(e) => setSandboxImageInput(e.target.value)}
+                    placeholder="e.g. python:3.12-slim"
+                    className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-mono text-white"
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      const r = await api.updateSandboxImage(sandboxImageInput);
+                      setSecCaps(r.capabilities);
+                      setMsg(
+                        r.sandbox_image
+                          ? `Saved Tier-3 container sandbox image '${r.sandbox_image}' to config.yaml.`
+                          : "Cleared Tier-3 container sandbox image."
+                      );
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
+                >
+                  Save Image
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

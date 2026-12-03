@@ -618,4 +618,22 @@ export const api = {
     request<{ sent: boolean; status_code?: number; error?: string }>("/api/security/notifications/test", {
       method: "POST",
     }),
+  isolationOptions: () =>
+    request<{
+      capabilities: SecurityCapabilities;
+      sandbox_image: string;
+      local_container_images: string[];
+      can_gui_enable_gvisor: boolean;
+      gvisor_cli_snippet: string;
+    }>("/api/security/isolation/options"),
+  updateSandboxImage: (sandbox_image: string) =>
+    request<{ sandbox_image: string; capabilities: SecurityCapabilities }>("/api/security/sandbox-image", {
+      method: "PUT",
+      body: JSON.stringify({ sandbox_image }),
+    }),
+  enableGvisorMicrovm: () =>
+    request<{ enabled: boolean; backend: string; message: string; capabilities: SecurityCapabilities }>(
+      "/api/security/microvm/enable-gvisor",
+      { method: "POST" }
+    ),
 };

@@ -49,6 +49,7 @@ class HubConfig(BaseModel):
     langfuse_base_url: str | None = None
     watch_filesystem: bool = True
     monthly_usd_budget: float | None = None
+    sandbox_image: str | None = None
     strict_csrf: bool = False
 
     @property
@@ -142,6 +143,10 @@ def save_config(cfg: HubConfig) -> Path:
         existing["monthly_usd_budget"] = float(cfg.monthly_usd_budget)
     elif "monthly_usd_budget" in existing:
         existing.pop("monthly_usd_budget", None)
+    if cfg.sandbox_image:
+        existing["sandbox_image"] = cfg.sandbox_image
+    elif "sandbox_image" in existing:
+        existing.pop("sandbox_image", None)
 
     target.write_text(yaml.safe_dump(existing, sort_keys=False), encoding="utf-8")
     return target
@@ -284,6 +289,11 @@ def load_config(
             float(raw["monthly_usd_budget"])
             if raw.get("monthly_usd_budget") is not None
             else None
+        ),
+        sandbox_image=(
+            os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip()
+            or (str(raw["sandbox_image"]).strip() if raw.get("sandbox_image") else None)
+            or None
         ),
         strict_csrf=(
             os.environ.get("AGENT_HUB_STRICT_CSRF", "").strip().lower() in ("1", "true", "yes")

@@ -547,6 +547,12 @@ def build_custom_cli_direct_plan(
     if not req.cli_command:
         raise ValueError("cli_command is required for Custom Local CLI runs")
     exe = validate_cli_binary(req.cli_command)
+    # Preserve virtualenv symlink path (e.g. `.venv/bin/python`) so Python finds `pyvenv.cfg` & site-packages
+    raw_cmd_path = Path(req.cli_command).expanduser()
+    if raw_cmd_path.is_absolute() and (raw_cmd_path.parent.parent / "pyvenv.cfg").is_file():
+        exe_argv = str(raw_cmd_path)
+    else:
+        exe_argv = str(exe)
     extra_args = [a.strip() for a in req.cli_base_args if a.strip()]
     for a in extra_args:
         if SHELL_META_RE.search(a):
@@ -556,10 +562,14 @@ def build_custom_cli_direct_plan(
         "artifact_dir": str(artifact_dir),
     }
     rendered = [_render_token(a, ctx) for a in extra_args]
-    argv = [str(exe), *rendered]
+    argv = [exe_argv, *rendered]
     extra_ro: list[Path] = []
     if not str(exe).startswith(("/usr/", "/bin/", "/sbin/")):
         extra_ro.append(exe.parent)
+    if exe_argv != str(exe):
+        extra_ro.append(raw_cmd_path.parent.parent)
+    if any("agent_hub." in a for a in extra_args):
+        extra_ro.append(Path(__file__).resolve().parents[2])
 
     return ExecutionPlan(
         asset_name=f"CLI: {exe.name}",
