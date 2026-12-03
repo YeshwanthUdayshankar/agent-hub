@@ -544,19 +544,6 @@ CAPABILITY_BY_ID: dict[str, InstallableCapabilitySpec] = {
     c.id: c for c in BUILTIN_INSTALLABLE_CAPABILITIES
 }
 
-# Vetted (package_manager, base_package_name) allowlist for supply-chain protection
-VETTED_PACKAGES: set[tuple[str, str]] = {
-    ((c.package_manager or "").lower(), (c.package_name or "").lower())
-    for c in BUILTIN_INSTALLABLE_CAPABILITIES
-    if c.install_kind == "package_cli" and c.package_manager and c.package_name
-}
-# Also allow pip/pipx equivalents of vetted Python packages
-for _pm, _pkg in list(VETTED_PACKAGES):
-    if _pm == "uv":
-        VETTED_PACKAGES.add(("pip", _pkg))
-        VETTED_PACKAGES.add(("pipx", _pkg))
-
-
 def _base_package_name(pkg_spec: str) -> str:
     """Strip version specifiers (==, >=, ~=, @) to compare base package identity."""
     raw = pkg_spec.strip().lower()
@@ -566,6 +553,19 @@ def _base_package_name(pkg_spec: str) -> str:
     if "@" in raw and not raw.startswith("@"):
         raw = raw.split("@", 1)[0]
     return raw.strip()
+
+
+# Vetted (package_manager, base_package_name) allowlist for supply-chain protection
+VETTED_PACKAGES: set[tuple[str, str]] = {
+    ((c.package_manager or "").lower(), _base_package_name(c.package_name or ""))
+    for c in BUILTIN_INSTALLABLE_CAPABILITIES
+    if c.install_kind == "package_cli" and c.package_manager and c.package_name
+}
+# Also allow pip/pipx equivalents of vetted Python packages
+for _pm, _pkg in list(VETTED_PACKAGES):
+    if _pm == "uv":
+        VETTED_PACKAGES.add(("pip", _pkg))
+        VETTED_PACKAGES.add(("pipx", _pkg))
 
 
 def is_vetted_install_request(req: GoalInstallRequestRecord) -> bool:
@@ -730,12 +730,17 @@ def _resolve_package_install_argv(
             raise ValueError("npm is not installed on PATH")
         if isolated_venv_dir is not None:
             isolated_venv_dir.mkdir(parents=True, exist_ok=True)
-            return [exe, "install", "--prefix", str(isolated_venv_dir), pkg]
+            npm_cache = isolated_venv_dir / ".npm-cache"
+            npm_cache.mkdir(parents=True, exist_ok=True)
+            return [exe, "install", "--prefix", str(isolated_venv_dir), "--cache", str(npm_cache), pkg]
         return [exe, "install", "-g", pkg]
     if pm == "cargo":
         exe = shutil.which("cargo")
         if not exe:
             raise ValueError("cargo is not installed on PATH")
+        if isolated_venv_dir is not None:
+            isolated_venv_dir.mkdir(parents=True, exist_ok=True)
+            return [exe, "install", "--root", str(isolated_venv_dir), pkg]
         return [exe, "install", pkg]
     if pm == "go":
         exe = shutil.which("go")
@@ -928,7 +933,38 @@ def install_capability_request(
             install_log = f"Found existing binary at {existing_bin}; skipped download."
             resolved_bin = existing_bin
         else:
+            tool_venv.mkdir(parents=True, exist_ok=True)
             raw_argv = _resolve_package_install_argv(pm, pkg, isolated_venv_dir=tool_venv)
+            # Route all package-manager caches/logs/build dirs inside `tool_venv` so bwrap RO host mounts never hit EROFS
+            install_env = dict(os.environ)
+            install_env["XDG_CACHE_HOME"] = str(tool_venv / ".cache")
+            if pm == "npm":
+                npm_cache = tool_venv / ".npm-cache"
+                npm_logs = tool_venv / ".npm-logs"
+                npm_cache.mkdir(parents=True, exist_ok=True)
+                npm_logs.mkdir(parents=True, exist_ok=True)
+                install_env["NPM_CONFIG_CACHE"] = str(npm_cache)
+                install_env["npm_config_cache"] = str(npm_cache)
+                install_env["npm_config_logs_dir"] = str(npm_logs)
+                install_env["npm_config_update_notifier"] = "false"
+            elif pm == "go":
+                go_bin = tool_venv / "bin"
+                go_path = tool_venv / "gopath"
+                go_cache = tool_venv / ".gocache"
+                for d in (go_bin, go_path, go_cache):
+                    d.mkdir(parents=True, exist_ok=True)
+                install_env["GOBIN"] = str(go_bin)
+                install_env["GOPATH"] = str(go_path)
+                install_env["GOMODCACHE"] = str(go_path / "pkg" / "mod")
+                install_env["GOCACHE"] = str(go_cache)
+            elif pm == "cargo":
+                cargo_home = tool_venv / ".cargo"
+                cargo_home.mkdir(parents=True, exist_ok=True)
+                install_env["CARGO_HOME"] = str(cargo_home)
+            else:
+                install_env["UV_CACHE_DIR"] = str(tool_venv / ".uv-cache")
+                install_env["PIP_CACHE_DIR"] = str(tool_venv / ".pip-cache")
+
             # Restrict host filesystem writes with bwrap when available
             writable = [tool_venv]
             cache_dir = Path.home() / ".cache"
@@ -937,10 +973,11 @@ def install_capability_request(
             argv = _wrap_in_bwrap_if_available(raw_argv, writable)
             proc = subprocess.run(
                 argv,
+                env=install_env,
                 capture_output=True,
                 text=True,
                 stdin=subprocess.DEVNULL,
-                timeout=180,
+                timeout=300,
                 check=False,
             )
             combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
