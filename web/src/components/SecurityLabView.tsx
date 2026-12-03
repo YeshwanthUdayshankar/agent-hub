@@ -930,6 +930,12 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                             </div>
                           )}
 
+                          {ent.error_message && (
+                            <div className="rounded-lg border border-rose-800/50 bg-rose-950/35 px-2.5 py-1.5 font-mono text-[10px] text-rose-200">
+                              {ent.error_message}
+                            </div>
+                          )}
+
                           {diff && diff.diff_preview && (
                             <div>
                               <button

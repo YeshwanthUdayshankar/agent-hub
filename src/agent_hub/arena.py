@@ -265,13 +265,20 @@ async def build_arena_scorecard(
             except Exception:
                 pass
 
-        # Output tail preview
+        # Output tail preview + 1-line failure summary if run failed
         output_preview = ""
+        failure_summary: str | None = kill_ev.alert_reason if kill_ev else None
         try:
             lp = Path(run.log_path)
             if lp.is_file():
                 raw = lp.read_text(encoding="utf-8", errors="replace")
                 output_preview = raw[-2000:].strip()
+                if not failure_summary and run.status == "failed":
+                    for ln in reversed(output_preview.splitlines()):
+                        s = ln.strip()
+                        if s.startswith("[error] ") or s.lower().startswith("error:"):
+                            failure_summary = s[:200]
+                            break
         except OSError:
             pass
 
@@ -289,7 +296,7 @@ async def build_arena_scorecard(
                 **entry,
                 "status": run.status,
                 "exit_code": run.exit_code,
-                "error_message": kill_ev.alert_reason if kill_ev else None,
+                "error_message": failure_summary,
                 "sandbox_backend": run.sandbox_backend,
                 "worktree_branch": run.worktree_branch,
                 "duration_seconds": duration_s,

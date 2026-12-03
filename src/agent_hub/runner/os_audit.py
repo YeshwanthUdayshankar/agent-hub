@@ -24,8 +24,20 @@ SYSTEM_NOISE_PREFIXES: tuple[str, ...] = (
     "/etc/nsswitch.conf",
     "/etc/resolv.conf",
     "/etc/hosts",
+    "/etc/passwd",
+    "/etc/group",
     "/etc/ssl/",
     "/etc/ca-certificates",
+    "/usr/bin/",
+    "/bin/",
+)
+
+# Public system CA trust bundles end in `.pem` — never treat them as private keys!
+PUBLIC_CA_CERT_PREFIXES: tuple[str, ...] = (
+    "/etc/ssl/certs/",
+    "/etc/ca-certificates/",
+    "/usr/share/ca-certificates/",
+    "/etc/pki/tls/certs/",
 )
 
 SYSTEM_NOISE_SUBSTRINGS: tuple[str, ...] = (
@@ -299,7 +311,8 @@ class OsAuditCollector:
             )
             is_dir_probe = "O_DIRECTORY" in args_str
             scope, is_sys_noise = self._classify_path_scope(fpath)
-            is_sensitive = bool(SENSITIVE_PATH_RE.search(fpath))
+            is_public_ca = any(fpath.startswith(pref) for pref in PUBLIC_CA_CERT_PREFIXES)
+            is_sensitive = (not is_public_ca) and bool(SENSITIVE_PATH_RE.search(fpath))
 
             # Skip benign O_DIRECTORY probes outside sensitive paths (Python site.py / Node module search)
             if is_dir_probe and not is_write and not is_sensitive and not is_blocked:
