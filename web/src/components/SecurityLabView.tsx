@@ -516,28 +516,50 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 hidden prompt injections before you ever run it.
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <input
-                  value={intakeName}
-                  onChange={(e) => setIntakeName(e.target.value)}
-                  placeholder="Label (e.g. ARTEX)"
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
-                />
-                <input
-                  value={intakeRef}
-                  onChange={(e) => setIntakeRef(e.target.value)}
-                  placeholder="https://github.com/org/agent.git or /local/path"
-                  className="sm:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
-                />
+                <div>
+                  <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                    Display Name (optional)
+                  </label>
+                  <input
+                    value={intakeName}
+                    onChange={(e) => setIntakeName(e.target.value)}
+                    placeholder="e.g. ARTEX"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-[10px] font-medium text-slate-400">
+                    Git URL or Local Folder Path *
+                  </label>
+                  <input
+                    value={intakeRef}
+                    onChange={(e) => setIntakeRef(e.target.value)}
+                    placeholder="https://github.com/org/agent.git, org/repo, or /local/path"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                  />
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={busy || !intakeRef.trim()}
-                onClick={() => void handleIntake()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
-              >
-                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
-                Quarantine &amp; Scan
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={busy || !intakeRef.trim()}
+                  onClick={() => void handleIntake()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Shield className="h-3.5 w-3.5" />}
+                  Quarantine &amp; Scan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIntakeName("MCP Quickstart");
+                    setIntakeRef("https://github.com/modelcontextprotocol/quickstart-resources.git");
+                  }}
+                  className="text-[11px] text-sky-400 hover:text-sky-300 hover:underline"
+                >
+                  Fill example repo
+                </button>
+              </div>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5 text-xs">

@@ -304,7 +304,13 @@ def quarantine_intake_source(
 ) -> dict[str, Any]:
     """Intake a local path or remote Git URL into the Agent Quarantine Lab and run static vetting."""
     trial_id = f"trial_{uuid.uuid4().hex[:8]}"
-    ref = source_ref.strip()
+    ref = source_ref.strip().strip("`'\" ")
+    # Forgiving normalization: accept `github.com/org/repo` or `org/repo` shorthand when not a local path
+    if source_type != "local" and not ref.startswith(("https://", "http://", "git@", "/", "~", ".")):
+        if re.match(r"^(?:www\.)?(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/.+", ref, re.IGNORECASE):
+            ref = f"https://{ref}"
+        elif re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$", ref) and not Path(ref).expanduser().exists():
+            ref = f"https://github.com/{ref}"
     is_git_url = source_type == "git" or ref.startswith(("https://", "http://", "git@"))
 
     if is_git_url:
@@ -327,7 +333,10 @@ def quarantine_intake_source(
     else:
         p = Path(ref).expanduser().resolve()
         if not p.exists():
-            raise FileNotFoundError(f"Local agent path not found: {ref}")
+            raise FileNotFoundError(
+                f"Local path not found: '{ref}'. Enter a valid Git URL (e.g. https://github.com/org/repo.git or org/repo) "
+                "or an existing local folder path in the 'Git URL or Local Path' field."
+            )
         resolved_type = "local"
         scan_path = p
 
