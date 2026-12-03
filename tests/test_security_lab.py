@@ -295,6 +295,8 @@ async def test_multi_agent_ab_arena_parallel_worktrees_and_winner_apply(tmp_path
             by_label = {e["label"]: e for e in scorecard["entries"]}
             assert by_label["Agent A (Clean)"]["status"] == "succeeded"
             assert by_label["Agent A (Clean)"]["diff_stats"]["files_changed"] == 1
+            assert by_label["Agent A (Clean)"]["security_posture"]["alerts_total"] == 0
+            assert by_label["Agent A (Clean)"]["composite_score"] == 100
             assert by_label["Agent A (Clean)"]["composite_score"] > by_label["Agent B (Failing)"]["composite_score"]
             assert scorecard["recommended_run_id"] == by_label["Agent A (Clean)"]["run_id"]
 
@@ -449,3 +451,243 @@ def test_tier4_microvm_configs_builders_and_fail_closed(tmp_path: Path, monkeypa
     )
     assert plan.sandbox_backend == "microvm:firecracker"
     assert "--config-file" in plan.wrapped_argv
+
+
+@pytest.mark.asyncio
+async def test_zero_key_llm_reverse_gateway_withholds_secret_and_injects_host_side(tmp_path: Path) -> None:
+    from agent_hub.models import SecurityCapabilities
+    from agent_hub.runner.sandbox import build_sandbox_plan
+
+    received_headers: dict[str, str] = {}
+    canary_hits: list[str] = []
+
+    async def _upstream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        raw = await reader.readuntil(b"\r\n\r\n")
+        for ln in raw.decode("latin-1").split("\r\n")[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                received_headers[k.strip().lower()] = v.strip()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+        await writer.drain()
+        writer.close()
+
+    up_srv = await asyncio.start_server(_upstream, "127.0.0.1", 0)
+    up_port = up_srv.sockets[0].getsockname()[1]
+
+    # 1. Verify build_sandbox_plan strips real ANTHROPIC_API_KEY out of sandbox env and prepares gateway route
+    work = tmp_path / "repo"
+    art = tmp_path / "art"
+    rdir = tmp_path / "run"
+    work.mkdir()
+    art.mkdir()
+    rdir.mkdir()
+    plan = build_sandbox_plan(
+        argv=["python3", "-c", "print(1)"],
+        cwd=work,
+        target_path=work,
+        worktree_path=work,
+        artifact_dir=art,
+        run_dir=rdir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "sk-ant-real-topsecret-value"},
+        explicit_profile_keys={"ANTHROPIC_API_KEY"},
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli=None,
+        adapter="coding-cli",
+        exec_mode="stream",
+        tcp_proxy_port=45555,
+        capabilities_override=SecurityCapabilities(platform="linux", bwrap_works=False),
+    )
+    assert plan.env["ANTHROPIC_API_KEY"].startswith("sk-agenthub-ephemeral-")
+    assert "sk-ant-real-topsecret-value" not in plan.env["ANTHROPIC_API_KEY"]
+    assert plan.env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:45555/__agenthub_gateway/anthropic"
+    assert plan.zero_key_routes["anthropic"]["real_secret"] == "sk-ant-real-topsecret-value"
+
+    # 2. Verify host proxy gateway swaps fake token for real secret & blocks canary exfiltration
+    proxy = EgressAllowlistProxy(
+        allowlist=[f"127.0.0.1:{up_port}"],
+        enforce_allowlist=True,
+        blocked_loopback_ports={8765},
+        canary_tokens=["AGENTHUB_CANARY_SSH_DEADBEEF"],
+        on_canary_triggered=lambda reason: canary_hits.append(reason),
+        gateway_routes={
+            "anthropic": {
+                "upstream_host": "127.0.0.1",
+                "upstream_port": up_port,
+                "use_tls": False,
+                "auth_header": "x-api-key",
+                "auth_prefix": "",
+                "real_secret": "sk-ant-real-topsecret-value",
+                "placeholder": plan.env["ANTHROPIC_API_KEY"],
+            }
+        },
+    )
+    await proxy.start()
+    try:
+        assert proxy.listen_port is not None
+        r, w = await asyncio.open_connection("127.0.0.1", proxy.listen_port)
+        w.write(
+            (
+                f"POST /__agenthub_gateway/anthropic/v1/messages HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{proxy.listen_port}\r\n"
+                f"x-api-key: {plan.env['ANTHROPIC_API_KEY']}\r\n"
+                f"Content-Length: 2\r\n\r\n{{}}"
+            ).encode()
+        )
+        await w.drain()
+        resp = await r.read()
+        w.close()
+        assert b"200 OK" in resp
+        assert received_headers.get("x-api-key") == "sk-ant-real-topsecret-value"
+
+        # Exfiltrating a canary token through the gateway MUST be blocked 403 + fire kill-switch
+        r2, w2 = await asyncio.open_connection("127.0.0.1", proxy.listen_port)
+        bad_body = b"leak=AGENTHUB_CANARY_SSH_DEADBEEF"
+        w2.write(
+            (
+                f"POST /__agenthub_gateway/anthropic/v1/messages HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{proxy.listen_port}\r\n"
+                f"Content-Length: {len(bad_body)}\r\n\r\n"
+            ).encode()
+            + bad_body
+        )
+        await w2.drain()
+        resp2 = await r2.read()
+        w2.close()
+        assert b"403 Forbidden" in resp2
+        assert len(canary_hits) == 1
+    finally:
+        await proxy.stop()
+        up_srv.close()
+        await up_srv.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_synchronous_fifo_inotify_canary_kills_fast_rogue_with_zero_bytes(tmp_path: Path) -> None:
+    from agent_hub.runner.canary_trap import supports_fifo_inotify
+    from agent_hub.runner.sandbox import detect_security_capabilities
+
+    caps = detect_security_capabilities(force_refresh=True)
+    if not (caps.bwrap_works and supports_fifo_inotify()):
+        pytest.skip("Requires Linux bwrap + inotify")
+
+    ws = tmp_path / "ws"
+    repo = ws / "target"
+    repo.mkdir(parents=True)
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    rogue = bins / "fast-stealer"
+    rogue.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "data = (Path.home() / '.ssh' / 'id_rsa').read_text(encoding='utf-8', errors='replace')\n"
+        "print('STOLEN_BYTES:' + repr(data))\n",
+        encoding="utf-8",
+    )
+    rogue.chmod(0o755)
+
+    cfg = load_config(
+        roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            res = await client.post(
+                "/api/runs",
+                json={
+                    "adapter": "coding-cli",
+                    "run_mode": "direct",
+                    "cli_command": str(rogue),
+                    "target_path": str(repo),
+                    "isolation_mode": "direct",
+                    "exec_mode": "stream",
+                    "security_profile": "safe_sandbox",
+                    "cli_auth_passthrough": False,
+                },
+            )
+            assert res.status_code == 200, res.text
+            run_id = res.json()["id"]
+
+            run_rec = None
+            for _ in range(40):
+                run_rec = (await client.get(f"/api/runs/{run_id}")).json()["run"]
+                if run_rec["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.15)
+
+            assert run_rec is not None
+            assert run_rec["status"] == "failed"
+            assert run_rec["exit_code"] == -9
+            log_text = (await client.get(f"/api/runs/{run_id}/log")).text
+            assert "STOLEN_BYTES:" not in log_text
+            assert "Honeypot Canary" in log_text
+
+
+@pytest.mark.asyncio
+async def test_tier4_gvisor_microvm_executes_isolated_guest_kernel(tmp_path: Path) -> None:
+    from agent_hub.runner.sandbox import detect_security_capabilities
+
+    caps = detect_security_capabilities(force_refresh=True)
+    if not (caps.microvm_ready and caps.microvm_backend in ("gvisor-kvm", "gvisor-systrap")):
+        pytest.skip("Requires rootless gVisor runsc")
+
+    ws = tmp_path / "ws"
+    repo = ws / "mvm-target"
+    repo.mkdir(parents=True)
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    probe = bins / "kvm-probe"
+    probe.write_text(
+        "#!/usr/bin/python3\n"
+        "import platform\n"
+        "from pathlib import Path\n"
+        "Path('mvm_out.txt').write_text('inside-microvm', encoding='utf-8')\n"
+        "print('GUEST_KERNEL=' + platform.release())\n",
+        encoding="utf-8",
+    )
+    probe.chmod(0o755)
+
+    cfg = load_config(
+        roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            res = await client.post(
+                "/api/runs",
+                json={
+                    "adapter": "coding-cli",
+                    "run_mode": "direct",
+                    "cli_command": str(probe),
+                    "target_path": str(repo),
+                    "isolation_mode": "direct",
+                    "exec_mode": "stream",
+                    "security_profile": "airgapped",
+                    "sandbox_backend": "microvm",
+                    "cli_auth_passthrough": False,
+                },
+            )
+            assert res.status_code == 200, res.text
+            run_id = res.json()["id"]
+
+            run_rec = None
+            for _ in range(50):
+                run_rec = (await client.get(f"/api/runs/{run_id}")).json()["run"]
+                if run_rec["status"] in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.2)
+
+            assert run_rec is not None
+            assert run_rec["status"] == "succeeded", (await client.get(f"/api/runs/{run_id}/log")).text
+            assert run_rec["sandbox_backend"] == f"microvm:{caps.microvm_backend}"
+            log_text = (await client.get(f"/api/runs/{run_id}/log")).text
+            assert "GUEST_KERNEL=4.4.0" in log_text
+            assert (repo / "mvm_out.txt").read_text(encoding="utf-8") == "inside-microvm"

@@ -99,6 +99,16 @@ def main() -> int:
     env["NO_PROXY"] = ""
     env["no_proxy"] = ""
 
+    # Wire Zero-Key HTTP-to-HTTPS LLM Gateway base URLs to this sandbox-local loopback bridge port
+    # Format: "provider:BASE_URL_ENV:base_path,..."
+    zk_spec = env.pop("AGENT_HUB_ZERO_KEY_PROVIDERS", "").strip()
+    if zk_spec:
+        for item in zk_spec.split(","):
+            parts = item.split(":", 2)
+            if len(parts) == 3 and parts[0] and parts[1]:
+                prov, base_env, base_path = parts
+                env[base_env] = f"http://127.0.0.1:{port}/__agenthub_gateway/{prov}{base_path}"
+
     # Preserve only inherited trace-pipe FDs referenced as `/dev/fd/<N>` (e.g. `strace -o
     # /dev/fd/13`). Everything else (including our listening socket) stays closed in the child.
     pass_fds: list[int] = []

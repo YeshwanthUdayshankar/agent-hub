@@ -297,8 +297,13 @@ class OsAuditCollector:
             is_write = any(
                 flag in args_str for flag in ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")
             )
+            is_dir_probe = "O_DIRECTORY" in args_str
             scope, is_sys_noise = self._classify_path_scope(fpath)
             is_sensitive = bool(SENSITIVE_PATH_RE.search(fpath))
+
+            # Skip benign O_DIRECTORY probes outside sensitive paths (Python site.py / Node module search)
+            if is_dir_probe and not is_write and not is_sensitive and not is_blocked:
+                return None
 
             # Deduplicate repetitive read noise
             if not is_write and not is_sensitive and not is_blocked:

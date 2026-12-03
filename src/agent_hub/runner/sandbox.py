@@ -8,10 +8,12 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from agent_hub.models import NetworkPolicy, SecurityCapabilities, SecurityProfile
+from agent_hub.runner.canary_trap import supports_fifo_inotify
 from agent_hub.runner.microvm import build_microvm_argv, detect_microvm_capabilities
-from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST
+from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, ZERO_KEY_PROVIDERS
 
 SANDBOX_ENV_ALLOWLIST: set[str] = {
     "PATH",
@@ -370,18 +372,29 @@ class SandboxPlan:
     ephemeral_home: Path | None = None
     canary_paths: list[str] = field(default_factory=list)
     canary_tokens: list[str] = field(default_factory=list)
+    canary_fifo_pairs: list[tuple[Path, str]] = field(default_factory=list)
+    zero_key_providers: list[str] = field(default_factory=list)
+    zero_key_routes: dict[str, dict[str, Any]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
 
 def plant_sandbox_canaries(
-    run_dir: Path, sandbox_home: Path
-) -> tuple[list[tuple[Path, Path]], list[str], list[str]]:
+    run_dir: Path,
+    sandbox_home: Path,
+    *,
+    use_fifo: bool = False,
+) -> tuple[list[tuple[Path, Path]], list[str], list[str], list[tuple[Path, str]]]:
     """Create per-run honeypot decoy credential files mapped into the sandbox's fake `$HOME`.
 
-    Never touches the user's real `$HOME` on disk. Returns:
-      - `bindings`: list of `(host_decoy_file, sandbox_target_path)`
+    Never touches the user's real `$HOME` on disk. When `use_fifo=True` on Linux, creates
+    named pipes (FIFOs) paired with `CanaryTrapWatcher` so any unauthorized `read()` blocks
+    synchronously in the kernel with 0 bytes delivered while `inotify(IN_OPEN)` fires SIGKILL.
+
+    Returns:
+      - `bindings`: list of `(host_decoy_path, sandbox_target_path)`
       - `canary_paths`: list of sandbox paths monitored for unauthorized reads
       - `canary_tokens`: unique secret tokens monitored in stdout and outbound proxy traffic
+      - `fifo_pairs`: list of `(host_fifo_path, sandbox_target_str)` for synchronous inotify trapping
     """
     canary_root = (run_dir / "canaries").resolve()
     canary_root.mkdir(parents=True, exist_ok=True)
@@ -408,23 +421,47 @@ def plant_sandbox_canaries(
     ]
     bindings: list[tuple[Path, Path]] = []
     canary_paths: list[str] = []
+    fifo_pairs: list[tuple[Path, str]] = []
+    can_fifo = use_fifo and supports_fifo_inotify()
+
     for fname, rel_target, content in specs:
         src = canary_root / fname
-        if src.exists():
+        dst = sandbox_home / rel_target
+        if src.exists() or src.is_fifo():
             try:
                 os.chmod(src, 0o600)
             except OSError:
                 pass
-        src.write_text(content, encoding="utf-8")
-        try:
-            os.chmod(src, 0o400)
-        except OSError:
-            pass
-        dst = sandbox_home / rel_target
+            try:
+                src.unlink()
+            except OSError:
+                pass
+
+        # Hybrid defense: `.ssh/id_rsa` is a kernel-blocking FIFO (0 bytes delivered, blocks read()),
+        # while `.aws/credentials` and `.agent-hub-canary.env` are S_ISREG decoy files (so stealers
+        # checking `is_file()` still take the bait), and ALL 3 are watched via <1ms inotify(IN_OPEN)!
+        made_fifo = False
+        if can_fifo and fname == "id_rsa":
+            try:
+                os.mkfifo(src, 0o600)
+                made_fifo = True
+            except OSError:
+                made_fifo = False
+
+        if not made_fifo:
+            src.write_text(content, encoding="utf-8")
+            try:
+                os.chmod(src, 0o400)
+            except OSError:
+                pass
+
+        if can_fifo:
+            fifo_pairs.append((src, str(dst)))
+
         bindings.append((src, dst))
         canary_paths.append(str(dst))
 
-    return bindings, canary_paths, [ssh_tok, aws_tok, env_tok]
+    return bindings, canary_paths, [ssh_tok, aws_tok, env_tok], fifo_pairs
 
 
 def default_network_policy_for(profile: SecurityProfile) -> NetworkPolicy:
@@ -783,6 +820,52 @@ def build_sandbox_plan(
     uses_tcp_proxy = False
     canary_paths: list[str] = []
     canary_tokens: list[str] = []
+    canary_fifo_pairs: list[tuple[Path, str]] = []
+    zero_key_providers: list[str] = []
+    zero_key_routes: dict[str, dict[str, Any]] = {}
+
+    # Zero-Key HTTP-to-HTTPS LLM Gateway: when running inside `safe_sandbox` with an active
+    # host proxy, strip real LLM API keys out of `child_env`, replace them with ephemeral
+    # placeholder tokens, and route SDK base URLs through Agent Hub's host TLS gateway.
+    uses_uds_bridge_backend = use_bwrap or (
+        use_microvm and caps.microvm_backend in ("gvisor-kvm", "gvisor-systrap")
+    )
+    has_proxy_transport = eff_net in ("allowlist", "monitored") and (
+        (uses_uds_bridge_backend and uds_proxy_path is not None)
+        or (not uses_uds_bridge_backend and tcp_proxy_port is not None)
+    )
+    if security_profile == "safe_sandbox" and has_proxy_transport:
+        zk_bridge_specs: list[str] = []
+        for prov, spec in ZERO_KEY_PROVIDERS.items():
+            env_var = spec["env_var"]
+            base_url_env = spec["base_url_env"]
+            real_val = (child_env.get(env_var) or "").strip()
+            # Only intercept if real key is present and user hasn't explicitly pointed base_url elsewhere
+            if not real_val or real_val.startswith("sk-agenthub-ephemeral-") or child_env.get(base_url_env):
+                continue
+            placeholder = f"sk-agenthub-ephemeral-{secrets.token_hex(10)}"
+            child_env[env_var] = placeholder
+            zero_key_providers.append(prov)
+            zero_key_routes[prov] = {
+                "upstream_host": spec["upstream_host"],
+                "upstream_port": 443,
+                "use_tls": True,
+                "auth_header": spec["auth_header"],
+                "auth_prefix": spec["auth_prefix"],
+                "real_secret": real_val,
+                "placeholder": placeholder,
+            }
+            if uses_uds_bridge_backend:
+                zk_bridge_specs.append(f"{prov}:{base_url_env}:{spec['base_path']}")
+            elif tcp_proxy_port is not None:
+                gw_host = "host.docker.internal" if (use_container or (use_microvm and caps.microvm_backend in ("kata", "gvisor"))) else "127.0.0.1"
+                child_env[base_url_env] = f"http://{gw_host}:{tcp_proxy_port}/__agenthub_gateway/{prov}{spec['base_path']}"
+        if zk_bridge_specs:
+            child_env["AGENT_HUB_ZERO_KEY_PROVIDERS"] = ",".join(zk_bridge_specs)
+        if zero_key_providers:
+            notes.append(
+                f"Zero-Key LLM Gateway active ({', '.join(zero_key_providers)}): real API keys withheld from sandbox; injected host-side over TLS."
+            )
 
     if use_bwrap:
         bwrap_bin = shutil.which("bwrap") or "bwrap"
@@ -812,17 +895,20 @@ def build_sandbox_plan(
             mounts.append(SandboxMount(path=f"{real_home} (empty tmpfs)", mode="rw", role="home"))
             sandbox_home_path = real_home
 
-        # Plant read-only Honeypot Canary decoy credential files inside the sandbox's fake HOME
-        canary_bindings, canary_paths, canary_tokens = plant_sandbox_canaries(run_dir, sandbox_home_path)
+        # Plant read-only Honeypot Canary traps inside the sandbox's fake HOME (synchronous FIFO+inotify on Linux)
+        canary_bindings, canary_paths, canary_tokens, canary_fifo_pairs = plant_sandbox_canaries(
+            run_dir, sandbox_home_path, use_fifo=True
+        )
         for src_canary, dst_canary in canary_bindings:
             if sandbox_home_path == ephemeral_home:
                 dst_canary.parent.mkdir(parents=True, exist_ok=True)
                 if not dst_canary.exists():
                     dst_canary.touch()
             fs_ops.append(("--ro-bind", str(src_canary), str(dst_canary)))
+        trap_mode = "synchronous FIFO+inotify zero-byte block" if canary_fifo_pairs else "strace+proxy monitor"
         notes.append(
-            f"Honeypot Canary tripwires planted ({len(canary_paths)} decoy credentials in sandbox HOME); "
-            "active SIGKILL triggers on read or exfiltration."
+            f"Honeypot Canary tripwires planted ({len(canary_paths)} decoy credentials in sandbox HOME; {trap_mode}); "
+            "active SIGKILL triggers on open or exfiltration."
         )
 
         def _add_mount(p: Path, mode: str, role: str) -> None:
@@ -950,7 +1036,9 @@ def build_sandbox_plan(
         mounts.append(SandboxMount(path=str(artifact_dir.resolve()), mode="rw", role="artifact"))
         if ephemeral_home is not None:
             mounts.append(SandboxMount(path=str(ephemeral_home.resolve()), mode="rw", role="home"))
-            canary_bindings, canary_paths, canary_tokens = plant_sandbox_canaries(run_dir, ephemeral_home)
+            canary_bindings, canary_paths, canary_tokens, _ = plant_sandbox_canaries(
+                run_dir, ephemeral_home, use_fifo=False
+            )
             for src_c, dst_c in canary_bindings:
                 dst_c.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_c, dst_c)
@@ -996,8 +1084,14 @@ def build_sandbox_plan(
                 f"macOS Seatbelt (sandbox-exec) kernel profile active: writes confined, host credentials blocked, outbound confined to allowlist proxy ({len(eff_allowlist)} pattern(s))."
             )
     elif use_microvm and caps.microvm_backend:
-        if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
-            uses_tcp_proxy = True
+        if eff_net in ("allowlist", "monitored"):
+            if caps.microvm_backend in ("gvisor-kvm", "gvisor-systrap") and uds_proxy_path is not None:
+                uses_uds_proxy = True
+            elif tcp_proxy_port is not None:
+                uses_tcp_proxy = True
+        m_bin_dirs = _resolve_binary_mount_dirs(argv)
+        if worktree_path is not None and (target_path / ".git").exists():
+            m_bin_dirs.append((target_path / ".git").resolve())
         m_argv, m_mounts, m_notes = build_microvm_argv(
             backend=caps.microvm_backend,
             argv=list(argv),
@@ -1012,6 +1106,7 @@ def build_sandbox_plan(
             tcp_proxy_port=tcp_proxy_port,
             uds_proxy_path=uds_proxy_path,
             container_image=eff_container_image,
+            binary_ro_dirs=m_bin_dirs,
         )
         for m in m_mounts:
             mounts.append(SandboxMount(path=m["path"], mode=m["mode"], role=m["role"]))
@@ -1073,5 +1168,8 @@ def build_sandbox_plan(
         ephemeral_home=ephemeral_home,
         canary_paths=canary_paths,
         canary_tokens=canary_tokens,
+        canary_fifo_pairs=canary_fifo_pairs,
+        zero_key_providers=zero_key_providers,
+        zero_key_routes=zero_key_routes,
         notes=notes,
     )

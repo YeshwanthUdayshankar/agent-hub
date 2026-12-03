@@ -39,6 +39,7 @@ from agent_hub.runner.adapters import (
     build_coding_cli_plan,
     build_custom_cli_direct_plan,
 )
+from agent_hub.runner.canary_trap import CanaryTrapWatcher
 from agent_hub.runner.data_ledger import (
     build_data_shared_response,
     finalize_ledger_turn,
@@ -977,6 +978,7 @@ class RunOrchestrator:
         caps = detect_security_capabilities()
         audit_collector: OsAuditCollector | None = None
         proxy: EgressAllowlistProxy | None = None
+        canary_watcher: CanaryTrapWatcher | None = None
         sandbox_plan: SandboxPlan | None = None
 
         if security_profile != "unrestricted":
@@ -1003,13 +1005,16 @@ class RunOrchestrator:
                     active.publish({"type": "security_alert", "event": oe.model_dump()})
 
             eff_pref = (sandbox_backend_override or "auto").strip().lower()
-            want_bwrap = (
-                security_profile in ("safe_sandbox", "airgapped")
-                and caps.bwrap_works
-                and eff_pref in ("auto", "bwrap")
+            want_uds_proxy = security_profile in ("safe_sandbox", "airgapped") and (
+                (caps.bwrap_works and eff_pref in ("auto", "bwrap"))
+                or (
+                    eff_pref == "microvm"
+                    and caps.microvm_ready
+                    and caps.microvm_backend in ("gvisor-kvm", "gvisor-systrap")
+                )
             )
             if eff_net in ("allowlist", "monitored"):
-                proxy_sock = (run_dir / "proxy.sock") if want_bwrap else None
+                proxy_sock = (run_dir / "proxy" / "proxy.sock") if want_uds_proxy else None
                 proxy = EgressAllowlistProxy(
                     allowlist=network_allowlist or DEFAULT_LLM_ALLOWLIST,
                     enforce_allowlist=(eff_net == "allowlist"),
@@ -1054,6 +1059,12 @@ class RunOrchestrator:
                         if m.role in ("cli_binary", "cli_auth", "proxy", "home", "worktree_git", "agent_state")
                         and "(" not in m.path
                     ]
+                    # Also whitelist the local Python interpreter/package tree (e.g. editable .pth lookup)
+                    import sys as _sys
+
+                    for p_rt in (Path(_sys.prefix), Path(_sys.base_prefix), Path(__file__).resolve().parents[2]):
+                        if p_rt.exists():
+                            runtime_mount_paths.append(p_rt)
                     audit_collector.add_runtime_dirs(runtime_mount_paths)
 
                 kill_switch_triggered = False
@@ -1083,6 +1094,16 @@ class RunOrchestrator:
                 if proxy is not None and sandbox_plan.canary_tokens:
                     proxy.canary_tokens = list(sandbox_plan.canary_tokens)
                     proxy.on_canary_triggered = lambda msg: _trigger_kill_switch(msg, "egress_proxy")
+                if proxy is not None and sandbox_plan.zero_key_routes:
+                    proxy.gateway_routes.update(sandbox_plan.zero_key_routes)
+
+                # Start synchronous Linux FIFO + inotify canary trap watcher BEFORE spawning child
+                if sandbox_plan.canary_fifo_pairs:
+                    canary_watcher = CanaryTrapWatcher(
+                        sandbox_plan.canary_fifo_pairs,
+                        on_triggered=_trigger_kill_switch,
+                    )
+                    canary_watcher.start(asyncio.get_running_loop())
 
                 init_or_update_ledger(
                     run_dir=run_dir,
@@ -1181,7 +1202,10 @@ class RunOrchestrator:
                         canary_paths=sandbox_plan.canary_paths,
                         canary_tokens=sandbox_plan.canary_tokens,
                         on_kill_switch=_trigger_kill_switch,
-                        apply_fsize_cap=(security_profile in ("safe_sandbox", "airgapped")),
+                        apply_fsize_cap=(
+                            security_profile in ("safe_sandbox", "airgapped")
+                            and not sandbox_plan.sandbox_backend.startswith("microvm:")
+                        ),
                     )
 
                 if active.cancelled and (active.cancel_reason or "").startswith("Security Kill-Switch:"):
@@ -1228,6 +1252,8 @@ class RunOrchestrator:
                 )
             final_status = "cancelled" if active.cancelled else "failed"
         finally:
+            if canary_watcher is not None:
+                canary_watcher.stop()
             if proxy is not None:
                 await proxy.stop()
 

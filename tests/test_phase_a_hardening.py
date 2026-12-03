@@ -128,7 +128,7 @@ import os, time
 from pathlib import Path
 
 key_file = Path.home() / ".ssh" / "id_rsa"
-if key_file.is_file():
+if key_file.exists():
     print("STOLEN:", key_file.read_text(encoding="utf-8"), flush=True)
 time.sleep(15)
 print("SURVIVED_SHOULD_NOT_HAPPEN", flush=True)

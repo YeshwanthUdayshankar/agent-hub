@@ -17,13 +17,25 @@ from __future__ import annotations
 import json
 import os
 import platform
+import secrets
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from agent_hub.models import NetworkPolicy
+
+
+def _find_runsc() -> str | None:
+    found = shutil.which("runsc")
+    if found:
+        return found
+    local_bin = Path.home() / ".local" / "bin" / "runsc"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    return None
 
 
 @dataclass
@@ -34,9 +46,33 @@ class MicroVmCapabilities:
     lima_available: bool = False
     kata_available: bool = False
     gvisor_available: bool = False
-    microvm_backend: str | None = None  # "firecracker" | "lima" | "kata" | "gvisor" | "qemu"
+    microvm_backend: str | None = None  # "firecracker" | "gvisor-kvm" | "gvisor-systrap" | "lima" | "kata" | "gvisor"
     microvm_ready: bool = False
     microvm_setup_hint: str = ""
+
+
+def _probe_runsc(runsc_bin: str | None, platform_name: str) -> tuple[bool, str]:
+    """Actively probe whether rootless `runsc` can actually start a sandbox on this host.
+
+    Catches Ubuntu 24.04+/26.04 `kernel.apparmor_restrict_unprivileged_userns=1` blocks when
+    `runsc` lacks an AppArmor `userns` profile (e.g. when running under systemd unconfined).
+    """
+    if not runsc_bin or platform.system().lower() != "linux":
+        return False, ""
+    try:
+        res = subprocess.run(
+            [runsc_bin, "--rootless", f"--platform={platform_name}", "--network=none", "do", "--", "/bin/true"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True, ""
+        err = (res.stderr or res.stdout or "").strip()
+        return False, err[:240]
+    except Exception as exc:
+        return False, str(exc)[:240]
 
 
 def _docker_has_runtime(docker_bin: str | None, runtime_name: str) -> bool:
@@ -99,7 +135,7 @@ def detect_microvm_capabilities() -> MicroVmCapabilities:
     lima_bin = shutil.which("limactl")
     docker_bin = shutil.which("docker")
     kata_bin = shutil.which("kata-runtime") or shutil.which("containerd-shim-kata-v2")
-    runsc_bin = shutil.which("runsc")
+    runsc_bin = _find_runsc()
 
     kata_ready = bool(kata_bin) or _docker_has_runtime(docker_bin, "kata")
     gvisor_ready = bool(runsc_bin) or _docker_has_runtime(docker_bin, "runsc")
@@ -120,17 +156,22 @@ def detect_microvm_capabilities() -> MicroVmCapabilities:
 
     sandbox_img = os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip()
     kata_runnable = bool(docker_bin and kata_ready and sandbox_img)
-    gvisor_runnable = bool(docker_bin and gvisor_ready and sandbox_img)
+    gvisor_docker_runnable = bool(docker_bin and _docker_has_runtime(docker_bin, "runsc") and sandbox_img)
+    gvisor_plat = "kvm" if kvm_ok else "systrap"
+    gvisor_rootless_runnable, runsc_probe_err = _probe_runsc(runsc_bin, gvisor_plat)
 
     backend: str | None = None
     ready = False
     if fc_ready:
         backend = "firecracker"
         ready = True
+    elif gvisor_rootless_runnable:
+        backend = f"gvisor-{gvisor_plat}"
+        ready = True
     elif kata_runnable:
         backend = "kata"
         ready = True
-    elif gvisor_runnable:
+    elif gvisor_docker_runnable:
         backend = "gvisor"
         ready = True
     elif lima_ready:
@@ -139,6 +180,12 @@ def detect_microvm_capabilities() -> MicroVmCapabilities:
 
     if ready:
         hint = f"Tier-4 MicroVM isolation ready via '{backend}'."
+    elif runsc_bin and "permission denied" in runsc_probe_err.lower():
+        hint = (
+            f"gVisor `runsc` is installed ({runsc_bin}), but Ubuntu AppArmor restricted unprivileged userns "
+            "(`kernel.apparmor_restrict_unprivileged_userns=1`). Install via `sudo apt install runsc` or add an "
+            "AppArmor profile granting `userns` to `runsc` (or configure Docker `--runtime=runsc` + AGENT_HUB_SANDBOX_IMAGE)."
+        )
     elif plat == "darwin":
         hint = (
             "Install Lima (`brew install lima && limactl start --name=agent-hub-vm template://ubuntu-lts`) "
@@ -146,14 +193,14 @@ def detect_microvm_capabilities() -> MicroVmCapabilities:
         )
     elif kvm_ok:
         hint = (
-            "Hardware KVM (/dev/kvm) is available! To enable Tier-4 MicroVM runs, either: "
-            "(1) install Firecracker and set AGENT_HUB_FIRECRACKER_KERNEL & AGENT_HUB_FIRECRACKER_ROOTFS, or "
-            "(2) install Kata Containers / gVisor (`runsc`) for Docker and set AGENT_HUB_SANDBOX_IMAGE=<image>."
+            "Hardware KVM (/dev/kvm) is available! To enable zero-sudo Tier-4 MicroVM runs, install gVisor "
+            "`runsc` into ~/.local/bin/runsc (rootless KVM Sentry), or install Firecracker and set "
+            "AGENT_HUB_FIRECRACKER_KERNEL & AGENT_HUB_FIRECRACKER_ROOTFS."
         )
     else:
         hint = (
-            "Enable /dev/kvm virtualization (or install Kata Containers / gVisor / Lima) and configure "
-            "AGENT_HUB_FIRECRACKER_KERNEL+ROOTFS or AGENT_HUB_SANDBOX_IMAGE to enable Tier-4 MicroVM isolation."
+            "Install gVisor `runsc` (systrap/KVM), Firecracker + /dev/kvm, Kata Containers, or Lima "
+            "to enable Tier-4 MicroVM isolation."
         )
 
     return MicroVmCapabilities(
@@ -238,10 +285,132 @@ def build_microvm_argv(
     tcp_proxy_port: int | None,
     uds_proxy_path: Path | None = None,
     container_image: str | None = None,
+    binary_ro_dirs: list[Path] | None = None,
 ) -> tuple[list[str], list[dict[str, str]], list[str]]:
     """Build concrete wrapped `argv`, mount descriptors, and audit notes for the chosen Tier-4 MicroVM backend."""
     mounts: list[dict[str, str]] = []
     notes: list[str] = []
+
+    if backend in ("gvisor-kvm", "gvisor-systrap"):
+        runsc_bin = _find_runsc()
+        if not runsc_bin:
+            raise RuntimeError("gVisor `runsc` binary not found in PATH or ~/.local/bin/runsc.")
+
+        gvisor_platform = "kvm" if backend == "gvisor-kvm" else "systrap"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        bundle = (run_dir / "oci_bundle").resolve()
+        rootfs = bundle / "rootfs"
+        state_dir = (run_dir / "runsc_state").resolve()
+        rootfs.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(parents=True, exist_ok=True)
+
+        for d in ("usr", "lib", "lib64", "bin", "sbin", "etc", "opt", "proc", "dev", "tmp", "home/sandbox"):
+            (rootfs / d).mkdir(parents=True, exist_ok=True)
+
+        oci_mounts: list[dict[str, Any]] = [
+            {"destination": "/proc", "type": "proc", "source": "proc"},
+            {"destination": "/tmp", "type": "tmpfs", "source": "tmpfs", "options": ["rw", "nosuid", "nodev"]},
+            {"destination": "/home/sandbox", "type": "tmpfs", "source": "tmpfs", "options": ["rw", "nosuid", "nodev"]},
+        ]
+        seen_dests: set[str] = {"/proc", "/tmp", "/home/sandbox"}
+        sys_prefixes = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt")
+        for sd in sys_prefixes:
+            if Path(sd).exists():
+                oci_mounts.append({"destination": sd, "type": "bind", "source": sd, "options": ["rbind", "ro"]})
+                seen_dests.add(sd)
+                mounts.append({"path": sd, "mode": "ro", "role": "system"})
+
+        def _bind_oci(p: Path, mode: str, role: str) -> None:
+            rp = p.resolve()
+            s = str(rp)
+            if not rp.exists() or s in seen_dests:
+                return
+            if mode == "ro" and any(s == sp or s.startswith(sp + "/") for sp in sys_prefixes):
+                return
+            seen_dests.add(s)
+            mp = rootfs / s.lstrip("/")
+            if rp.is_dir():
+                mp.mkdir(parents=True, exist_ok=True)
+            else:
+                mp.parent.mkdir(parents=True, exist_ok=True)
+                mp.touch()
+            oci_mounts.append({"destination": s, "type": "bind", "source": s, "options": ["rbind", mode]})
+            mounts.append({"path": s, "mode": mode, "role": role})
+
+        _bind_oci(cwd, "rw", "worktree" if (worktree_path and cwd == worktree_path) else "target")
+        if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
+            _bind_oci(worktree_path, "rw", "worktree")
+        _bind_oci(artifact_dir, "rw", "artifact")
+        for ro_d in extra_ro_dirs:
+            _bind_oci(ro_d, "ro", "skill")
+        for bin_d in binary_ro_dirs or []:
+            _bind_oci(bin_d, "ro", "cli_binary")
+        for rw_d in extra_rw_dirs or []:
+            _bind_oci(rw_d, "rw", "agent_state")
+
+        inner_args = list(argv)
+        net_flags: list[str] = ["--network=none"]
+        eff_env = dict(child_env)
+        eff_env["HOME"] = "/home/sandbox"
+        bridge_script = Path(__file__).resolve().parent / "sandbox_bridge.py"
+
+        if network_policy in ("allowlist", "monitored") and uds_proxy_path is not None:
+            _bind_oci(bridge_script.parent, "ro", "proxy")
+            # Bind ONLY the dedicated proxy socket dir (never the whole run_dir) for --host-uds=open
+            sock_dir = uds_proxy_path.parent.resolve()
+            _bind_oci(sock_dir, "rw", "proxy")
+            bridge_py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else sys.executable
+            inner_args = [bridge_py, str(bridge_script), str(uds_proxy_path.resolve()), "--", *inner_args]
+            net_flags = ["--network=none", "--host-uds=open"]
+        elif network_policy in ("allowlist", "monitored") and tcp_proxy_port is not None:
+            net_flags = ["--network=host"]
+            proxy_url = f"http://127.0.0.1:{tcp_proxy_port}"
+            for pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                eff_env[pk] = proxy_url
+
+        # Sort bind mounts parent-before-child so deeper RW mounts are never shadowed
+        oci_mounts.sort(key=lambda m: len(Path(m["destination"]).parts))
+
+        spec: dict[str, Any] = {
+            "ociVersion": "1.0.2",
+            "process": {
+                "terminal": False,
+                "user": {"uid": 0, "gid": 0},
+                "args": inner_args,
+                "env": [f"{k}={v}" for k, v in sorted(eff_env.items())],
+                "cwd": str(cwd.resolve()),
+            },
+            "root": {"path": "rootfs", "readonly": True},
+            "hostname": "agent-hub-microvm",
+            "mounts": oci_mounts,
+            "linux": {
+                "namespaces": [{"type": "pid"}, {"type": "mount"}, {"type": "ipc"}, {"type": "uts"}],
+            },
+        }
+        (bundle / "config.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        cid = f"ah-{run_dir.name}-{secrets.token_hex(3)}"
+        cmd = [
+            runsc_bin,
+            "--root",
+            str(state_dir),
+            "--rootless",
+            f"--platform={gvisor_platform}",
+            *net_flags,
+            "run",
+            "--bundle",
+            str(bundle),
+            cid,
+        ]
+        plat_desc = "Hardware KVM Sentry guest kernel (/dev/kvm)" if gvisor_platform == "kvm" else "gVisor Systrap user-space kernel"
+        net_desc = (
+            "hard zero-network (--network=none)"
+            if network_policy == "none"
+            else "hard --network=none + UDS allowlist proxy"
+            if "--host-uds=open" in net_flags
+            else "allowlist TCP proxy"
+        )
+        notes.append(f"Tier-4 gVisor MicroVM active ({plat_desc}, read-only rootfs, {net_desc}).")
+        return cmd, mounts, notes
 
     if backend == "firecracker":
         fc_bin = shutil.which("firecracker") or "firecracker"

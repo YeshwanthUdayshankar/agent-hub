@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import os
 import socket
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,47 @@ DEFAULT_LLM_ALLOWLIST: list[str] = [
 ]
 
 LOOPBACK_HOSTS: set[str] = {"127.0.0.1", "localhost", "::1"}
+
+GATEWAY_PREFIX = "/__agenthub_gateway/"
+
+# Zero-Key HTTP-to-HTTPS LLM Reverse Gateway provider definitions:
+# Inside the sandbox, real API keys are replaced with `sk-agenthub-ephemeral-<rand>` and
+# SDK base URLs are routed to Agent Hub's host-side gateway, which injects the real secret
+# strictly when dialing upstream TLS (zero MITM CA needed; real keys never enter sandbox memory!).
+ZERO_KEY_PROVIDERS: dict[str, dict[str, str]] = {
+    "anthropic": {
+        "env_var": "ANTHROPIC_API_KEY",
+        "base_url_env": "ANTHROPIC_BASE_URL",
+        "upstream_host": "api.anthropic.com",
+        "auth_header": "x-api-key",
+        "auth_prefix": "",
+        "base_path": "",
+    },
+    "openai": {
+        "env_var": "OPENAI_API_KEY",
+        "base_url_env": "OPENAI_BASE_URL",
+        "upstream_host": "api.openai.com",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "base_path": "/v1",
+    },
+    "gemini": {
+        "env_var": "GEMINI_API_KEY",
+        "base_url_env": "GOOGLE_GEMINI_BASE_URL",
+        "upstream_host": "generativelanguage.googleapis.com",
+        "auth_header": "x-goog-api-key",
+        "auth_prefix": "",
+        "base_path": "",
+    },
+    "openrouter": {
+        "env_var": "OPENROUTER_API_KEY",
+        "base_url_env": "OPENROUTER_BASE_URL",
+        "upstream_host": "openrouter.ai",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "base_path": "/api/v1",
+    },
+}
 
 
 def _split_pattern_host_port(pattern: str) -> tuple[str, int | None]:
@@ -144,6 +186,7 @@ class EgressAllowlistProxy:
         canary_tokens: list[str] | None = None,
         on_canary_triggered: Callable[[str], None] | None = None,
         credential_swaps: dict[str, tuple[str, str]] | None = None,
+        gateway_routes: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         self.allowlist = list(allowlist) if allowlist is not None else list(DEFAULT_LLM_ALLOWLIST)
         self.enforce_allowlist = enforce_allowlist
@@ -156,6 +199,9 @@ class EgressAllowlistProxy:
         # so the sandbox only ever sees `placeholder_token`, while the host proxy injects `real_secret`
         # strictly on requests targeting the matching allowed host!
         self.credential_swaps: dict[str, tuple[str, str]] = dict(credential_swaps or {})
+        # Zero-Key HTTP-to-HTTPS LLM Reverse Gateway routes:
+        # provider -> {upstream_host, upstream_port, use_tls, auth_header, auth_prefix, real_secret, placeholder}
+        self.gateway_routes: dict[str, dict[str, Any]] = dict(gateway_routes or {})
         self._server: asyncio.AbstractServer | None = None
         self.listen_port: int | None = None
         self.events: list[ProxyEvent] = []
@@ -471,6 +517,18 @@ class EgressAllowlistProxy:
         if content_len > 0:
             body = await asyncio.wait_for(client_reader.readexactly(content_len), timeout=15.0)
 
+        # Zero-Key HTTP-to-HTTPS LLM Reverse Gateway interception
+        if rel_path.startswith(GATEWAY_PREFIX):
+            await self._handle_gateway_request(
+                method=method,
+                rel_path=rel_path,
+                version=version,
+                filtered_headers=filtered_headers,
+                body=body,
+                client_writer=client_writer,
+            )
+            return
+
         canary_reason = (
             self._check_canary_exfil(target, f"{method} {host}:{port}{rel_path}")
             or self._check_canary_exfil("\r\n".join(filtered_headers), f"{method} headers -> {host}")
@@ -558,6 +616,160 @@ class EgressAllowlistProxy:
                     host=host,
                     port=port,
                     path=rel_path,
+                    verdict="allowed",
+                    status_code=status_code,
+                    bytes_sent=len(req_head) + len(body),
+                    bytes_received=recv_bytes,
+                )
+            )
+
+    async def _handle_gateway_request(
+        self,
+        *,
+        method: str,
+        rel_path: str,
+        version: str,
+        filtered_headers: list[str],
+        body: bytes,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        """Terminate sandbox HTTP requests at `/__agenthub_gateway/<provider>/...`, inject real API key
+        on the host side, verify allowlist & canary exfil guards, and forward over upstream TLS (HTTPS)."""
+        rest = rel_path[len(GATEWAY_PREFIX) :]
+        if "/" in rest:
+            provider, tail = rest.split("/", 1)
+            upstream_path = "/" + tail
+        else:
+            provider, upstream_path = rest, "/"
+
+        route = self.gateway_routes.get(provider)
+        if route is None:
+            client_writer.write(
+                f"HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nUnknown Zero-Key gateway provider: {provider}\n".encode()
+            )
+            await client_writer.drain()
+            return
+
+        up_host = str(route["upstream_host"])
+        up_port = int(route.get("upstream_port", 443))
+        use_tls = bool(route.get("use_tls", True))
+        auth_header = str(route["auth_header"])
+        auth_prefix = str(route.get("auth_prefix", ""))
+        real_secret = str(route["real_secret"])
+        placeholder = str(route.get("placeholder", ""))
+
+        canary_reason = (
+            self._check_canary_exfil(upstream_path, f"GW:{method} {up_host}{upstream_path}")
+            or self._check_canary_exfil("\r\n".join(filtered_headers), f"GW:{method} headers -> {up_host}")
+            or self._check_canary_exfil(body, f"GW:{method} body -> {up_host}{upstream_path}")
+        )
+        block_reason = canary_reason or await self._validate_target(up_host, up_port)
+        if block_reason:
+            client_writer.write(
+                f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{block_reason}\n".encode()
+            )
+            await client_writer.drain()
+            self._record(
+                ProxyEvent(
+                    method=f"GW:{method}",
+                    host=up_host,
+                    port=up_port,
+                    path=upstream_path,
+                    verdict="blocked",
+                    status_code=403,
+                    bytes_sent=0,
+                    bytes_received=0,
+                    reason=block_reason,
+                )
+            )
+            return
+
+        ssl_ctx = ssl.create_default_context() if use_tls else None
+        try:
+            up_reader, up_writer = await asyncio.wait_for(
+                asyncio.open_connection(
+                    up_host,
+                    up_port,
+                    ssl=ssl_ctx,
+                    server_hostname=up_host if use_tls else None,
+                ),
+                timeout=20.0,
+            )
+        except Exception as exc:
+            client_writer.write(
+                f"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\nGateway upstream connect failed: {exc}\n".encode()
+            )
+            await client_writer.drain()
+            self._record(
+                ProxyEvent(
+                    method=f"GW:{method}",
+                    host=up_host,
+                    port=up_port,
+                    path=upstream_path,
+                    verdict="allowed",
+                    status_code=502,
+                    bytes_sent=len(body),
+                    bytes_received=0,
+                    reason=str(exc),
+                )
+            )
+            return
+
+        # Strip Host, Connection, and sandbox placeholder auth header; inject real host-side secret
+        drop_names = {"host", "connection", "proxy-connection", auth_header.lower()}
+        out_headers: list[str] = []
+        host_hdr = up_host if (use_tls and up_port == 443) or (not use_tls and up_port == 80) else f"{up_host}:{up_port}"
+        out_headers.append(f"Host: {host_hdr}")
+        out_headers.append(f"{auth_header}: {auth_prefix}{real_secret}")
+        for h_line in filtered_headers:
+            if ":" not in h_line:
+                continue
+            k, v = h_line.split(":", 1)
+            if k.strip().lower() in drop_names:
+                continue
+            val = v.strip()
+            if placeholder and placeholder in val:
+                val = val.replace(placeholder, real_secret)
+            out_headers.append(f"{k.strip()}: {val}")
+        out_headers.append("Connection: close")
+
+        # Also replace placeholder in query string if a client passed ?key=<placeholder> (e.g. Gemini)
+        eff_up_path = upstream_path
+        if placeholder and placeholder in eff_up_path:
+            eff_up_path = eff_up_path.replace(placeholder, real_secret)
+
+        req_head = (f"{method} {eff_up_path} {version}\r\n" + "\r\n".join(out_headers) + "\r\n\r\n").encode("latin-1")
+        up_writer.write(req_head + body)
+        await up_writer.drain()
+
+        recv_bytes = 0
+        status_code = 200
+        first_chunk = True
+        try:
+            while True:
+                chunk = await up_reader.read(16384)
+                if not chunk:
+                    break
+                if first_chunk:
+                    first_chunk = False
+                    first_line = chunk.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+                    parts = first_line.split(" ")
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        status_code = int(parts[1])
+                recv_bytes += len(chunk)
+                client_writer.write(chunk)
+                await client_writer.drain()
+        finally:
+            try:
+                up_writer.close()
+            except Exception:
+                pass
+            self._record(
+                ProxyEvent(
+                    method=f"GW:{method}",
+                    host=up_host,
+                    port=up_port,
+                    path=upstream_path,
                     verdict="allowed",
                     status_code=status_code,
                     bytes_sent=len(req_head) + len(body),
