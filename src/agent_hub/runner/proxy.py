@@ -143,6 +143,7 @@ class EgressAllowlistProxy:
         blocked_loopback_ports: set[int] | None = None,
         canary_tokens: list[str] | None = None,
         on_canary_triggered: Callable[[str], None] | None = None,
+        credential_swaps: dict[str, tuple[str, str]] | None = None,
     ) -> None:
         self.allowlist = list(allowlist) if allowlist is not None else list(DEFAULT_LLM_ALLOWLIST)
         self.enforce_allowlist = enforce_allowlist
@@ -151,9 +152,31 @@ class EgressAllowlistProxy:
         self.blocked_loopback_ports: set[int] = set(blocked_loopback_ports or {8765})
         self.canary_tokens: list[str] = [t for t in (canary_tokens or []) if t]
         self.on_canary_triggered = on_canary_triggered
+        # Zero-Key Sandbox Credential Injection: maps `host_pattern -> (placeholder_token, real_secret)`
+        # so the sandbox only ever sees `placeholder_token`, while the host proxy injects `real_secret`
+        # strictly on requests targeting the matching allowed host!
+        self.credential_swaps: dict[str, tuple[str, str]] = dict(credential_swaps or {})
         self._server: asyncio.AbstractServer | None = None
         self.listen_port: int | None = None
         self.events: list[ProxyEvent] = []
+
+    def _apply_credential_swaps(self, host: str, port: int, headers: list[str]) -> list[str]:
+        if not self.credential_swaps:
+            return headers
+        matched_swaps: list[tuple[str, str]] = []
+        for pat, pair in self.credential_swaps.items():
+            if host_matches_allowlist(host, [pat], port=port):
+                matched_swaps.append(pair)
+        if not matched_swaps:
+            return headers
+        out: list[str] = []
+        for h_line in headers:
+            updated = h_line
+            for placeholder, real_secret in matched_swaps:
+                if placeholder and placeholder in updated:
+                    updated = updated.replace(placeholder, real_secret)
+            out.append(updated)
+        return out
 
     def _check_canary_exfil(self, text_or_bytes: bytes | str, context: str) -> str | None:
         if not self.canary_tokens:
@@ -498,9 +521,10 @@ class EgressAllowlistProxy:
             )
             return
 
+        outbound_headers = self._apply_credential_swaps(host, port, filtered_headers)
         req_head = (
             f"{method} {rel_path} {version}\r\n"
-            + "\r\n".join(filtered_headers)
+            + "\r\n".join(outbound_headers)
             + "\r\nConnection: close\r\n\r\n"
         ).encode("latin-1")
         up_writer.write(req_head + body)

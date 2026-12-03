@@ -757,3 +757,69 @@ export interface OrgPolicyResponse {
   policy_path: string;
   file_exists: boolean;
 }
+
+export interface QuarantineFinding {
+  rule_id: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  file_path: string;
+  start_line: number;
+  message: string;
+  snippet: string;
+}
+
+export interface AgentTrialRecord {
+  id: string;
+  name: string;
+  source_type: string;
+  source_ref: string;
+  quarantine_path: string;
+  trust_tier: "quarantined" | "sandbox_only" | "approved" | "rejected";
+  trust_score: number;
+  verdict_notes: string;
+  static_findings: QuarantineFinding[];
+  scorecard: Record<string, number>;
+  run_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SecurityFindingRecord {
+  id: string;
+  fingerprint: string;
+  repo_name: string;
+  tool_name: string;
+  rule_id: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  status: "open" | "suppressed" | "fixed";
+  file_path: string;
+  start_line: number | null;
+  message: string;
+  snippet: string;
+  source_run_id: string | null;
+  suppression_reason: string;
+  first_seen_at: string;
+  last_seen_at: string;
+}
+
+export interface SecurityFindingsResponse {
+  summary: {
+    total: number;
+    open_by_severity: Record<string, number>;
+    by_status: Record<string, number>;
+    by_tool: Record<string, number>;
+  };
+  findings: SecurityFindingRecord[];
+}
+
+export interface SecurityArsenalItem {
+  id: string;
+  name: string;
+  kind: "cli-engine" | "subagent" | "skill";
+  install_kind: string;
+  description: string;
+  tags: string[];
+  network_hosts: string[];
+  command_preview: string;
+  vetted: boolean;
+  already_installed: boolean;
+}

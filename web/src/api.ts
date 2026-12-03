@@ -480,4 +480,57 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(policy),
     }),
+  quarantineTrials: () => request<import("./types").AgentTrialRecord[]>("/api/quarantine/trials"),
+  quarantineIntake: (payload: { name?: string; source_ref: string; source_type?: "auto" | "local" | "git" }) =>
+    request<import("./types").AgentTrialRecord>("/api/quarantine/intake", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTrialVerdict: (
+    trialId: string,
+    payload: { trust_tier: "quarantined" | "sandbox_only" | "approved" | "rejected"; verdict_notes?: string }
+  ) =>
+    request<import("./types").AgentTrialRecord>(`/api/quarantine/trials/${trialId}/verdict`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteTrial: (trialId: string) =>
+    request<{ deleted: string }>(`/api/quarantine/trials/${trialId}`, { method: "DELETE" }),
+  auditTextSnippet: (filename: string, content: string) =>
+    request<{
+      filename: string;
+      trust_score: number;
+      recommended_tier: string;
+      findings_count: number;
+      findings: import("./types").QuarantineFinding[];
+    }>("/api/quarantine/audit-text", {
+      method: "POST",
+      body: JSON.stringify({ filename, content }),
+    }),
+  securityFindings: (params?: { status?: string; severity?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.severity) qs.set("severity", params.severity);
+    const q = qs.toString();
+    return request<import("./types").SecurityFindingsResponse>(`/api/security/findings${q ? `?${q}` : ""}`);
+  },
+  syncSarifFromRuns: () =>
+    request<{ artifact_files_scanned: number; findings_upserted: number }>("/api/security/sarif/sync-runs", {
+      method: "POST",
+    }),
+  patchSecurityFinding: (findingId: string, status: "open" | "suppressed" | "fixed", suppression_reason = "") =>
+    request<import("./types").SecurityFindingRecord>(`/api/security/findings/${findingId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, suppression_reason }),
+    }),
+  remediateSecurityFinding: (findingId: string) =>
+    request<import("./types").GoalCampaignRecord>(`/api/security/findings/${findingId}/remediate`, {
+      method: "POST",
+    }),
+  securityArsenal: () => request<import("./types").SecurityArsenalItem[]>("/api/security/arsenal"),
+  installSecurityCapability: (capabilityId: string) =>
+    request<{ installed: boolean; asset_id: string; output: string }>(
+      `/api/security/arsenal/${capabilityId}/install`,
+      { method: "POST" }
+    ),
 };

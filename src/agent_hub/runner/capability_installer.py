@@ -73,6 +73,90 @@ Use this structured checklist whenever auditing a repository or service for secu
 5. **Report Format:** Group verified findings by severity (`Critical`, `High`, `Medium`, `Low`) with exact file paths, line numbers, reproduction notes, and concrete remediation steps.
 """
 
+AGENT_QUARANTINE_EVALUATOR_MD = """---
+name: Agent Quarantine Evaluator
+description: Evaluates newly onboarded/untrusted AI agents (e.g., ARTEX, experimental coding CLIs, MCP servers) inside Agent Hub's Zero-Trust Sandbox and produces an Adoption Verdict.
+---
+
+# Agent Quarantine Evaluator Subagent
+
+You evaluate untrusted third-party AI agents safely before team adoption:
+1. Inspect static intake findings (npm/pip install hooks, credential paths, hidden prompt injections).
+2. Run controlled read-only and isolated-worktree trials inside `safe_sandbox` with Honeypot Canaries active.
+3. Review OS Interactions, Data Shared ledger, egress blocks, and resource usage.
+4. Emit a structured **Trust Verdict**: `Approved`, `Sandbox-Only`, or `Rejected` with concrete evidence.
+"""
+
+APPSEC_TRIAGE_ANALYST_MD = """---
+name: AppSec Triage Analyst
+description: Triages SARIF findings from Semgrep, Trivy, Bandit, Gitleaks, Checkov, and VulnBox to separate exploitable issues from false positives.
+---
+
+# AppSec Triage Analyst Subagent
+
+1. Group deduplicated SARIF findings by exploitability and blast radius (CWE, auth boundary, reachability).
+2. Verify whether vulnerable code paths are actually reachable in production entrypoints.
+3. Recommend minimal, dual-verified worktree patches with regression tests.
+"""
+
+AI_RED_TEAM_SPECIALIST_MD = """---
+name: AI & MCP Security Red-Teamer
+description: Audits LLM apps, system prompts, SKILL.md packs, and MCP servers against OWASP LLM & Agentic Top 10 risks.
+---
+
+# AI & MCP Security Red-Teamer Subagent
+
+Focus on prompt injection, MCP tool poisoning / rug-pulls, stealth Unicode instructions, excessive tool agency, memory poisoning, and credential/PII leakage.
+"""
+
+QUARANTINE_NEW_AGENT_SKILL_MD = """---
+name: Quarantine & Trial New Agent
+description: Step-by-step protocol to safely intake, scan, canary-test, and score any brand-new third-party AI agent or CLI without risking host credentials.
+---
+
+# Quarantine & Trial New Agent Skill
+
+1. Run **Static Intake Scan** (`mcp-skill-auditor`) on the candidate repo/package to catch install hooks, credential probes, and prompt injections.
+2. Execute a read-only trial in `safe_sandbox` (Honeypot Canaries + loopback SSRF lock active).
+3. Inspect **OS Interactions** & **Data Shared** provenance for unexpected reads or egress attempts.
+4. Record a signed **Trust Score (0–100)** and promote only to `sandbox_only` or `approved` after review.
+"""
+
+FULL_APPSEC_AUDIT_SKILL_MD = """---
+name: Full AppSec Security Audit
+description: Multi-scanner security workflow combining SAST, secrets, SCA/CVE, IaC, MCP/Skill audit, and SARIF triage.
+---
+
+# Full AppSec Security Audit Skill
+
+1. Run static secret, SAST, dependency/SCA, IaC, and MCP/Skill scanners read-only inside `safe_sandbox` / `airgapped`.
+2. Ingest all `.sarif` artifacts into Agent Hub's **SARIF Findings Hub**.
+3. Triage High/Critical findings, patch in an isolated Git worktree, re-scan to confirm 0 regressions, and open a PR with the Signed Audit Bundle.
+"""
+
+MCP_SKILL_AUDIT_SKILL_MD = """---
+name: MCP & SKILL.md Security Audit
+description: Audits third-party MCP server schemas and SKILL.md / AGENTS.md files for prompt injection, tool poisoning, and zero-width Unicode stealth payloads.
+---
+
+# MCP & SKILL.md Security Audit Skill
+
+1. Run `mcp-skill-auditor` against the target repo or skill pack.
+2. Check for hidden Unicode (ZWSP/BiDi), HTML comment overrides, pipe-to-shell commands, and credential-harvesting paths.
+3. Block adoption of any Critical finding until remediated or sandboxed strictly.
+"""
+
+BUILTIN_MARKDOWN_ASSETS: dict[str, tuple[str, str]] = {
+    "research-analyst-subagent": ("subagent", RESEARCH_ANALYST_SUBAGENT_MD),
+    "security-auditor-skill": ("skill", SECURITY_AUDITOR_SKILL_MD),
+    "agent-quarantine-evaluator": ("subagent", AGENT_QUARANTINE_EVALUATOR_MD),
+    "appsec-triage-analyst": ("subagent", APPSEC_TRIAGE_ANALYST_MD),
+    "ai-red-team-specialist": ("subagent", AI_RED_TEAM_SPECIALIST_MD),
+    "quarantine-new-agent-skill": ("skill", QUARANTINE_NEW_AGENT_SKILL_MD),
+    "full-appsec-audit-skill": ("skill", FULL_APPSEC_AUDIT_SKILL_MD),
+    "mcp-skill-audit-skill": ("skill", MCP_SKILL_AUDIT_SKILL_MD),
+}
+
 
 BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
     InstallableCapabilitySpec(
@@ -155,6 +239,127 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
         package_manager="uv",
         package_name="httpie",
         default_agent_goal="Probe and validate HTTP API endpoints and summarize response codes, headers, and payloads.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="mcp-skill-auditor",
+        name="MCP & Skill Security Auditor",
+        kind="cli-engine",
+        install_kind="builtin_agent",
+        description="Built-in zero-dependency SARIF 2.1.0 scanner for SKILL.md, AGENTS.md, MCP tool poisoning, stealth Unicode, and npm/Python supply-chain hooks.",
+        tags=["security", "mcp", "skill", "prompt-injection", "sarif", "supply-chain", "quarantine"],
+        binary="mcp_skill_auditor.py",
+        default_agent_goal="Scan the target repo for prompt injection, tool poisoning, and supply-chain install hooks, and write SARIF 2.1.0 findings.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="agent-quarantine-evaluator",
+        name="Agent Quarantine Evaluator",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent for safely trialing untrusted new AI agents (e.g., ARTEX, experimental CLIs) and issuing a Trust Verdict.",
+        tags=["security", "quarantine", "evaluation", "red-team", "agent-trial"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="appsec-triage-analyst",
+        name="AppSec Triage Analyst",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent that triages SARIF security findings for real reachability, exploitability, and minimal remediation.",
+        tags=["security", "appsec", "sarif", "triage", "owasp"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="ai-red-team-specialist",
+        name="AI & MCP Security Red-Teamer",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent auditing LLM prompts, MCP servers, and agent workflows against OWASP LLM & Agentic Top 10.",
+        tags=["security", "ai-security", "red-team", "mcp", "prompt-injection"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="quarantine-new-agent-skill",
+        name="Quarantine & Trial New Agent",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Reusable SKILL.md protocol for safely vetting any brand-new third-party AI agent or CLI in Agent Hub.",
+        tags=["security", "quarantine", "skill", "agent-trial"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="full-appsec-audit-skill",
+        name="Full AppSec Security Audit",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Reusable SKILL.md playbook running SAST, secrets, SCA, IaC, and SARIF deduplication + worktree patching.",
+        tags=["security", "appsec", "sast", "sca", "sarif"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="mcp-skill-audit-skill",
+        name="MCP & SKILL.md Security Audit",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Reusable SKILL.md checklist for auditing MCP schemas and skill files against tool poisoning and stealth Unicode.",
+        tags=["security", "mcp", "prompt-injection", "skill"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="semgrep-sast",
+        name="Semgrep Multi-Language SAST",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Multi-language static security analysis (OWASP Top 10, SQLi, XSS, SSRF) with native SARIF 2.1.0 output.",
+        tags=["security", "sast", "sarif", "owasp", "python", "javascript", "go"],
+        binary="semgrep",
+        package_manager="uv",
+        package_name="semgrep",
+        base_args=["scan", "--config", "auto", "--sarif"],
+        default_agent_goal="Run Semgrep SAST, triage high-confidence findings, and summarize fixes.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="checkov-iac",
+        name="Checkov IaC & Cloud Security",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Static security scanner for Terraform, Kubernetes, Helm, Dockerfiles, and GitHub Actions (SARIF output).",
+        tags=["security", "iac", "terraform", "kubernetes", "docker", "sarif"],
+        binary="checkov",
+        package_manager="uv",
+        package_name="checkov",
+        base_args=["-d", ".", "-o", "sarif"],
+        default_agent_goal="Audit Infrastructure-as-Code templates with Checkov and report critical misconfigurations.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="pip-audit-sca",
+        name="pip-audit Python CVE Scanner",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Audits Python dependencies against PyPI / OSV vulnerability advisories.",
+        tags=["security", "sca", "cve", "python", "dependencies"],
+        binary="pip-audit",
+        package_manager="uv",
+        package_name="pip-audit",
+        base_args=["--format", "json"],
+        default_agent_goal="Audit Python dependencies for known CVEs and recommend safe version upgrades.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="promptfoo-redteam",
+        name="Promptfoo LLM Red-Team",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Automated prompt-injection, jailbreak, and LLM vulnerability evaluation harness (npm isolated tool).",
+        tags=["security", "ai-security", "llm", "red-team", "prompt-injection"],
+        binary="promptfoo",
+        package_manager="npm",
+        package_name="promptfoo",
+        base_args=["--version"],
+        default_agent_goal="Run Promptfoo LLM security red-team evaluations and summarize injection resilience.",
         mutates_target=False,
     ),
 ]
@@ -450,10 +655,11 @@ def install_capability_request(
         if spec is None:
             raise ValueError(f"Unknown built-in capability ID: {req.capability_id!r}")
 
-        if spec.id == "web-search-agent":
+        if spec.id in ("web-search-agent", "mcp-skill-auditor"):
             tools_dir = (config.config_dir / "tools").resolve()
-            script_path = tools_dir / "web_search_agent.py"
-            _install_builtin_script("web_search_agent.py", script_path)
+            script_name = "web_search_agent.py" if spec.id == "web-search-agent" else "mcp_skill_auditor.py"
+            script_path = tools_dir / script_name
+            _install_builtin_script(script_name, script_path)
             asset_id, manifest_path = register_cli_tool(
                 config,
                 RegisterCliToolRequest(
@@ -467,24 +673,22 @@ def install_capability_request(
                     default_agent_goal=spec.default_agent_goal,
                 ),
             )
-            return asset_id, f"Installed Web Search Agent script at {script_path} and registered {manifest_path}"
+            return asset_id, f"Installed {spec.name} script at {script_path} and registered {manifest_path}"
 
-        if spec.id == "research-analyst-subagent":
-            agents_dir = (config.config_dir / "agents").resolve()
-            agents_dir.mkdir(parents=True, exist_ok=True)
-            dest = agents_dir / f"{slug}.md"
-            dest.write_text(RESEARCH_ANALYST_SUBAGENT_MD, encoding="utf-8")
+        if spec.id in BUILTIN_MARKDOWN_ASSETS:
+            md_kind, md_body = BUILTIN_MARKDOWN_ASSETS[spec.id]
             from agent_hub.scanner import stable_id
 
-            return stable_id("subagent", str(dest.resolve())), f"Installed Subagent at {dest}"
-
-        if spec.id == "security-auditor-skill":
+            if md_kind == "subagent":
+                agents_dir = (config.config_dir / "agents").resolve()
+                agents_dir.mkdir(parents=True, exist_ok=True)
+                dest = agents_dir / f"{slug}.md"
+                dest.write_text(md_body, encoding="utf-8")
+                return stable_id("subagent", str(dest.resolve())), f"Installed Subagent at {dest}"
             skill_dir = (config.config_dir / "skills" / slug).resolve()
             skill_dir.mkdir(parents=True, exist_ok=True)
             dest = skill_dir / "SKILL.md"
-            dest.write_text(SECURITY_AUDITOR_SKILL_MD, encoding="utf-8")
-            from agent_hub.scanner import stable_id
-
+            dest.write_text(md_body, encoding="utf-8")
             return stable_id("skill", str(skill_dir)), f"Installed Skill at {dest}"
 
         raise ValueError(f"No built-in installer defined for capability: {spec.id}")

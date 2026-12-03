@@ -52,6 +52,7 @@ import { BootstrapModal } from "./components/BootstrapModal";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
+import { SecurityLabView } from "./components/SecurityLabView";
 const RelationshipMap = lazy(() =>
   import("./components/RelationshipMap").then((m) => ({ default: m.RelationshipMap }))
 );
@@ -65,6 +66,7 @@ import { groupCatalogAssets } from "./utils/assetGrouping";
 type Section =
   | "dashboard"
   | "goals"
+  | "security"
   | "graph"
   | "repos"
   | "skills"
@@ -180,6 +182,7 @@ export function App() {
       const valid: Section[] = [
         "dashboard",
         "goals",
+        "security",
         "graph",
         "repos",
         "skills",
@@ -433,6 +436,7 @@ export function App() {
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
+    { id: "security", label: "Security Lab", icon: Shield },
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
     { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
@@ -768,6 +772,14 @@ export function App() {
                 </div>
               </div>
             </div>
+          ) : section === "security" ? (
+            <SecurityLabView
+              onOpenGoal={(goalId) => {
+                setSelectedGoalId(goalId);
+                setSection("goals");
+              }}
+              onCatalogUpdated={() => void refreshAll()}
+            />
           ) : section === "graph" ? (
             <Suspense
               fallback={

@@ -47,6 +47,7 @@ from agent_hub.routers.automation import router as automation_router
 from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.mcp import router as mcp_router
 from agent_hub.routers.pro import router as pro_router
+from agent_hub.routers.security_lab import router as security_lab_router
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable
@@ -153,6 +154,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.include_router(goals_router)
     app.include_router(mcp_router)
     app.include_router(pro_router)
+    app.include_router(security_lab_router)
 
     @app.middleware("http")
     async def local_security_middleware(request: Request, call_next):

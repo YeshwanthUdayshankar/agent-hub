@@ -306,6 +306,40 @@ CREATE TABLE IF NOT EXISTS workspace_knowledge (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_trials (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  source_type TEXT NOT NULL DEFAULT 'local',
+  source_ref TEXT NOT NULL,
+  quarantine_path TEXT NOT NULL,
+  trust_tier TEXT NOT NULL DEFAULT 'quarantined',
+  trust_score INTEGER NOT NULL DEFAULT 50,
+  verdict_notes TEXT NOT NULL DEFAULT '',
+  static_findings_json TEXT NOT NULL DEFAULT '[]',
+  scorecard_json TEXT NOT NULL DEFAULT '{}',
+  run_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS security_findings (
+  id TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL UNIQUE,
+  repo_name TEXT NOT NULL DEFAULT 'Workspace',
+  tool_name TEXT NOT NULL,
+  rule_id TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'medium',
+  status TEXT NOT NULL DEFAULT 'open',
+  file_path TEXT NOT NULL DEFAULT '',
+  start_line INTEGER,
+  message TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  source_run_id TEXT,
+  suppression_reason TEXT NOT NULL DEFAULT '',
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
@@ -313,6 +347,8 @@ CREATE INDEX IF NOT EXISTS idx_schedules_next ON schedules(enabled, next_run_at)
 CREATE INDEX IF NOT EXISTS idx_templates_updated ON templates(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_goals_updated ON goal_campaigns(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_goal_intents_campaign ON goal_intents(campaign_id, seq);
+CREATE INDEX IF NOT EXISTS idx_trials_updated ON agent_trials(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_findings_sev_status ON security_findings(status, severity);
 CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, anchor);
 CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_goal_installs_campaign ON goal_install_requests(campaign_id, created_at);
@@ -1742,3 +1778,199 @@ class HubDatabase:
         async with self._write_lock:
             await self.conn.execute("DELETE FROM workspace_knowledge WHERE id = ?", (item_id,))
             await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Agent Quarantine Trials (Phase B)
+    # ------------------------------------------------------------------
+    def _row_to_trial(self, r: aiosqlite.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "source_type": r["source_type"],
+            "source_ref": r["source_ref"],
+            "quarantine_path": r["quarantine_path"],
+            "trust_tier": r["trust_tier"],
+            "trust_score": int(r["trust_score"]),
+            "verdict_notes": r["verdict_notes"] or "",
+            "static_findings": json.loads(r["static_findings_json"] or "[]"),
+            "scorecard": json.loads(r["scorecard_json"] or "{}"),
+            "run_ids": json.loads(r["run_ids_json"] or "[]"),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    async def upsert_agent_trial(self, trial: dict[str, Any]) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_trials (
+                  id, name, source_type, source_ref, quarantine_path, trust_tier, trust_score,
+                  verdict_notes, static_findings_json, scorecard_json, run_ids_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trial["id"],
+                    trial["name"],
+                    trial.get("source_type", "local"),
+                    trial["source_ref"],
+                    trial["quarantine_path"],
+                    trial.get("trust_tier", "quarantined"),
+                    int(trial.get("trust_score", 50)),
+                    trial.get("verdict_notes", ""),
+                    json.dumps(trial.get("static_findings", [])),
+                    json.dumps(trial.get("scorecard", {})),
+                    json.dumps(trial.get("run_ids", [])),
+                    trial["created_at"],
+                    trial["updated_at"],
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_agent_trials(self, limit: int = 100) -> list[dict[str, Any]]:
+        cur = await self.conn.execute(
+            "SELECT * FROM agent_trials ORDER BY updated_at DESC LIMIT ?", (limit,)
+        )
+        return [self._row_to_trial(r) for r in await cur.fetchall()]
+
+    async def get_agent_trial(self, trial_id: str) -> dict[str, Any] | None:
+        cur = await self.conn.execute("SELECT * FROM agent_trials WHERE id = ?", (trial_id,))
+        row = await cur.fetchone()
+        return self._row_to_trial(row) if row else None
+
+    async def delete_agent_trial(self, trial_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM agent_trials WHERE id = ?", (trial_id,))
+            await self.conn.commit()
+
+    # ------------------------------------------------------------------
+    # Unified SARIF Security Findings Hub (Phase C)
+    # ------------------------------------------------------------------
+    def _row_to_finding(self, r: aiosqlite.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "fingerprint": r["fingerprint"],
+            "repo_name": r["repo_name"],
+            "tool_name": r["tool_name"],
+            "rule_id": r["rule_id"],
+            "severity": r["severity"],
+            "status": r["status"],
+            "file_path": r["file_path"],
+            "start_line": r["start_line"],
+            "message": r["message"],
+            "snippet": r["snippet"],
+            "source_run_id": r["source_run_id"],
+            "suppression_reason": r["suppression_reason"] or "",
+            "first_seen_at": r["first_seen_at"],
+            "last_seen_at": r["last_seen_at"],
+        }
+
+    async def upsert_security_finding(self, finding: dict[str, Any]) -> dict[str, Any]:
+        """Deduplicate by `fingerprint`: preserve existing `suppressed` status while updating last_seen_at."""
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "SELECT * FROM security_findings WHERE fingerprint = ?", (finding["fingerprint"],)
+            )
+            existing = await cur.fetchone()
+            if existing is not None:
+                keep_status = existing["status"] if existing["status"] == "suppressed" else finding.get("status", "open")
+                await self.conn.execute(
+                    """
+                    UPDATE security_findings
+                    SET severity = ?, status = ?, message = ?, snippet = ?, source_run_id = ?, last_seen_at = ?
+                    WHERE fingerprint = ?
+                    """,
+                    (
+                        finding["severity"],
+                        keep_status,
+                        finding["message"],
+                        finding.get("snippet", ""),
+                        finding.get("source_run_id"),
+                        finding["last_seen_at"],
+                        finding["fingerprint"],
+                    ),
+                )
+                await self.conn.commit()
+                cur2 = await self.conn.execute(
+                    "SELECT * FROM security_findings WHERE fingerprint = ?", (finding["fingerprint"],)
+                )
+                row2 = await cur2.fetchone()
+                assert row2 is not None
+                return self._row_to_finding(row2)
+
+            await self.conn.execute(
+                """
+                INSERT INTO security_findings (
+                  id, fingerprint, repo_name, tool_name, rule_id, severity, status,
+                  file_path, start_line, message, snippet, source_run_id, suppression_reason,
+                  first_seen_at, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    finding["id"],
+                    finding["fingerprint"],
+                    finding.get("repo_name", "Workspace"),
+                    finding["tool_name"],
+                    finding["rule_id"],
+                    finding.get("severity", "medium"),
+                    finding.get("status", "open"),
+                    finding.get("file_path", ""),
+                    finding.get("start_line"),
+                    finding.get("message", ""),
+                    finding.get("snippet", ""),
+                    finding.get("source_run_id"),
+                    finding.get("suppression_reason", ""),
+                    finding["first_seen_at"],
+                    finding["last_seen_at"],
+                ),
+            )
+            await self.conn.commit()
+            return finding
+
+    async def list_security_findings(
+        self,
+        *,
+        status: str | None = None,
+        severity: str | None = None,
+        repo_name: str | None = None,
+        limit: int = 300,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            clauses.append("status = ?")
+            params.append(status)
+        if severity and severity != "all":
+            clauses.append("severity = ?")
+            params.append(severity)
+        if repo_name:
+            clauses.append("repo_name = ?")
+            params.append(repo_name)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        cur = await self.conn.execute(
+            f"""
+            SELECT * FROM security_findings {where}
+            ORDER BY
+              CASE severity WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END,
+              last_seen_at DESC
+            LIMIT ?
+            """,
+            params,
+        )
+        return [self._row_to_finding(r) for r in await cur.fetchall()]
+
+    async def get_security_finding(self, finding_id: str) -> dict[str, Any] | None:
+        cur = await self.conn.execute("SELECT * FROM security_findings WHERE id = ?", (finding_id,))
+        row = await cur.fetchone()
+        return self._row_to_finding(row) if row else None
+
+    async def update_security_finding_status(
+        self, finding_id: str, *, status: str, suppression_reason: str = ""
+    ) -> dict[str, Any] | None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "UPDATE security_findings SET status = ?, suppression_reason = ? WHERE id = ?",
+                (status, suppression_reason, finding_id),
+            )
+            await self.conn.commit()
+        return await self.get_security_finding(finding_id)
