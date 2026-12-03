@@ -167,8 +167,10 @@ def create_app(config: HubConfig) -> FastAPI:
         if origin and not _is_local_origin(origin):
             return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
 
-        # Require CSRF token on mutating browser requests that carry an Origin header
-        if origin and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Require CSRF token on mutating browser requests carrying an Origin header,
+        # OR on ALL mutating /api/* requests when `strict_csrf` (AGENT_HUB_STRICT_CSRF=1) is enabled.
+        is_mutating = request.method in ("POST", "PUT", "PATCH", "DELETE")
+        if is_mutating and (origin or (config.strict_csrf and request.url.path.startswith("/api/"))):
             sent = request.headers.get("x-agent-hub-token")
             if sent != csrf_token:
                 return JSONResponse({"detail": "Missing or invalid CSRF token"}, status_code=403)

@@ -14,6 +14,7 @@ from agent_hub.models import NetworkPolicy, SecurityCapabilities, SecurityProfil
 from agent_hub.runner.canary_trap import supports_fifo_inotify
 from agent_hub.runner.microvm import build_microvm_argv, detect_microvm_capabilities
 from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, ZERO_KEY_PROVIDERS
+from agent_hub.runner.seccomp import create_seccomp_fd
 
 SANDBOX_ENV_ALLOWLIST: set[str] = {
     "PATH",
@@ -366,6 +367,7 @@ class SandboxPlan:
     allowlist: list[str] = field(default_factory=list)
     trace_read_fd: int | None = None
     trace_write_fd: int | None = None
+    seccomp_fd: int | None = None
     pass_fds: tuple[int, ...] = ()
     uses_uds_proxy: bool = False
     uses_tcp_proxy: bool = False
@@ -793,14 +795,15 @@ def build_sandbox_plan(
     # Setup strace pipe FD when available and not interactive PTY or container runtime
     trace_r: int | None = None
     trace_w: int | None = None
-    pass_fds: tuple[int, ...] = ()
+    seccomp_fd: int | None = None
+    pass_fds_list: list[int] = []
     inner_argv = list(argv)
 
     use_strace = caps.strace_works and exec_mode == "stream" and not use_container and not use_microvm
     if use_strace:
         trace_r, trace_w = os.pipe()
         os.set_inheritable(trace_w, True)
-        pass_fds = (trace_w,)
+        pass_fds_list.append(trace_w)
         strace_bin = shutil.which("strace") or "strace"
         inner_argv = [
             strace_bin,
@@ -997,9 +1000,17 @@ def build_sandbox_plan(
             if b is not None:
                 bwrap_args.append(b)
 
-        # Namespace & privilege isolation
+        # Namespace, privilege & baseline Linux cBPF seccomp isolation
         bwrap_args.extend(["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"])
         bwrap_args.extend(["--cap-drop", "ALL"])
+        sc = create_seccomp_fd(allow_ptrace=use_strace)
+        if sc is not None:
+            seccomp_fd, blocked_syscalls = sc
+            pass_fds_list.append(seccomp_fd)
+            bwrap_args.extend(["--seccomp", str(seccomp_fd)])
+            notes.append(
+                f"Linux cBPF seccomp filter active ({len(blocked_syscalls)} high-risk syscalls blocked with EPERM: io_uring, bpf, mount, kexec, module load)."
+            )
 
         # Hard kernel network isolation
         if eff_net == "none":
@@ -1162,7 +1173,8 @@ def build_sandbox_plan(
         allowlist=eff_allowlist,
         trace_read_fd=trace_r,
         trace_write_fd=trace_w,
-        pass_fds=pass_fds,
+        seccomp_fd=seccomp_fd,
+        pass_fds=tuple(pass_fds_list),
         uses_uds_proxy=uses_uds_proxy,
         uses_tcp_proxy=uses_tcp_proxy,
         ephemeral_home=ephemeral_home,

@@ -30,6 +30,7 @@ from agent_hub.models import (
     RunRequest,
     SecurityProfile,
 )
+from agent_hub.notifications import send_security_notification
 from agent_hub.runner.adapters import (
     ExecutionPlan,
     build_cli_agent_plan,
@@ -1090,6 +1091,22 @@ class RunOrchestrator:
                         oe = audit_collector.record_security_kill(full_reason, target_hint)
                         active.publish({"type": "os_event", "event": oe.model_dump()})
                         active.publish({"type": "security_alert", "event": oe.model_dump()})
+                    try:
+                        asyncio.get_running_loop().create_task(
+                            send_security_notification(
+                                self.config,
+                                event_type="canary_kill",
+                                title=f"Honeypot Canary Kill-Switch fired on {record.asset_name}",
+                                summary=full_reason,
+                                details={
+                                    "run_id": record.id,
+                                    "target": target_hint,
+                                    "profile": security_profile,
+                                },
+                            )
+                        )
+                    except RuntimeError:
+                        pass
 
                 if proxy is not None and sandbox_plan.canary_tokens:
                     proxy.canary_tokens = list(sandbox_plan.canary_tokens)
@@ -1184,6 +1201,7 @@ class RunOrchestrator:
                         redactor,
                         log_path,
                         timeout_seconds,
+                        pass_fds=(sandbox_plan.seccomp_fd,) if sandbox_plan.seccomp_fd is not None else (),
                     )
                 else:
                     exit_code = await self._run_stream(
@@ -1252,6 +1270,11 @@ class RunOrchestrator:
                 )
             final_status = "cancelled" if active.cancelled else "failed"
         finally:
+            if sandbox_plan is not None and sandbox_plan.seccomp_fd is not None:
+                try:
+                    os.close(sandbox_plan.seccomp_fd)
+                except OSError:
+                    pass
             if canary_watcher is not None:
                 canary_watcher.stop()
             if proxy is not None:
@@ -1577,6 +1600,8 @@ class RunOrchestrator:
         redactor: SecretRedactor,
         log_path: Path,
         timeout_seconds: int,
+        *,
+        pass_fds: tuple[int, ...] = (),
     ) -> int:
         master_fd, slave_fd = pty.openpty()
         # Set default terminal window size (28 rows x 110 cols)
@@ -1596,6 +1621,7 @@ class RunOrchestrator:
             stdout=slave_fd,
             stderr=slave_fd,
             start_new_session=True,
+            pass_fds=pass_fds,
         )
         os.close(slave_fd)
         active.pid = proc.pid

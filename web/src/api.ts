@@ -584,4 +584,38 @@ export const api = {
     }),
   deleteArenaMatch: (matchId: string) =>
     request<{ deleted: string }>(`/api/arena/matches/${matchId}`, { method: "DELETE" }),
+  securityPlaybooks: () =>
+    request<import("./types").SecurityPlaybookItem[]>("/api/security/playbooks"),
+  launchSecurityPlaybook: (
+    playbookId: string,
+    payload: { target_repo_id: string; allow_edits?: boolean; security_profile?: SecurityProfile }
+  ) =>
+    request<import("./types").GoalCampaignRecord>(`/api/security/playbooks/${playbookId}/launch`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  ephemeralUrlAudit: (git_url: string, ingest_sarif = true) =>
+    request<import("./types").EphemeralAuditResult>("/api/security/ephemeral-audit", {
+      method: "POST",
+      body: JSON.stringify({ git_url, ingest_sarif }),
+    }),
+  securityNotifications: () =>
+    request<import("./types").NotificationConfigResponse>("/api/security/notifications"),
+  updateSecurityNotifications: (payload: {
+    enabled: boolean;
+    webhook_url?: string;
+    format: "slack" | "discord" | "generic";
+    notify_on_canary_kill: boolean;
+    notify_on_critical_sarif: boolean;
+    notify_on_goal_approval: boolean;
+    allow_local_webhook?: boolean;
+  }) =>
+    request<import("./types").NotificationConfigResponse>("/api/security/notifications", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  testSecurityNotifications: () =>
+    request<{ sent: boolean; status_code?: number; error?: string }>("/api/security/notifications/test", {
+      method: "POST",
+    }),
 };

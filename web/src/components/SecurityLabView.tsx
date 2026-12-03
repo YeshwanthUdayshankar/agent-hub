@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
+  BookOpen,
   CheckCircle2,
   Cpu,
+  Download,
   ExternalLink,
   GitCompare,
+  Globe,
   Loader2,
   PackagePlus,
   Play,
@@ -22,12 +26,15 @@ import type {
   AgentTrialRecord,
   ArenaMatchRecord,
   BrainInfo,
+  EphemeralAuditResult,
+  NotificationConfigResponse,
   QuarantineFinding,
   RepoInfo,
   SandboxBackendPreference,
   SecurityArsenalItem,
   SecurityCapabilities,
   SecurityFindingsResponse,
+  SecurityPlaybookItem,
   SecurityProfile,
 } from "../types";
 
@@ -39,7 +46,7 @@ interface Props {
   onCatalogUpdated: () => void;
 }
 
-type LabTab = "quarantine" | "arena" | "sarif" | "arsenal";
+type LabTab = "quarantine" | "arena" | "playbooks" | "sarif" | "arsenal";
 
 function sevStyle(sev: string): string {
   if (sev === "critical") return "border-rose-600/60 bg-rose-500/20 text-rose-200";
@@ -61,7 +68,20 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   const [findingsResp, setFindingsResp] = useState<SecurityFindingsResponse | null>(null);
   const [arsenal, setArsenal] = useState<SecurityArsenalItem[]>([]);
   const [arenaMatches, setArenaMatches] = useState<ArenaMatchRecord[]>([]);
+  const [playbooks, setPlaybooks] = useState<SecurityPlaybookItem[]>([]);
+  const [notifCfg, setNotifCfg] = useState<NotificationConfigResponse | null>(null);
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
+
+  // Playbooks, Ephemeral URL Audit & Webhook Alerts state
+  const [pbRepoId, setPbRepoId] = useState<string>(repos[0]?.id || "");
+  const [ephUrl, setEphUrl] = useState("");
+  const [ephResult, setEphResult] = useState<EphemeralAuditResult | null>(null);
+  const [notifEnabled, setNotifEnabled] = useState(false);
+  const [notifUrlInput, setNotifUrlInput] = useState("");
+  const [notifFormat, setNotifFormat] = useState<"slack" | "discord" | "generic">("slack");
+  const [notifCanary, setNotifCanary] = useState(true);
+  const [notifSarif, setNotifSarif] = useState(true);
+  const [notifGoal, setNotifGoal] = useState(true);
   const [statusFilter, setStatusFilter] = useState<string>("open");
   const [sevFilter, setSevFilter] = useState<string>("all");
 
@@ -94,21 +114,33 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
 
   useEffect(() => {
     if (!arenaRepoId && repos.length > 0) setArenaRepoId(repos[0].id);
-  }, [arenaRepoId, repos]);
+    if (!pbRepoId && repos.length > 0) setPbRepoId(repos[0].id);
+  }, [arenaRepoId, pbRepoId, repos]);
 
   const loadAll = useCallback(async () => {
-    const [tr, fnd, ars, arena, caps] = await Promise.all([
+    const [tr, fnd, ars, arena, caps, pbs, ncfg] = await Promise.all([
       api.quarantineTrials().catch(() => [] as AgentTrialRecord[]),
       api.securityFindings({ status: statusFilter, severity: sevFilter }).catch(() => null),
       api.securityArsenal().catch(() => [] as SecurityArsenalItem[]),
       api.arenaMatches().catch(() => [] as ArenaMatchRecord[]),
       api.securityCapabilities().catch(() => null),
+      api.securityPlaybooks().catch(() => [] as SecurityPlaybookItem[]),
+      api.securityNotifications().catch(() => null),
     ]);
     setTrials(tr);
     setFindingsResp(fnd);
     setArsenal(ars);
     setArenaMatches(arena);
     setSecCaps(caps);
+    setPlaybooks(pbs);
+    if (ncfg) {
+      setNotifCfg(ncfg);
+      setNotifEnabled(ncfg.enabled);
+      setNotifFormat(ncfg.format);
+      setNotifCanary(ncfg.notify_on_canary_kill);
+      setNotifSarif(ncfg.notify_on_critical_sarif);
+      setNotifGoal(ncfg.notify_on_goal_approval);
+    }
   }, [statusFilter, sevFilter]);
 
   useEffect(() => {
@@ -323,6 +355,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
           [
             ["quarantine", `Agent Quarantine Lab (${trials.length})`, Shield],
             ["arena", `A/B Arena (${arenaMatches.length})`, GitCompare],
+            ["playbooks", `Playbooks & Alerts (${playbooks.length})`, BookOpen],
             ["sarif", `SARIF Findings Hub (${findingsResp?.summary.by_status.open || 0} open)`, ShieldAlert],
             ["arsenal", `Security Arsenal (${arsenal.filter((a) => a.already_installed).length}/${arsenal.length})`, PackagePlus],
           ] as const
@@ -829,7 +862,255 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
         </div>
       )}
 
-      {/* Tab 3: Unified SARIF 2.1.0 Findings Hub */}
+      {/* Tab 3: Security Playbooks, Ephemeral URL Audits & Webhook Alerts */}
+      {tab === "playbooks" && (
+        <div className="space-y-5">
+          {/* 1-Click Security Playbooks */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-white">1-Click Security Playbooks</div>
+                <p className="text-[11px] text-slate-400">
+                  Launch a pre-configured, reviewable sandboxed Goal Campaign for AppSec, PR gating, supply-chain vetting, or AI/MCP red-teaming.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400">Target Repo:</span>
+                <select
+                  value={pbRepoId}
+                  onChange={(e) => setPbRepoId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                >
+                  {repos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+              {playbooks.map((pb) => (
+                <div
+                  key={pb.id}
+                  className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white">{pb.name}</span>
+                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                        {pb.category}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">{pb.description}</p>
+                  </div>
+                  <div className="flex items-center justify-between border-t border-slate-800/80 pt-2">
+                    <span className="font-mono text-[10px] text-slate-400">{pb.security_profile}</span>
+                    <button
+                      type="button"
+                      disabled={busy || !pbRepoId}
+                      onClick={async () => {
+                        setBusy(true);
+                        setErr(null);
+                        try {
+                          const goal = await api.launchSecurityPlaybook(pb.id, { target_repo_id: pbRepoId });
+                          onOpenGoal(goal.id);
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : String(e));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                    >
+                      <Play className="h-3 w-3" /> Launch Playbook
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Ephemeral Git URL Audit + Webhook Security Alerts */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <Globe className="h-4 w-4 text-sky-400" />
+                Ephemeral Git URL Security Audit (Clone → Scan → Sign → Wipe)
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Clones any external GitHub/GitLab URL into isolated scratch with zero hooks, runs static supply-chain &amp;
+                prompt-injection vetting, produces an Ed25519 Signed Audit Bundle, and immediately deletes the clone.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={ephUrl}
+                  onChange={(e) => setEphUrl(e.target.value)}
+                  placeholder="https://github.com/org/repo.git"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !ephUrl.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      const r = await api.ephemeralUrlAudit(ephUrl.trim(), true);
+                      setEphResult(r);
+                      setMsg(`Ephemeral audit completed & wiped scratch clone for '${r.repo_name}' (Trust Score: ${r.trust_score}/100).`);
+                      await loadAll();
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                  Audit &amp; Wipe
+                </button>
+              </div>
+              {ephResult && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      {ephResult.repo_name} — Trust Score:{" "}
+                      <strong className={ephResult.trust_score >= 80 ? "text-emerald-300" : "text-rose-300"}>
+                        {ephResult.trust_score}/100
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(ephResult.signed_bundle, null, 2)], {
+                          type: "application/json",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${ephResult.audit_id}-signed-audit.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-emerald-600/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <Download className="h-3 w-3" /> Signed Ed25519 Report
+                    </button>
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    Scanned {ephResult.files_scanned} files · {ephResult.findings.length} finding(s) · Scratch clone wiped:{" "}
+                    {ephResult.cleaned_up ? "Yes ✓" : "No"}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-white">
+                  <Bell className="h-4 w-4 text-amber-400" />
+                  Slack / Discord / Webhook Security Alerts
+                </div>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifEnabled}
+                    onChange={(e) => setNotifEnabled(e.target.checked)}
+                  />
+                  Enabled
+                </label>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <select
+                  value={notifFormat}
+                  onChange={(e) => setNotifFormat(e.target.value as "slack" | "discord" | "generic")}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="slack">Slack Webhook</option>
+                  <option value="discord">Discord Webhook</option>
+                  <option value="generic">Generic JSON</option>
+                </select>
+                <input
+                  value={notifUrlInput}
+                  onChange={(e) => setNotifUrlInput(e.target.value)}
+                  placeholder={notifCfg?.has_webhook_url ? `Saved: ${notifCfg.webhook_url_masked}` : "https://hooks.slack.com/services/..."}
+                  className="sm:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                />
+              </div>
+              <div className="flex flex-wrap gap-3 text-[11px] text-slate-300">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={notifCanary} onChange={(e) => setNotifCanary(e.target.checked)} />
+                  Canary SIGKILL
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={notifSarif} onChange={(e) => setNotifSarif(e.target.checked)} />
+                  High/Critical SARIF
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={notifGoal} onChange={(e) => setNotifGoal(e.target.checked)} />
+                  Goal Approval Gates
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      await api.updateSecurityNotifications({
+                        enabled: notifEnabled,
+                        webhook_url: notifUrlInput.trim() || undefined,
+                        format: notifFormat,
+                        notify_on_canary_kill: notifCanary,
+                        notify_on_critical_sarif: notifSarif,
+                        notify_on_goal_approval: notifGoal,
+                      });
+                      setNotifUrlInput("");
+                      setMsg("Saved security alert webhook configuration (mode 0600 on disk).");
+                      await loadAll();
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-45"
+                >
+                  Save Alerts
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !notifCfg?.has_webhook_url}
+                  onClick={async () => {
+                    setBusy(true);
+                    setErr(null);
+                    setMsg(null);
+                    try {
+                      const r = await api.testSecurityNotifications();
+                      setMsg(`Test webhook delivered (HTTP ${r.status_code || 200}).`);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-45"
+                >
+                  Send Test Alert
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Unified SARIF 2.1.0 Findings Hub */}
       {tab === "sarif" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

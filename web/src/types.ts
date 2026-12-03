@@ -887,3 +887,39 @@ export interface ArenaMatchRecord {
   created_at: string;
   updated_at: string;
 }
+
+export interface SecurityPlaybookItem {
+  id: string;
+  name: string;
+  category: string;
+  allow_edits: boolean;
+  security_profile: SecurityProfile;
+  description: string;
+  goal_prompt: string;
+}
+
+export interface EphemeralAuditResult {
+  audit_id: string;
+  git_url: string;
+  repo_name: string;
+  cleaned_up: boolean;
+  files_scanned: number;
+  trust_score: number;
+  recommended_tier: string;
+  severity_counts: Record<string, number>;
+  findings: QuarantineFinding[];
+  sarif_ingested_count: number;
+  signed_bundle: Record<string, unknown>;
+}
+
+export interface NotificationConfigResponse {
+  enabled: boolean;
+  has_webhook_url: boolean;
+  webhook_url_masked: string;
+  format: "slack" | "discord" | "generic";
+  notify_on_canary_kill: boolean;
+  notify_on_critical_sarif: boolean;
+  notify_on_goal_approval: boolean;
+  allow_local_webhook: boolean;
+  config_path: string;
+}

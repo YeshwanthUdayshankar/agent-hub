@@ -1126,6 +1126,17 @@ class GoalOrchestrator:
             )
             await self._save_campaign_snapshot(campaign_id)
             self._publish_campaign(campaign_id, {"type": "status", "status": "awaiting_approval"})
+            from agent_hub.notifications import send_security_notification
+
+            asyncio.create_task(
+                send_security_notification(
+                    self.config,
+                    event_type="goal_approval",
+                    title=f"Goal Plan Ready for Approval: {campaign.title}",
+                    summary=f"{len(created)} planned step(s){install_suffix}. Review & approve in Agent Hub.",
+                    details={"campaign_id": campaign_id, "brain": plan_res.brain_used},
+                )
+            )
         except Exception as exc:
             await self.db.update_goal(
                 campaign_id,

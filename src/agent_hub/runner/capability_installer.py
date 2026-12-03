@@ -146,15 +146,95 @@ description: Audits third-party MCP server schemas and SKILL.md / AGENTS.md file
 3. Block adoption of any Critical finding until remediated or sandboxed strictly.
 """
 
+SECURITY_PATCH_ENGINEER_MD = """---
+name: Security Remediation Engineer
+description: Fixes verified vulnerabilities in isolated Git worktrees with minimal diffs, adds regression tests, and re-verifies zero findings.
+---
+
+# Security Remediation Engineer Subagent
+
+1. Reproduce or confirm the exact vulnerability from SARIF findings and source context.
+2. Apply the minimal, idiomatic fix inside an isolated Git worktree (never weaken auth or tests).
+3. Add a focused regression test proving the vulnerability stays closed.
+4. Re-run the security scanner and unit tests before declaring completion.
+"""
+
+THREAT_MODEL_ARCHITECT_MD = """---
+name: Threat Model Architect
+description: Performs STRIDE threat modeling, trust-boundary Mermaid diagrams, and attack-surface prioritization for any repository.
+---
+
+# Threat Model Architect Subagent
+
+1. Map entrypoints, trust boundaries, data stores, auth middleware, and outbound egress paths.
+2. Emit a Mermaid trust-boundary diagram and STRIDE risk matrix (Spoofing, Tampering, Repudiation, Info Disclosure, DoS, Elevation of Privilege).
+3. Prioritize top 5 mitigations by exploitability and blast radius.
+"""
+
+COMPLIANCE_EVIDENCE_WRITER_MD = """---
+name: Compliance & Audit Evidence Writer
+description: Maps Agent Hub Signed Audit Bundles, SARIF reports, SBOMs, and remediation PRs to SOC 2, ISO 27001, NIST SSDF, and EU AI Act controls.
+---
+
+# Compliance & Audit Evidence Writer Subagent
+
+1. Collect verifiable artifacts: Ed25519 Signed Audit Bundles, SARIF scan summaries, Data Shared provenance ledgers, and worktree PR links.
+2. Map evidence cleanly to SOC 2 (CC6/CC7/CC8), ISO 27001 Annex A, NIST SSDF, and EU AI Act traceability requirements.
+3. Highlight control gaps with concrete remediation tickets.
+"""
+
+OWASP_API_AUTH_SKILL_MD = """---
+name: OWASP API & Auth Security Review
+description: Focused audit of BOLA/IDOR, JWT/session handling, SSRF, CORS/CSRF, rate limiting, and SQL/command injection across backend services.
+---
+
+# OWASP API & Auth Security Review Skill
+
+1. Enumerate all HTTP/WebSocket/GraphQL routes and verify authentication + object-level authorization (BOLA/IDOR).
+2. Audit outbound HTTP clients for SSRF (private IP, loopback, metadata IP, DNS rebinding).
+3. Verify CSRF, CORS origin validation, rate limiting, and discrete `argv` subprocess calls.
+4. Report exact file/line references and concrete patch recommendations.
+"""
+
+DEPENDENCY_SUPPLY_CHAIN_SKILL_MD = """---
+name: Dependency & Supply-Chain Vetting
+description: Audits dependencies and PRs for known CVEs, typosquatting, install hooks (postinstall/setup.py), license risks, and CycloneDX SBOM generation.
+---
+
+# Dependency & Supply-Chain Vetting Skill
+
+1. Scan lockfiles and manifests with `pip-audit`, `trivy`, or `osv-scanner` for reachable CVEs.
+2. Inspect `package.json` lifecycle scripts and `setup.py` for arbitrary install-time execution.
+3. Flag unpinned/typosquatted packages and produce a concise upgrade plan.
+"""
+
+PR_SECURITY_GATE_SKILL_MD = """---
+name: PR Security Gate
+description: Fast (<60s) diff-scoped security gate on branches or PRs checking secrets, new SAST issues, risky dependencies, and dangerous permissions.
+---
+
+# PR Security Gate Skill
+
+1. Inspect `git diff` for newly introduced secrets, hardcoded tokens, `shell=True`, SQL string interpolation, or overly permissive file/network rules.
+2. Run fast SAST/secret/MCP checks scoped to changed files.
+3. Return a crisp `PASS` or `BLOCK` verdict with exact file:line comments.
+"""
+
 BUILTIN_MARKDOWN_ASSETS: dict[str, tuple[str, str]] = {
     "research-analyst-subagent": ("subagent", RESEARCH_ANALYST_SUBAGENT_MD),
     "security-auditor-skill": ("skill", SECURITY_AUDITOR_SKILL_MD),
     "agent-quarantine-evaluator": ("subagent", AGENT_QUARANTINE_EVALUATOR_MD),
     "appsec-triage-analyst": ("subagent", APPSEC_TRIAGE_ANALYST_MD),
     "ai-red-team-specialist": ("subagent", AI_RED_TEAM_SPECIALIST_MD),
+    "security-patch-engineer": ("subagent", SECURITY_PATCH_ENGINEER_MD),
+    "threat-model-architect": ("subagent", THREAT_MODEL_ARCHITECT_MD),
+    "compliance-evidence-writer": ("subagent", COMPLIANCE_EVIDENCE_WRITER_MD),
     "quarantine-new-agent-skill": ("skill", QUARANTINE_NEW_AGENT_SKILL_MD),
     "full-appsec-audit-skill": ("skill", FULL_APPSEC_AUDIT_SKILL_MD),
     "mcp-skill-audit-skill": ("skill", MCP_SKILL_AUDIT_SKILL_MD),
+    "owasp-api-and-auth-review-skill": ("skill", OWASP_API_AUTH_SKILL_MD),
+    "dependency-and-supply-chain-vetting-skill": ("skill", DEPENDENCY_SUPPLY_CHAIN_SKILL_MD),
+    "pr-security-gate-skill": ("skill", PR_SECURITY_GATE_SKILL_MD),
 }
 
 
@@ -360,6 +440,102 @@ BUILTIN_INSTALLABLE_CAPABILITIES: list[InstallableCapabilitySpec] = [
         package_name="promptfoo",
         base_args=["--version"],
         default_agent_goal="Run Promptfoo LLM security red-team evaluations and summarize injection resilience.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="gitleaks-secrets",
+        name="Gitleaks Secret Scanner",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Detects hardcoded API keys, private keys, and tokens across working trees and git history with SARIF output.",
+        tags=["security", "secrets", "sarif", "appsec", "git"],
+        binary="gitleaks",
+        package_manager="go",
+        package_name="github.com/gitleaks/gitleaks/v8@latest",
+        base_args=["detect", "--source", ".", "--no-banner"],
+        default_agent_goal="Scan repository and git history with Gitleaks and list exposed credentials with remediation steps.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="trivy-sca",
+        name="Trivy CVE, IaC & SBOM Scanner",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="All-in-one vulnerability (CVE), misconfiguration (IaC/Docker/K8s), secret, and CycloneDX SBOM scanner with SARIF output.",
+        tags=["security", "sca", "cve", "iac", "sbom", "sarif", "docker"],
+        binary="trivy",
+        package_manager="go",
+        package_name="github.com/aquasecurity/trivy/cmd/trivy@latest",
+        base_args=["fs", "--format", "sarif", "."],
+        default_agent_goal="Run Trivy filesystem scan for CVEs, secrets, and IaC issues, outputting SARIF 2.1.0.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="osv-scanner",
+        name="Google OSV-Scanner",
+        kind="cli-engine",
+        install_kind="package_cli",
+        description="Audits lockfiles across Python, Node, Go, Rust, and Java against Google's OSV advisory database (SARIF output).",
+        tags=["security", "sca", "cve", "sarif", "dependencies"],
+        binary="osv-scanner",
+        package_manager="go",
+        package_name="github.com/google/osv-scanner/v2/cmd/osv-scanner@latest",
+        base_args=["scan", "--format", "sarif", "."],
+        default_agent_goal="Scan all dependency lockfiles with OSV-Scanner and prioritize reachable CVE upgrades.",
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="security-patch-engineer",
+        name="Security Remediation Engineer",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent that patches verified SARIF vulnerabilities in isolated worktrees with regression tests.",
+        tags=["security", "appsec", "remediation", "sarif"],
+        mutates_target=True,
+    ),
+    InstallableCapabilitySpec(
+        id="threat-model-architect",
+        name="Threat Model Architect",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent generating STRIDE threat models, Mermaid trust-boundary diagrams, and prioritized mitigations.",
+        tags=["security", "appsec", "threat-model", "architecture"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="compliance-evidence-writer",
+        name="Compliance & Audit Evidence Writer",
+        kind="subagent",
+        install_kind="builtin_agent",
+        description="Specialist Subagent mapping Signed Audit Bundles, SARIF reports, and PRs to SOC 2, ISO 27001, NIST SSDF, and EU AI Act.",
+        tags=["security", "compliance", "soc2", "audit"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="owasp-api-and-auth-review-skill",
+        name="OWASP API & Auth Review",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Reusable SKILL.md checklist for auditing BOLA/IDOR, JWT/sessions, SSRF, CORS/CSRF, and injection flaws.",
+        tags=["security", "owasp", "appsec", "api", "skill"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="dependency-and-supply-chain-vetting-skill",
+        name="Dependency & Supply-Chain Vetting",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Reusable SKILL.md workflow vetting CVEs, typosquatting, npm/pip install hooks, and SBOM generation.",
+        tags=["security", "sca", "supply-chain", "skill"],
+        mutates_target=False,
+    ),
+    InstallableCapabilitySpec(
+        id="pr-security-gate-skill",
+        name="PR Security Gate",
+        kind="skill",
+        install_kind="builtin_agent",
+        description="Fast (<60s) diff-scoped SKILL.md security gate for secrets, SAST issues, and dangerous permissions on PRs.",
+        tags=["security", "appsec", "pr", "skill"],
         mutates_target=False,
     ),
 ]

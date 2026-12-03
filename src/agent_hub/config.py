@@ -49,6 +49,7 @@ class HubConfig(BaseModel):
     langfuse_base_url: str | None = None
     watch_filesystem: bool = True
     monthly_usd_budget: float | None = None
+    strict_csrf: bool = False
 
     @property
     def effective_config_path(self) -> Path:
@@ -283,6 +284,10 @@ def load_config(
             float(raw["monthly_usd_budget"])
             if raw.get("monthly_usd_budget") is not None
             else None
+        ),
+        strict_csrf=(
+            os.environ.get("AGENT_HUB_STRICT_CSRF", "").strip().lower() in ("1", "true", "yes")
+            or bool(raw.get("strict_csrf", False))
         ),
     )
     if ensure_dirs:

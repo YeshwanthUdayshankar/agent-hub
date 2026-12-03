@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import subprocess
 import sys
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -11,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
+from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.models import (
     GoalCreateRequest,
     GoalInstallRequestRecord,
@@ -19,9 +24,20 @@ from agent_hub.models import (
     SandboxBackendPreference,
     SecurityProfile,
 )
+from agent_hub.notifications import (
+    NotificationConfig,
+    NotificationFormat,
+    load_notification_config,
+    mask_webhook_url,
+    notifications_config_path,
+    save_notification_config,
+    send_security_notification,
+)
 from agent_hub.quarantine import (
     compute_static_trust_score,
+    findings_to_sarif,
     quarantine_intake_source,
+    scan_intake_directory,
     scan_text_for_risks,
 )
 from agent_hub.runner.capability_installer import (
@@ -29,6 +45,7 @@ from agent_hub.runner.capability_installer import (
     install_capability_request,
     list_installable_capabilities,
 )
+from agent_hub.runner.worktree import SAFE_GIT_BASE_FLAGS
 from agent_hub.sarif_hub import (
     ingest_sarif_payload,
     summarize_findings,
@@ -239,12 +256,28 @@ async def api_list_security_findings(
 
 @router.post("/api/security/sarif/ingest")
 async def api_ingest_sarif(request: Request, req: SarifIngestRequest) -> dict[str, Any]:
-    return await ingest_sarif_payload(
+    res = await ingest_sarif_payload(
         request.app.state.db,
         req.sarif,
         repo_name=req.repo_name,
         source_run_id=req.source_run_id,
     )
+    hi_crit = sum(
+        1
+        for f in (res.get("findings") or [])
+        if str(f.get("severity", "")).lower() in ("critical", "high")
+    )
+    if hi_crit > 0:
+        asyncio.create_task(
+            send_security_notification(
+                request.app.state.config,
+                event_type="critical_sarif",
+                title=f"{hi_crit} High/Critical SARIF Finding(s) in {req.repo_name}",
+                summary=f"Ingested {res.get('ingested_count', 0)} finding(s) into Security Lab SARIF Hub.",
+                details={"repo": req.repo_name, "high_or_critical": hi_crit},
+            )
+        )
+    return res
 
 
 @router.post("/api/security/sarif/sync-runs")
@@ -307,7 +340,21 @@ async def api_remediate_finding(request: Request, finding_id: str):
 async def api_security_arsenal(request: Request) -> list[dict[str, Any]]:
     assets = await request.app.state.db.list_assets()
     all_caps = list_installable_capabilities(assets)
-    sec_tags = {"security", "quarantine", "sast", "sca", "iac", "sarif", "mcp", "red-team", "owasp", "appsec"}
+    sec_tags = {
+        "security",
+        "quarantine",
+        "sast",
+        "sca",
+        "iac",
+        "sarif",
+        "mcp",
+        "red-team",
+        "owasp",
+        "appsec",
+        "secrets",
+        "compliance",
+        "threat-model",
+    }
     return [c for c in all_caps if sec_tags.intersection(set(c.get("tags") or []))]
 
 
@@ -428,3 +475,259 @@ async def api_pick_arena_winner(
 async def api_delete_arena_match(request: Request, match_id: str) -> dict[str, str]:
     await request.app.state.db.delete_arena_match(match_id)
     return {"deleted": match_id}
+
+
+# ---------------------------------------------------------------------------
+# Phase C+: 1-Click Security Playbooks, Ephemeral URL Audits & Webhook Alerts
+# ---------------------------------------------------------------------------
+
+SECURITY_PLAYBOOKS: list[dict[str, Any]] = [
+    {
+        "id": "full-appsec-audit",
+        "name": "Full Repo AppSec Audit",
+        "category": "AppSec",
+        "allow_edits": False,
+        "security_profile": "safe_sandbox",
+        "description": "Multi-layer SAST, secret hygiene, CVE/SCA, IaC, and MCP/Skill security audit producing prioritized SARIF & Markdown findings.",
+        "goal_prompt": (
+            "Perform a comprehensive read-only AppSec security audit on the target repository: "
+            "check for hardcoded secrets, command/SQL injection, SSRF, insecure auth/CORS/CSRF, "
+            "dependency CVEs, IaC misconfigurations, and hidden prompt-injection risks in SKILL.md/MCP configs. "
+            "Synthesize all findings by severity (Critical/High/Medium/Low) with exact file:line citations and concrete fixes."
+        ),
+    },
+    {
+        "id": "pr-security-gate",
+        "name": "Fast PR / Pre-Release Security Gate",
+        "category": "CI / PR Gate",
+        "allow_edits": False,
+        "security_profile": "airgapped",
+        "description": "Air-gapped diff-focused security review checking recent changes for leaked secrets, dangerous shell/eval calls, and permission regressions.",
+        "goal_prompt": (
+            "Run a fast diff-scoped Pre-Release Security Gate on the repository: inspect git status/recent commits, "
+            "verify zero committed secrets, zero shell=True / sh -c injections, proper path/origin validation, and clean test status. "
+            "Emit a crisp PASS or BLOCK verdict with exact file:line justification."
+        ),
+    },
+    {
+        "id": "owasp-api-auth-audit",
+        "name": "OWASP API & Auth Boundary Review",
+        "category": "API Security",
+        "allow_edits": False,
+        "security_profile": "safe_sandbox",
+        "description": "Deep audit of HTTP/WS routes for BOLA/IDOR, JWT/session flaws, SSRF, CSRF, rate limiting, and injection risks.",
+        "goal_prompt": (
+            "Audit all API endpoints, authentication/authorization middleware, and outbound HTTP/subprocess calls against "
+            "OWASP API Security Top 10 (BOLA/IDOR, broken auth, SSRF, CSRF, injection, mass assignment). "
+            "Produce a trust-boundary summary and prioritized remediation list."
+        ),
+    },
+    {
+        "id": "dependency-supply-chain-vet",
+        "name": "Dependency, CVE & Supply-Chain Vetting",
+        "category": "Supply Chain",
+        "allow_edits": False,
+        "security_profile": "safe_sandbox",
+        "description": "Inspects lockfiles, package.json lifecycle hooks, setup.py install code, and known CVEs to produce a safe upgrade plan.",
+        "goal_prompt": (
+            "Audit repository dependencies and supply-chain manifests (pyproject.toml, requirements, package.json, lockfiles, Dockerfiles) "
+            "for known CVEs, risky postinstall/setup.py hooks, unpinned versions, and suspicious external scripts. "
+            "Summarize upgrade priorities and supply-chain hardening actions."
+        ),
+    },
+    {
+        "id": "ai-mcp-red-team",
+        "name": "AI, Prompt & MCP Red-Team Audit",
+        "category": "AI Security",
+        "allow_edits": False,
+        "security_profile": "airgapped",
+        "description": "Audits LLM prompts, agent tools, SKILL.md packs, and MCP servers against OWASP LLM & Agentic Top 10 (tool poisoning, stealth Unicode, excessive agency).",
+        "goal_prompt": (
+            "Perform an OWASP LLM & Agentic Top 10 red-team audit of prompts, agent loops, SKILL.md files, and MCP tool schemas: "
+            "check for indirect prompt injection, stealth Unicode/BiDi characters, tool poisoning, unguarded tool execution, "
+            "and secret leakage into LLM context. Provide concrete hardening patches."
+        ),
+    },
+]
+
+PLAYBOOK_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in SECURITY_PLAYBOOKS}
+
+
+class PlaybookLaunchRequest(BaseModel):
+    target_repo_id: str = Field(min_length=1)
+    allow_edits: bool | None = None
+    security_profile: SecurityProfile | None = None
+
+
+class EphemeralAuditRequest(BaseModel):
+    git_url: str = Field(min_length=8)
+    ingest_sarif: bool = True
+
+
+class NotificationConfigPatchRequest(BaseModel):
+    enabled: bool = False
+    webhook_url: str | None = None  # Omit or empty to preserve existing saved URL
+    format: NotificationFormat = "slack"
+    notify_on_canary_kill: bool = True
+    notify_on_critical_sarif: bool = True
+    notify_on_goal_approval: bool = True
+    allow_local_webhook: bool = False
+
+
+@router.get("/api/security/playbooks")
+async def api_list_security_playbooks() -> list[dict[str, Any]]:
+    return list(SECURITY_PLAYBOOKS)
+
+
+@router.post("/api/security/playbooks/{playbook_id}/launch")
+async def api_launch_security_playbook(
+    request: Request, playbook_id: str, req: PlaybookLaunchRequest
+):
+    pb = PLAYBOOK_BY_ID.get(playbook_id)
+    if pb is None:
+        raise HTTPException(status_code=404, detail=f"Unknown security playbook: {playbook_id}")
+    repo = await request.app.state.db.get_repo(req.target_repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail=f"Target repository not found: {req.target_repo_id}")
+
+    goal_req = GoalCreateRequest(
+        title=f"{pb['name']} — {repo.name}"[:72],
+        goal_prompt=pb["goal_prompt"],
+        target_repo_ids=[repo.id],
+        security_profile=req.security_profile or pb["security_profile"],
+        allow_edits=pb["allow_edits"] if req.allow_edits is None else req.allow_edits,
+        auto_approve_adaptive=False,
+    )
+    return await request.app.state.goal_orchestrator.create_campaign(goal_req)
+
+
+def _run_ephemeral_git_audit_sync(cfg, git_url: str) -> dict[str, Any]:
+    ref = git_url.strip()
+    if not ref.startswith(("https://", "http://", "git@")):
+        raise ValueError("Ephemeral URL audit requires a Git URL starting with https://, http://, or git@")
+    audit_id = f"ephaudit_{uuid.uuid4().hex[:8]}"
+    tmp_root = Path(tempfile.mkdtemp(prefix="agent_hub_ephemeral_audit_"))
+    repo_dir = tmp_root / "repo"
+    try:
+        proc = subprocess.run(
+            ["git", *SAFE_GIT_BASE_FLAGS, "clone", "--depth", "1", "--", ref, str(repo_dir)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Hardened ephemeral git clone failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+            )
+        scan = scan_intake_directory(repo_dir)
+        sarif = findings_to_sarif(scan["findings"])
+        repo_label = ref.rstrip("/").split("/")[-1].removesuffix(".git") or audit_id
+        signed_bundle = build_signed_audit_bundle(
+            cfg,
+            subject_kind="ephemeral_audit",
+            subject_id=audit_id,
+            sections={
+                "source": {"git_url": ref, "repo_name": repo_label, "cleaned_up": True},
+                "summary": {
+                    "files_scanned": scan["files_scanned"],
+                    "trust_score": scan["trust_score"],
+                    "recommended_tier": scan["recommended_tier"],
+                    "severity_counts": scan["severity_counts"],
+                    "scorecard": scan["scorecard"],
+                },
+                "findings": scan["findings"],
+            },
+        )
+        return {
+            "audit_id": audit_id,
+            "git_url": ref,
+            "repo_name": repo_label,
+            "cleaned_up": True,
+            "files_scanned": scan["files_scanned"],
+            "trust_score": scan["trust_score"],
+            "recommended_tier": scan["recommended_tier"],
+            "severity_counts": scan["severity_counts"],
+            "findings": scan["findings"],
+            "sarif": sarif,
+            "signed_bundle": signed_bundle,
+        }
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+@router.post("/api/security/ephemeral-audit")
+async def api_ephemeral_url_audit(request: Request, req: EphemeralAuditRequest) -> dict[str, Any]:
+    """Clone an external Git URL into a scratch dir with hardened git flags, scan, sign Ed25519 report, and wipe."""
+    try:
+        res = await asyncio.to_thread(
+            _run_ephemeral_git_audit_sync, request.app.state.config, req.git_url
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if req.ingest_sarif and res.get("findings"):
+        ing = await ingest_sarif_payload(
+            request.app.state.db,
+            res["sarif"],
+            repo_name=res["repo_name"],
+            source_run_id=res["audit_id"],
+        )
+        res["sarif_ingested_count"] = ing.get("ingested_count", 0)
+    else:
+        res["sarif_ingested_count"] = 0
+    return res
+
+
+@router.get("/api/security/notifications")
+async def api_get_notifications(request: Request) -> dict[str, Any]:
+    cfg = request.app.state.config
+    ncfg = load_notification_config(cfg)
+    return {
+        "enabled": ncfg.enabled,
+        "has_webhook_url": bool(ncfg.webhook_url.strip()),
+        "webhook_url_masked": mask_webhook_url(ncfg.webhook_url),
+        "format": ncfg.format,
+        "notify_on_canary_kill": ncfg.notify_on_canary_kill,
+        "notify_on_critical_sarif": ncfg.notify_on_critical_sarif,
+        "notify_on_goal_approval": ncfg.notify_on_goal_approval,
+        "allow_local_webhook": ncfg.allow_local_webhook,
+        "config_path": str(notifications_config_path(cfg)),
+    }
+
+
+@router.put("/api/security/notifications")
+async def api_update_notifications(
+    request: Request, req: NotificationConfigPatchRequest
+) -> dict[str, Any]:
+    cfg = request.app.state.config
+    existing = load_notification_config(cfg)
+    eff_url = existing.webhook_url if (req.webhook_url is None or not req.webhook_url.strip()) else req.webhook_url.strip()
+    if req.enabled and not eff_url:
+        raise HTTPException(status_code=400, detail="Webhook URL is required when notifications are enabled.")
+    updated = NotificationConfig(
+        enabled=req.enabled,
+        webhook_url=eff_url,
+        format=req.format,
+        notify_on_canary_kill=req.notify_on_canary_kill,
+        notify_on_critical_sarif=req.notify_on_critical_sarif,
+        notify_on_goal_approval=req.notify_on_goal_approval,
+        allow_local_webhook=req.allow_local_webhook,
+    )
+    save_notification_config(cfg, updated)
+    return await api_get_notifications(request)
+
+
+@router.post("/api/security/notifications/test")
+async def api_test_notifications(request: Request) -> dict[str, Any]:
+    try:
+        return await send_security_notification(
+            request.app.state.config,
+            event_type="test",
+            title="Agent Hub Security Alert Test",
+            summary="Your Slack/Discord/Webhook security alerts are connected and working.",
+            details={"source": "Security Lab"},
+            force=True,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
