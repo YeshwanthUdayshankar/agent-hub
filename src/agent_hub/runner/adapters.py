@@ -289,6 +289,15 @@ def build_cli_engine_plan(
     rendered_cwd = _render_token(engine.cwd, context) if engine.cwd else str(target_path)
     engine_cwd = Path(rendered_cwd).expanduser().resolve()
 
+    extra_ro: list[Path] = []
+    if any("agent_hub." in a or "mcp_skill_auditor" in a or "web_search_agent" in a for a in argv):
+        pkg_root = Path(__file__).resolve().parents[2]
+        if pkg_root.is_dir():
+            extra_ro.append(pkg_root)
+        py_path = Path(sys.executable)
+        if (py_path.parent.parent / "pyvenv.cfg").is_file():
+            extra_ro.append(py_path.parent.parent)
+
     return ExecutionPlan(
         asset_name=engine.name,
         adapter="cli-engine",
@@ -297,6 +306,7 @@ def build_cli_engine_plan(
         command_argv=argv,
         exec_mode=exec_mode,
         isolation_mode=isolation_mode,
+        extra_ro_dirs=extra_ro,
         load_engine_dotenv=(
             req.load_engine_dotenv
             if req.load_engine_dotenv is not None

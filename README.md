@@ -235,11 +235,17 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 - **[docs/ROADMAP_AND_PENDING.md](docs/ROADMAP_AND_PENDING.md)** — v0.2.0 launch checklist, optional host/UI refinements, and deferred Team/Enterprise roadmap.
 - **[docs/MONETIZATION_AND_SELF_HOSTING.md](docs/MONETIZATION_AND_SELF_HOSTING.md)** — Self-contained wheel/Docker release guide, offline Ed25519 licensing, checkout webhook setup, Policy-as-Code reference, and Signed Audit Bundle verification.
 - **[docs/USER_JOURNEY.md](docs/USER_JOURNEY.md)** — Full visual walkthrough with screenshots of every UI flow.
-- **Dedicated Input & Output User Journeys (`docs/journeys/`):**
+- **[Dedicated Input & Output User Journeys (`docs/journeys/`)](docs/journeys/README.md):**
   - [01 — Cross-Repo Multi-Turn Skill & Context Continuity](docs/journeys/01-cross-repo-multi-turn-skill.md)
   - [02 — CLI Engine Parameters, Secret Redaction, Templates & Cron Schedules](docs/journeys/02-cli-engine-templates-and-schedules.md)
   - [03 — Failed Run Diagnostics, Stderr Highlighting & Error Filtering](docs/journeys/03-failed-run-error-diagnostics.md)
   - [04 — Cross-Repo Skill Sharing, Relationship Map & Interactive PTY](docs/journeys/04-cross-repo-sharing-and-interactive-pty.md)
+  - [05 — Zero-Trust Agent Quarantine Lab, Snippet Auditor & Safe Probe](docs/journeys/05-agent-quarantine-lab-and-safe-probe.md)
+  - [06 — Side-by-Side Multi-Agent A/B Arena](docs/journeys/06-multi-agent-ab-arena.md)
+  - [07 — 1-Click Security Playbooks, Ephemeral Git URL Audit & Webhook Alerts](docs/journeys/07-security-playbooks-ephemeral-audit-and-alerts.md)
+  - [08 — Unified SARIF 2.1.0 Findings Hub & 22-Item Security Arsenal](docs/journeys/08-sarif-findings-hub-and-security-arsenal.md)
+  - [09 — Goal Orchestrator, Formatted Report & Ed25519 Signed Audit](docs/journeys/09-goal-orchestrator-report-and-signed-audit.md)
+  - [10 — Control Plane Overview, Tier-4 MicroVM Run Modal & Policy-as-Code](docs/journeys/10-isolation-tiers-policy-as-code-and-control-plane.md)
 - **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — Complete functional, non-functional, security, and API specification.
 - **[docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md)** — `agent-hub.yaml` schema and template variable reference.
 

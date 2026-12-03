@@ -163,10 +163,16 @@ When any CLI engine or coding agent exits non-zero or hits a runtime/tool error,
 
 ## Detailed Full-Screen Input & Output Walkthroughs
 
-For dedicated step-by-step walkthroughs with full, uncropped input modals and complete output screens, see:
+For dedicated step-by-step walkthroughs with full screenshots and real captured outputs, see **[docs/journeys/README.md](journeys/README.md)**:
 1. [Cross-Repo Multi-Turn Skill & Context Continuity](journeys/01-cross-repo-multi-turn-skill.md)
 2. [CLI Engine Parameters, Secret Redaction, Templates & Cron Schedules](journeys/02-cli-engine-templates-and-schedules.md)
 3. [Failed Run Diagnostics, Stderr Highlighting & Error Filtering](journeys/03-failed-run-error-diagnostics.md)
 4. [Cross-Repo Skill Sharing, Relationship Map & Interactive PTY](journeys/04-cross-repo-sharing-and-interactive-pty.md)
+5. [Zero-Trust Agent Quarantine Lab, Snippet Auditor & Safe Probe](journeys/05-agent-quarantine-lab-and-safe-probe.md)
+6. [Side-by-Side Multi-Agent A/B Arena](journeys/06-multi-agent-ab-arena.md)
+7. [1-Click Security Playbooks, Ephemeral Git URL Audit & Webhook Alerts](journeys/07-security-playbooks-ephemeral-audit-and-alerts.md)
+8. [Unified SARIF 2.1.0 Findings Hub & 22-Item Security Arsenal](journeys/08-sarif-findings-hub-and-security-arsenal.md)
+9. [Goal Orchestrator, Formatted Report & Ed25519 Signed Audit](journeys/09-goal-orchestrator-report-and-signed-audit.md)
+10. [Control Plane Overview, Tier-4 MicroVM Run Modal & Policy-as-Code](journeys/10-isolation-tiers-policy-as-code-and-control-plane.md)
 
 
