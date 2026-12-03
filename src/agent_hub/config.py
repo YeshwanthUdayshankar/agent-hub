@@ -48,6 +48,7 @@ class HubConfig(BaseModel):
     max_concurrent_runs: int = 4
     langfuse_base_url: str | None = None
     watch_filesystem: bool = True
+    monthly_usd_budget: float | None = None
 
     @property
     def effective_config_path(self) -> Path:
@@ -84,6 +85,10 @@ class HubConfig(BaseModel):
     @property
     def user_engines_dir(self) -> Path:
         return self.config_dir / "engines"
+
+    @property
+    def license_path(self) -> Path:
+        return self.config_dir / "license.key"
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -132,6 +137,10 @@ def save_config(cfg: HubConfig) -> Path:
     if cfg.langfuse_base_url:
         existing.setdefault("langfuse_base_url", cfg.langfuse_base_url)
     existing.setdefault("watch_filesystem", cfg.watch_filesystem)
+    if cfg.monthly_usd_budget is not None:
+        existing["monthly_usd_budget"] = float(cfg.monthly_usd_budget)
+    elif "monthly_usd_budget" in existing:
+        existing.pop("monthly_usd_budget", None)
 
     target.write_text(yaml.safe_dump(existing, sort_keys=False), encoding="utf-8")
     return target
@@ -270,6 +279,11 @@ def load_config(
         max_concurrent_runs=int(raw.get("max_concurrent_runs", 4)),
         langfuse_base_url=lf_url,
         watch_filesystem=bool(raw.get("watch_filesystem", True)),
+        monthly_usd_budget=(
+            float(raw["monthly_usd_budget"])
+            if raw.get("monthly_usd_budget") is not None
+            else None
+        ),
     )
     if ensure_dirs:
         cfg.ensure_dirs()

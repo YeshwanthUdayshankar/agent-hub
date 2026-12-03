@@ -26,15 +26,20 @@ import {
   Plus,
   Power,
   Target,
+  DollarSign,
+  KeyRound,
+  Download,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
 import type {
   AssetInfo,
   AssetLinkInfo,
   BrainInfo,
+  CostAnalyticsResponse,
   EnvProfileSummary,
   GoalCampaignRecord,
   HealthStatus,
+  LicenseStatus,
   RepoInfo,
   RunRecord,
   ScheduleRecord,
@@ -81,6 +86,13 @@ export function App() {
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [brains, setBrains] = useState<BrainInfo[]>([]);
   const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
+  const [license, setLicense] = useState<LicenseStatus | null>(null);
+  const [costs, setCosts] = useState<CostAnalyticsResponse | null>(null);
+  const [licenseKeyInput, setLicenseKeyInput] = useState("");
+  const [licenseFeedback, setLicenseFeedback] = useState<string | null>(null);
+  const [licenseError, setLicenseError] = useState<string | null>(null);
+  const [budgetInput, setBudgetInput] = useState("");
+  const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
@@ -117,7 +129,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br, gl] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -128,6 +140,8 @@ export function App() {
       api.envProfiles(),
       api.brains().catch(() => ({ brains: [], recommended_brain_id: null })),
       api.goals().catch(() => [] as GoalCampaignRecord[]),
+      api.license().catch(() => null),
+      api.costAnalytics().catch(() => null),
     ]);
     setHealth(h);
     setRepos(r);
@@ -139,6 +153,11 @@ export function App() {
     setEnvProfiles(ep);
     setBrains(br.brains);
     setGoals(gl);
+    setLicense(lic);
+    setCosts(cst);
+    if (cst?.monthly_usd_budget !== undefined && cst?.monthly_usd_budget !== null) {
+      setBudgetInput(String(cst.monthly_usd_budget));
+    }
   }, []);
 
   useEffect(() => {
@@ -584,6 +603,95 @@ export function App() {
                   );
                 })}
               </div>
+
+              {/* Cost, Tokens & Local-Model Savings Strip */}
+              {costs && (
+                <div className="rounded-xl border border-slate-800 bg-slate-900/45 p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <DollarSign className="h-4 w-4 text-emerald-400" />
+                      Cost, Token Usage &amp; Local-Model Savings
+                      {license?.is_pro && (
+                        <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+                          {license.plan_label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <a
+                        href="/api/analytics/costs/export.csv"
+                        download="agent-hub-costs.csv"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800"
+                      >
+                        <Download className="h-3 w-3" /> Export CSV
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setSection("settings")}
+                        className="text-sky-400 hover:underline"
+                      >
+                        Budget &amp; Plan
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3">
+                      <div className="text-[11px] text-slate-400">This Month Spend</div>
+                      <div className="mt-0.5 text-lg font-bold text-white">
+                        ${costs.month_cost_usd.toFixed(2)}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        All-time: ${costs.total_cost_usd.toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-emerald-900/50 bg-emerald-950/20 p-3">
+                      <div className="text-[11px] text-emerald-300/90">Saved via Local Models</div>
+                      <div className="mt-0.5 text-lg font-bold text-emerald-300">
+                        ${costs.estimated_saved_usd.toFixed(2)}
+                      </div>
+                      <div className="text-[10px] text-emerald-400/75">
+                        {costs.local_tokens.toLocaleString()} local tok ($0 API cost)
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3">
+                      <div className="text-[11px] text-slate-400">Total Tokens</div>
+                      <div className="mt-0.5 text-lg font-bold text-sky-300">
+                        {costs.total_tokens.toLocaleString()}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        {costs.runs_counted} run(s) · {costs.goals_counted} goal(s)
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3">
+                      <div className="text-[11px] text-slate-400">Monthly USD Cap</div>
+                      <div className="mt-0.5 text-lg font-bold text-white">
+                        {costs.monthly_usd_budget ? `$${costs.monthly_usd_budget.toFixed(0)}` : "No cap"}
+                      </div>
+                      {costs.budget_used_pct !== null ? (
+                        <div className="mt-1">
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className={`h-full rounded-full ${
+                                costs.budget_used_pct >= 90
+                                  ? "bg-rose-500"
+                                  : costs.budget_used_pct >= 70
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-400"
+                              }`}
+                              style={{ width: `${Math.min(100, costs.budget_used_pct)}%` }}
+                            />
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {costs.budget_used_pct.toFixed(1)}% used
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-500">Configure in Runners &amp; Config</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 {/* Recent Runs */}
@@ -1749,6 +1857,132 @@ export function App() {
                   </span>
                 </div>
                 <p className="mt-1 font-mono text-slate-400">{health?.langfuse_url || "Not configured"}</p>
+              </div>
+
+              {/* Monthly USD Budget Cap */}
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <DollarSign className="h-4 w-4 text-emerald-400" />
+                    Monthly Spend Budget &amp; Cost Export
+                  </div>
+                  <a
+                    href="/api/analytics/costs/export.csv"
+                    download="agent-hub-costs.csv"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                  >
+                    <Download className="h-3.5 w-3.5" /> Export Costs (.csv)
+                  </a>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    step="5"
+                    value={budgetInput}
+                    onChange={(e) => setBudgetInput(e.target.value)}
+                    placeholder="e.g. 50 (blank = unlimited)"
+                    className="w-52 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setBudgetSavedMsg(null);
+                      const trimmed = budgetInput.trim();
+                      const val = trimmed ? Number(trimmed) : null;
+                      if (val !== null && (Number.isNaN(val) || val < 0)) return;
+                      await api.updateMonthlyBudget(val);
+                      const updatedCosts = await api.costAnalytics().catch(() => null);
+                      if (updatedCosts) setCosts(updatedCosts);
+                      setBudgetSavedMsg(val ? `Saved monthly cap: $${val.toFixed(2)}` : "Cleared monthly budget cap.");
+                    }}
+                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                  >
+                    Save Budget
+                  </button>
+                  {budgetSavedMsg && <span className="text-[11px] text-emerald-300">{budgetSavedMsg}</span>}
+                </div>
+              </div>
+
+              {/* Offline Ed25519 License & Indie Pro Activation */}
+              <div className="rounded-xl border border-violet-700/40 bg-slate-900/60 p-4 text-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <KeyRound className="h-4 w-4 text-violet-400" />
+                    License &amp; Plan (Offline Ed25519 Verification)
+                  </div>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                      license?.is_pro
+                        ? "bg-violet-500/20 text-violet-200 border border-violet-500/40"
+                        : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {license?.plan_label || "Community (MIT)"}
+                  </span>
+                </div>
+                {license?.is_pro ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-800/50 bg-violet-950/25 px-3 py-2 text-[11px] text-violet-100">
+                    <div>
+                      <div>
+                        Licensed to <strong>{license.holder_name || license.holder_email || "Pro User"}</strong>
+                        {license.holder_email ? ` (${license.holder_email})` : ""} · {license.seats} seat(s)
+                      </div>
+                      <div className="font-mono text-[10px] text-violet-300/80">
+                        ID: {license.license_id || "—"} · Expires: {license.expires_at ? new Date(license.expires_at).toLocaleDateString() : "Perpetual"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const st = await api.deactivateLicense();
+                        setLicense(st);
+                        setLicenseFeedback("License deactivated; reverted to Community (MIT).");
+                        setLicenseError(null);
+                      }}
+                      className="rounded-lg border border-rose-700/60 bg-rose-950/40 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-900/50"
+                    >
+                      Deactivate
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-400">
+                    Core local Agent Hub is free forever under MIT. Activate an offline-verifiable{" "}
+                    <code className="font-mono text-violet-300">AHPRO-...</code> key (zero phone-home required) for Indie Pro / Founding Member / Team plans.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={licenseKeyInput}
+                    onChange={(e) => setLicenseKeyInput(e.target.value)}
+                    placeholder="Paste AHPRO-... signed license key"
+                    className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-white placeholder:text-slate-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={!licenseKeyInput.trim()}
+                    onClick={async () => {
+                      setLicenseError(null);
+                      setLicenseFeedback(null);
+                      try {
+                        const st = await api.activateLicense(licenseKeyInput.trim());
+                        setLicense(st);
+                        setLicenseKeyInput("");
+                        setLicenseFeedback(`Activated ${st.plan_label} offline!`);
+                      } catch (e) {
+                        setLicenseError(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                    className="rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
+                  >
+                    Activate Key
+                  </button>
+                </div>
+                {licenseFeedback && <div className="text-[11px] text-emerald-300">{licenseFeedback}</div>}
+                {(licenseError || license?.error) && (
+                  <div className="text-[11px] text-rose-300">{licenseError || license?.error}</div>
+                )}
               </div>
             </div>
           )}

@@ -668,3 +668,74 @@ export interface WorkspaceKnowledgeRecord {
   created_at: string;
   updated_at: string;
 }
+
+export interface LicenseStatus {
+  tier: "community" | "pro" | "founding_pro" | "team" | "enterprise";
+  plan_label: string;
+  is_pro: boolean;
+  valid: boolean;
+  license_id: string | null;
+  holder_name: string | null;
+  holder_email: string | null;
+  seats: number;
+  issued_at: string | null;
+  expires_at: string | null;
+  expired: boolean;
+  features: string[];
+  license_file: string | null;
+  error: string | null;
+}
+
+export interface CostBreakdownItem {
+  label: string;
+  tokens: number;
+  cost_usd: number;
+  saved_usd: number;
+  count: number;
+}
+
+export interface GoalCostItem {
+  id: string;
+  title: string;
+  status: string;
+  tokens: number;
+  cost_usd: number;
+  saved_usd: number;
+  created_at: string;
+}
+
+export interface CostAnalyticsResponse {
+  total_tokens: number;
+  total_cost_usd: number;
+  month_tokens: number;
+  month_cost_usd: number;
+  local_tokens: number;
+  estimated_saved_usd: number;
+  monthly_usd_budget: number | null;
+  budget_used_pct: number | null;
+  runs_counted: number;
+  goals_counted: number;
+  by_repo: CostBreakdownItem[];
+  by_brain: CostBreakdownItem[];
+  top_goals: GoalCostItem[];
+}
+
+export interface CreatePrResponse {
+  dry_run: boolean;
+  provider: "github" | "gitlab" | "generic";
+  repo_name: string;
+  branch: string;
+  base_branch: string;
+  remote_url: string | null;
+  title: string;
+  body_md: string;
+  changed_files: string[];
+  gh_available: boolean;
+  glab_available: boolean;
+  committed: boolean;
+  pushed: boolean;
+  pr_url: string | null;
+  compare_url: string | null;
+  commands: string[];
+  notes: string[];
+}

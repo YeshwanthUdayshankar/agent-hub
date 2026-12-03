@@ -27,9 +27,11 @@ import {
   PackagePlus,
   XCircle,
   Globe,
+  GitPullRequest,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
 import type { GoalDetailResponse, GoalFactRecord, GoalIntentRecord, GoalTraceMatch } from "../types";
+import { CreatePrModal } from "./CreatePrModal";
 import { goalStatusLabel, goalStatusStyle } from "./GoalsView";
 
 interface Props {
@@ -209,6 +211,7 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   const [continueAllowEdits, setContinueAllowEdits] = useState<boolean>(true);
   const [pkgConfirmById, setPkgConfirmById] = useState<Record<string, string>>({});
   const [reportMode, setReportMode] = useState<"formatted" | "raw">("formatted");
+  const [prRepoId, setPrRepoId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -1434,6 +1437,13 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                   </button>
                   <button
                     disabled={busy}
+                    onClick={() => setPrRepoId(worktree_diffs.find((d) => d.has_changes)?.repo_id || worktree_diffs[0]?.repo_id || "__first__")}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-600/60 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5" /> Create Pull Request
+                  </button>
+                  <button
+                    disabled={busy}
                     onClick={() => void handleApplyWorktrees()}
                     className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
                   >
@@ -1472,6 +1482,17 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
             )}
           </div>
         </div>
+      )}
+
+      {prRepoId && (
+        <CreatePrModal
+          target={{
+            kind: "goal",
+            campaignId: goalId,
+            repoId: prRepoId === "__first__" ? undefined : prRepoId,
+          }}
+          onClose={() => setPrRepoId(null)}
+        />
       )}
     </div>
   );

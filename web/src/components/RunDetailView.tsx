@@ -30,8 +30,10 @@ import {
   ShieldCheck,
   ShieldAlert,
   Database,
+  GitPullRequest,
 } from "lucide-react";
 import { api, wsUrl } from "../api";
+import { CreatePrModal } from "./CreatePrModal";
 import type {
   ArtifactItem,
   DataSharedResponse,
@@ -267,6 +269,7 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
   const [osAudit, setOsAudit] = useState<OsAuditResponse | null>(null);
   const [liveOsEvents, setLiveOsEvents] = useState<OsAuditEvent[]>([]);
   const [includeSystemOs, setIncludeSystemOs] = useState<boolean>(false);
+  const [showPrModal, setShowPrModal] = useState<boolean>(false);
   const [dataShared, setDataShared] = useState<DataSharedResponse | null>(null);
   const [liveAssistantDraft, setLiveAssistantDraft] = useState<string>("");
   const [streamState, setStreamState] = useState<"idle" | "connecting" | "live" | "closed" | "error">("idle");
@@ -1302,7 +1305,15 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
                 <span className="font-mono text-slate-400">
                   Worktree: {run.worktree_path} ({run.worktree_branch})
                 </span>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPrModal(true)}
+                    disabled={!diffInfo?.has_changes}
+                    className="flex items-center gap-1 rounded-lg border border-sky-600/60 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5" /> Create Pull Request
+                  </button>
                   <button
                     onClick={handleApplyWorktree}
                     disabled={!diffInfo?.has_changes}
@@ -1446,6 +1457,13 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
             </pre>
           </div>
         </div>
+      )}
+
+      {showPrModal && (
+        <CreatePrModal
+          target={{ kind: "run", runId }}
+          onClose={() => setShowPrModal(false)}
+        />
       )}
     </div>
   );

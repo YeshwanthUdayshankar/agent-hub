@@ -431,4 +431,47 @@ export const api = {
     ),
   deleteWorkspaceKnowledge: (id: string) =>
     request<{ deleted: string }>(`/api/knowledge/${id}`, { method: "DELETE" }),
+  license: () => request<import("./types").LicenseStatus>("/api/license"),
+  activateLicense: (licenseKey: string) =>
+    request<import("./types").LicenseStatus>("/api/license/activate", {
+      method: "POST",
+      body: JSON.stringify({ license_key: licenseKey }),
+    }),
+  deactivateLicense: () =>
+    request<import("./types").LicenseStatus>("/api/license", { method: "DELETE" }),
+  costAnalytics: () => request<import("./types").CostAnalyticsResponse>("/api/analytics/costs"),
+  updateMonthlyBudget: (monthlyUsdBudget: number | null) =>
+    request<{ monthly_usd_budget: number | null }>("/api/analytics/budget", {
+      method: "PUT",
+      body: JSON.stringify({ monthly_usd_budget: monthlyUsdBudget }),
+    }),
+  createRunPr: (
+    runId: string,
+    payload: {
+      title?: string;
+      body_md?: string;
+      base_branch?: string;
+      draft?: boolean;
+      dry_run?: boolean;
+    }
+  ) =>
+    request<import("./types").CreatePrResponse>(`/api/runs/${runId}/pr`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createGoalPr: (
+    campaignId: string,
+    payload: {
+      repo_id?: string;
+      title?: string;
+      body_md?: string;
+      base_branch?: string;
+      draft?: boolean;
+      dry_run?: boolean;
+    }
+  ) =>
+    request<import("./types").CreatePrResponse>(`/api/goals/${campaignId}/worktree/pr`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };
