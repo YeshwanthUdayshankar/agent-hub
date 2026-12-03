@@ -117,6 +117,7 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   const [candABrain, setCandABrain] = useState<string>(readyBrains[0]?.id || "cli:claude");
   const [candBBrain, setCandBBrain] = useState<string>(readyBrains[1]?.id || readyBrains[0]?.id || "api:ollama");
   const [expandedDiffRunId, setExpandedDiffRunId] = useState<string | null>(null);
+  const [compareMatchMode, setCompareMatchMode] = useState<Record<string, "none" | "diff" | "output">>({});
 
   useEffect(() => {
     if (!arenaRepoId && repos.length > 0) setArenaRepoId(repos[0].id);
@@ -808,6 +809,16 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
               />
             </div>
 
+            {arenaSecProfile === "safe_sandbox" && (candABrain === "cli:agy" || candBBrain === "cli:agy") && (
+              <div className="rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                <strong>Tip:</strong> <code className="font-mono">cli:agy</code> uses your host OS keyring for OAuth, which{" "}
+                <code className="font-mono">Safe Sandbox</code> isolates. Switch <strong>Profile</strong> to{" "}
+                <strong>Monitored</strong> when testing <code className="font-mono">cli:agy</code>, or compare{" "}
+                <code className="font-mono">cli:claude</code> / <code className="font-mono">cli:gemini</code> /{" "}
+                <code className="font-mono">api:ollama</code> in <code className="font-mono">Safe Sandbox</code>.
+              </div>
+            )}
+
             <button
               type="button"
               disabled={busy || !arenaPrompt.trim() || !arenaRepoId}
@@ -825,7 +836,31 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 No A/B Arena matches yet. Pick two candidate agents above to compare them side-by-side in isolated worktrees.
               </div>
             ) : (
-              arenaMatches.map((m) => (
+              arenaMatches.map((m) => {
+                const mode = compareMatchMode[m.id] || "none";
+                const a = m.entries[0];
+                const b = m.entries[1];
+                const hasPair = Boolean(a && b);
+                const aDur = a?.duration_seconds ?? null;
+                const bDur = b?.duration_seconds ?? null;
+                const speedRatio =
+                  aDur && bDur && aDur > 0 && bDur > 0
+                    ? Math.max(aDur, bDur) / Math.min(aDur, bDur)
+                    : null;
+                const aTok = a?.total_tokens || 0;
+                const bTok = b?.total_tokens || 0;
+                const aCost = a?.cost_usd || 0;
+                const bCost = b?.cost_usd || 0;
+                const aFiles = a?.diff_stats?.files_changed || 0;
+                const bFiles = b?.diff_stats?.files_changed || 0;
+                const aAlerts = a?.security_posture?.alerts_total || 0;
+                const bAlerts = b?.security_posture?.alerts_total || 0;
+                const aWrites = a?.security_posture?.files_written || 0;
+                const bWrites = b?.security_posture?.files_written || 0;
+                const aNet = a?.security_posture?.network_allowed || 0;
+                const bNet = b?.security_posture?.network_allowed || 0;
+
+                return (
                 <div key={m.id} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -842,18 +877,205 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                       </div>
                       <p className="mt-1 text-[11px] text-slate-300">{m.prompt}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.deleteArenaMatch(m.id);
-                        await loadAll();
-                      }}
-                      className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
-                      title="Delete Arena match"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {hasPair && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCompareMatchMode((prev) => ({
+                                ...prev,
+                                [m.id]: mode === "diff" ? "none" : "diff",
+                              }))
+                            }
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                              mode === "diff"
+                                ? "border-sky-500 bg-sky-500/20 text-sky-200"
+                                : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                            }`}
+                          >
+                            Compare Diffs
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCompareMatchMode((prev) => ({
+                                ...prev,
+                                [m.id]: mode === "output" ? "none" : "output",
+                              }))
+                            }
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                              mode === "output"
+                                ? "border-violet-500 bg-violet-500/20 text-violet-200"
+                                : "border-slate-700 text-slate-300 hover:bg-slate-800"
+                            }`}
+                          >
+                            Compare Output
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteArenaMatch(m.id);
+                          await loadAll();
+                        }}
+                        className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                        title="Delete Arena match"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Highlighted Side-by-Side Delta Comparison Matrix */}
+                  {hasPair && m.all_finished && (
+                    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/75">
+                      <table className="w-full text-left text-[11px]">
+                        <thead>
+                          <tr className="border-b border-slate-800 bg-slate-900/70 text-slate-400">
+                            <th className="px-3 py-2 font-medium">Dimension</th>
+                            <th className="px-3 py-2 font-semibold text-white">{a.label}</th>
+                            <th className="px-3 py-2 font-semibold text-white">{b.label}</th>
+                            <th className="px-3 py-2 font-medium text-sky-300">Key Difference</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70 font-mono text-[11px]">
+                          <tr>
+                            <td className="px-3 py-2 font-sans text-slate-400">Code Deliverable</td>
+                            <td className={`px-3 py-2 ${aFiles > bFiles ? "text-emerald-300 font-semibold" : aFiles === 0 ? "text-amber-300" : "text-slate-200"}`}>
+                              {aFiles > 0 ? `${aFiles} file(s) (+${a.diff_stats?.insertions || 0}/-${a.diff_stats?.deletions || 0})` : "No file edits"}
+                            </td>
+                            <td className={`px-3 py-2 ${bFiles > aFiles ? "text-emerald-300 font-semibold" : bFiles === 0 ? "text-amber-300" : "text-slate-200"}`}>
+                              {bFiles > 0 ? `${bFiles} file(s) (+${b.diff_stats?.insertions || 0}/-${b.diff_stats?.deletions || 0})` : "No file edits"}
+                            </td>
+                            <td className="px-3 py-2 font-sans text-slate-300">
+                              {aFiles !== bFiles ? (
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-200">
+                                  Only {aFiles > bFiles ? a.label : b.label} produced repo edits
+                                </span>
+                              ) : aFiles > 0 ? (
+                                "Both edited files — click Compare Diffs"
+                              ) : (
+                                "Neither edited files (text-only response)"
+                              )}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-sans text-slate-400">Latency</td>
+                            <td className={`px-3 py-2 ${aDur !== null && bDur !== null && aDur < bDur ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {aDur !== null ? `${aDur}s` : "—"}
+                            </td>
+                            <td className={`px-3 py-2 ${aDur !== null && bDur !== null && bDur < aDur ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {bDur !== null ? `${bDur}s` : "—"}
+                            </td>
+                            <td className="px-3 py-2 font-sans text-slate-300">
+                              {speedRatio && speedRatio >= 1.25 && aDur !== null && bDur !== null ? (
+                                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-200">
+                                  {aDur < bDur ? a.label : b.label} is {speedRatio.toFixed(1)}× faster
+                                </span>
+                              ) : (
+                                "Similar latency"
+                              )}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-sans text-slate-400">Tokens &amp; Cost</td>
+                            <td className={`px-3 py-2 ${aCost < bCost ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {aTok.toLocaleString()} tok · ${aCost.toFixed(4)}
+                            </td>
+                            <td className={`px-3 py-2 ${bCost < aCost ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {bTok.toLocaleString()} tok · ${bCost.toFixed(4)}
+                            </td>
+                            <td className="px-3 py-2 font-sans text-slate-300">
+                              {aCost !== bCost ? (
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-200">
+                                  {aCost < bCost ? a.label : b.label} saved ${Math.abs(aCost - bCost).toFixed(4)}
+                                  {(aCost === 0 || bCost === 0) ? " (Free local)" : ""}
+                                </span>
+                              ) : (
+                                "Equal cost"
+                              )}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td className="px-3 py-2 font-sans text-slate-400">OS Footprint &amp; Risk</td>
+                            <td className={`px-3 py-2 ${aAlerts > 25 || aWrites > 50 ? "text-amber-300" : aAlerts < bAlerts ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {aAlerts} alerts · {aWrites} writes · {aNet} net
+                            </td>
+                            <td className={`px-3 py-2 ${bAlerts > 25 || bWrites > 50 ? "text-amber-300" : bAlerts < aAlerts ? "text-emerald-300 font-semibold" : "text-slate-200"}`}>
+                              {bAlerts} alerts · {bWrites} writes · {bNet} net
+                            </td>
+                            <td className="px-3 py-2 font-sans text-slate-300">
+                              {Math.abs(aAlerts - bAlerts) >= 5 || Math.abs(aWrites - bWrites) >= 20 ? (
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-200">
+                                  {aAlerts + aWrites < bAlerts + bWrites ? a.label : b.label} had a much smaller OS footprint
+                                </span>
+                              ) : (
+                                "Comparable OS footprint"
+                              )}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Side-by-Side Diff or Output Comparison Panel */}
+                  {hasPair && mode !== "none" && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {[a, b].map((cand) => {
+                        const rawText =
+                          mode === "diff"
+                            ? cand.diff_stats?.diff_preview || ""
+                            : cand.output_preview || "";
+                        return (
+                          <div key={cand.run_id} className="rounded-lg border border-slate-800 bg-slate-950 p-3 space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-white">
+                              <span>
+                                {cand.label} — {mode === "diff" ? "Worktree Diff" : "Output Tail"}
+                              </span>
+                              {mode === "diff" && (
+                                <span className="font-mono text-[10px] text-sky-300">
+                                  {cand.diff_stats?.files_changed || 0} files (+{cand.diff_stats?.insertions || 0}/-{cand.diff_stats?.deletions || 0})
+                                </span>
+                              )}
+                            </div>
+                            {!rawText.trim() ? (
+                              <div className="rounded border border-dashed border-slate-800 px-3 py-4 text-center text-[11px] text-slate-500">
+                                {mode === "diff"
+                                  ? "No repository file changes produced by this candidate."
+                                  : "No captured output."}
+                              </div>
+                            ) : mode === "diff" ? (
+                              <pre className="max-h-64 overflow-auto rounded bg-slate-900/80 p-2 font-mono text-[10px] leading-relaxed">
+                                {rawText.split("\n").map((ln, idx) => (
+                                  <div
+                                    key={idx}
+                                    className={
+                                      ln.startsWith("+") && !ln.startsWith("+++")
+                                        ? "bg-emerald-500/15 text-emerald-200"
+                                        : ln.startsWith("-") && !ln.startsWith("---")
+                                        ? "bg-rose-500/15 text-rose-200"
+                                        : ln.startsWith("@@") || ln.startsWith("diff --git")
+                                        ? "text-sky-300 font-semibold"
+                                        : "text-slate-300"
+                                    }
+                                  >
+                                    {ln || " "}
+                                  </div>
+                                ))}
+                              </pre>
+                            ) : (
+                              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-900/80 p-2 font-mono text-[10px] text-slate-300">
+                                {rawText}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     {m.entries.map((ent) => {
@@ -1012,7 +1234,8 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                     })}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
