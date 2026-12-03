@@ -14,9 +14,34 @@ class WorktreeError(RuntimeError):
     """Raised when git worktree setup, diff, or apply fails."""
 
 
-def _git(cwd: Path, args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+SAFE_GIT_BASE_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.ext.allow=never",
+)
+SAFE_GIT_NO_NET_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.sshCommand=/bin/false",
+    "-c",
+    "credential.helper=",
+)
+
+
+def _git(
+    cwd: Path,
+    args: list[str],
+    *,
+    check: bool = True,
+    allow_network_auth: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    flags = list(SAFE_GIT_BASE_FLAGS)
+    if not allow_network_auth:
+        flags.extend(SAFE_GIT_NO_NET_FLAGS)
     proc = subprocess.run(
-        ["git", "-C", str(cwd), *args],
+        ["git", *flags, "-C", str(cwd), *args],
         capture_output=True,
         text=True,
         check=False,

@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
+import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+# Cloud LLM endpoints ONLY — never blanket 127.0.0.1/localhost (prevents loopback SSRF to
+# Agent Hub's own API, host Postgres/Redis/SSH/Docker). Local endpoints like Ollama are
+# added explicitly with exact `host:port` (e.g. `127.0.0.1:11434`) only when selected.
 DEFAULT_LLM_ALLOWLIST: list[str] = [
     "api.anthropic.com",
     "*.anthropic.com",
@@ -18,28 +23,80 @@ DEFAULT_LLM_ALLOWLIST: list[str] = [
     "api.openai.com",
     "*.openai.com",
     "openrouter.ai",
-    "127.0.0.1",
-    "localhost",
 ]
 
+LOOPBACK_HOSTS: set[str] = {"127.0.0.1", "localhost", "::1"}
 
-def host_matches_allowlist(host: str, allowlist: list[str]) -> bool:
+
+def _split_pattern_host_port(pattern: str) -> tuple[str, int | None]:
+    p = pattern.strip().lower()
+    if not p:
+        return "", None
+    if p.startswith("[") and "]" in p:
+        host_part, rest = p[1:].split("]", 1)
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host_part, int(rest[1:])
+        return host_part, None
+    if ":" in p and p.count(":") == 1:
+        h, ps = p.rsplit(":", 1)
+        if ps.isdigit():
+            return h.strip(), int(ps)
+    return p, None
+
+
+def host_matches_allowlist(
+    host: str, allowlist: list[str], port: int | None = None
+) -> bool:
     h = host.strip().lower().strip("[]")
     if not h:
         return False
     for pattern in allowlist:
-        p = pattern.strip().lower()
-        if not p:
+        p_host, p_port = _split_pattern_host_port(pattern)
+        if not p_host:
             continue
-        if p == "*":
+        if p_port is not None and port is not None and p_port != port:
+            continue
+        if p_host == "*":
             return True
-        if p.startswith("*."):
-            suffix = p[1:]  # ".example.com"
-            if h.endswith(suffix) or h == p[2:]:
+        if p_host.startswith("*."):
+            suffix = p_host[1:]  # ".example.com"
+            if h.endswith(suffix) or h == p_host[2:]:
                 return True
-        elif h == p:
+        elif h == p_host:
             return True
     return False
+
+
+def _is_explicitly_named_host(host: str, allowlist: list[str], port: int | None = None) -> bool:
+    """Return True if `host` (e.g. 127.0.0.1 or localhost) is explicitly named in `allowlist` (not via `*`)."""
+    h = host.strip().lower().strip("[]")
+    for pattern in allowlist:
+        p_host, p_port = _split_pattern_host_port(pattern)
+        if not p_host or p_host == "*" or p_host.startswith("*."):
+            continue
+        if p_port is not None and port is not None and p_port != port:
+            continue
+        if h == p_host:
+            return True
+    return False
+
+
+def _is_restricted_ip(ip_str: str) -> tuple[bool, bool]:
+    """Return `(is_restricted, is_loopback)` for an IPv4/IPv6 address."""
+    try:
+        ip = ipaddress.ip_address(ip_str.strip("[]"))
+    except ValueError:
+        return False, False
+    is_loop = ip.is_loopback
+    is_restricted = (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+    return is_restricted, is_loop
 
 
 @dataclass
@@ -83,14 +140,72 @@ class EgressAllowlistProxy:
         enforce_allowlist: bool = True,
         unix_socket_path: Path | None = None,
         on_event: Callable[[ProxyEvent], None] | None = None,
+        blocked_loopback_ports: set[int] | None = None,
+        canary_tokens: list[str] | None = None,
+        on_canary_triggered: Callable[[str], None] | None = None,
     ) -> None:
         self.allowlist = list(allowlist) if allowlist is not None else list(DEFAULT_LLM_ALLOWLIST)
         self.enforce_allowlist = enforce_allowlist
         self.unix_socket_path = unix_socket_path
         self.on_event = on_event
+        self.blocked_loopback_ports: set[int] = set(blocked_loopback_ports or {8765})
+        self.canary_tokens: list[str] = [t for t in (canary_tokens or []) if t]
+        self.on_canary_triggered = on_canary_triggered
         self._server: asyncio.AbstractServer | None = None
         self.listen_port: int | None = None
         self.events: list[ProxyEvent] = []
+
+    def _check_canary_exfil(self, text_or_bytes: bytes | str, context: str) -> str | None:
+        if not self.canary_tokens:
+            return None
+        haystack = (
+            text_or_bytes.decode("latin-1", errors="ignore")
+            if isinstance(text_or_bytes, bytes)
+            else text_or_bytes
+        )
+        for tok in self.canary_tokens:
+            if tok in haystack:
+                reason = f"HONEYPOT CANARY EXFILTRATION BLOCKED in {context}"
+                if self.on_canary_triggered is not None:
+                    try:
+                        self.on_canary_triggered(reason)
+                    except Exception:
+                        pass
+                return reason
+        return None
+
+    async def _validate_target(self, host: str, port: int) -> str | None:
+        """Return a block reason string if `(host, port)` violates allowlist, control-port, or anti-SSRF rules."""
+        h_clean = host.strip().lower().strip("[]")
+        if not h_clean:
+            return "Empty target hostname"
+
+        # 1. Always hard-block Agent Hub's own control plane / restricted loopback ports
+        if h_clean in LOOPBACK_HOSTS and port in self.blocked_loopback_ports:
+            return f"Loopback SSRF blocked: port {port} on '{h_clean}' is a protected control-plane port"
+
+        # 2. Allowlist check (supports exact `host:port` rules)
+        if self.enforce_allowlist and not host_matches_allowlist(h_clean, self.allowlist, port=port):
+            return f"Domain '{h_clean}:{port}' is not in the sandbox network allowlist"
+
+        # 3. Post-DNS anti-rebinding / private & metadata IP SSRF guard
+        explicit_named = _is_explicitly_named_host(h_clean, self.allowlist, port=port)
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(h_clean, port, type=socket.SOCK_STREAM), timeout=5.0
+            )
+        except Exception:
+            return None  # Let upstream connect handle normal DNS errors
+
+        for info in infos:
+            ip_str = str(info[4][0])
+            is_restricted, is_loop = _is_restricted_ip(ip_str)
+            if is_loop and port in self.blocked_loopback_ports:
+                return f"DNS rebinding / loopback SSRF blocked: '{h_clean}' resolved to protected {ip_str}:{port}"
+            if is_restricted and not explicit_named:
+                return f"SSRF / DNS rebinding blocked: '{h_clean}' resolved to private/metadata IP {ip_str}"
+        return None
 
     async def start(self) -> None:
         if self.unix_socket_path is not None:
@@ -186,11 +301,11 @@ class EgressAllowlistProxy:
         else:
             host, port = target, 443
 
-        allowed = (not self.enforce_allowlist) or host_matches_allowlist(host, self.allowlist)
-        if not allowed:
-            reason = f"Domain '{host}' is not in the sandbox network allowlist"
+        canary_reason = self._check_canary_exfil(target, f"CONNECT {host}:{port}")
+        block_reason = canary_reason or await self._validate_target(host, port)
+        if block_reason:
             client_writer.write(
-                f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{reason}\n".encode()
+                f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{block_reason}\n".encode()
             )
             await client_writer.drain()
             self._record(
@@ -203,7 +318,7 @@ class EgressAllowlistProxy:
                     status_code=403,
                     bytes_sent=0,
                     bytes_received=0,
-                    reason=reason,
+                    reason=block_reason,
                 )
             )
             return
@@ -328,11 +443,20 @@ class EgressAllowlistProxy:
             else:
                 host = hval
 
-        allowed = (not self.enforce_allowlist) or host_matches_allowlist(host, self.allowlist)
-        if not allowed:
-            reason = f"Domain '{host}' is not in the sandbox network allowlist"
+        body = b""
+        content_len = int(headers_dict.get("content-length", "0") or "0")
+        if content_len > 0:
+            body = await asyncio.wait_for(client_reader.readexactly(content_len), timeout=15.0)
+
+        canary_reason = (
+            self._check_canary_exfil(target, f"{method} {host}:{port}{rel_path}")
+            or self._check_canary_exfil("\r\n".join(filtered_headers), f"{method} headers -> {host}")
+            or self._check_canary_exfil(body, f"{method} body -> {host}:{port}{rel_path}")
+        )
+        block_reason = canary_reason or await self._validate_target(host, port)
+        if block_reason:
             client_writer.write(
-                f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{reason}\n".encode()
+                f"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{block_reason}\n".encode()
             )
             await client_writer.drain()
             self._record(
@@ -345,15 +469,10 @@ class EgressAllowlistProxy:
                     status_code=403,
                     bytes_sent=0,
                     bytes_received=0,
-                    reason=reason,
+                    reason=block_reason,
                 )
             )
             return
-
-        body = b""
-        content_len = int(headers_dict.get("content-length", "0") or "0")
-        if content_len > 0:
-            body = await asyncio.wait_for(client_reader.readexactly(content_len), timeout=15.0)
 
         try:
             up_reader, up_writer = await asyncio.wait_for(

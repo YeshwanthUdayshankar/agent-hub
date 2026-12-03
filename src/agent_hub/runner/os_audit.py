@@ -170,6 +170,25 @@ class OsAuditCollector:
         self._seq += 1
         return val
 
+    def record_security_kill(self, reason: str, target: str) -> OsAuditEvent:
+        """Record a CRITICAL kill-switch event (e.g. Honeypot Canary read or exfiltration)."""
+        return self._append_event(
+            OsAuditEvent(
+                seq=self._next_seq(),
+                ts=utc_now_iso(),
+                pid=None,
+                category="blocked",
+                action="kill_switch",
+                target=self.redactor.redact(target),
+                detail=self.redactor.redact(reason),
+                scope="sensitive",
+                verdict="blocked",
+                severity="high",
+                is_system_noise=False,
+                alert_reason=reason,
+            )
+        )
+
     def ingest_proxy_event(self, pev: ProxyEvent) -> OsAuditEvent:
         is_blocked = pev.verdict == "blocked"
         sev = "high" if is_blocked else ("warning" if pev.bytes_sent > 512_000 else "info")

@@ -215,7 +215,13 @@ def detect_brains(
         found_in_profile = next((k for k in env_vars if k in profile_keys), None)
         api_key_req = bool(pdef.get("api_key_required", True))
         base_url = str(pdef["base_url"])
+        parsed_base = urlparse(base_url)
         host = _host_from_url(base_url)
+        api_host_spec = (
+            f"{host}:{parsed_base.port}"
+            if (host and parsed_base.port and parsed_base.port not in (80, 443))
+            else host
+        )
 
         if found_in_env:
             avail = True
@@ -254,7 +260,7 @@ def detect_brains(
                 models=list(pdef.get("models") or []),
                 base_url=base_url,
                 env_var=active_env,
-                api_host=host,
+                api_host=api_host_spec,
             )
         )
 
@@ -276,7 +282,7 @@ def detect_brains(
             models=ol_models or ["qwen2.5-coder:latest", "llama3.1:latest"],
             base_url=f"http://{ol_host}:{ol_port}/v1/chat/completions",
             env_var=None,
-            api_host=ol_host,
+            api_host=f"{ol_host}:{ol_port}",
         )
     )
 

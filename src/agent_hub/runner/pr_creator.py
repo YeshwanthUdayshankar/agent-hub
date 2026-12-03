@@ -227,7 +227,7 @@ def create_or_preview_worktree_pr(
         committed = True
 
     # 2. Push isolated worktree branch to origin
-    _git(worktree_path, ["push", "-u", "origin", branch])
+    _git(worktree_path, ["push", "-u", "origin", branch], allow_network_auth=True)
     pushed = True
 
     # 3. Create PR via gh / glab CLI if available

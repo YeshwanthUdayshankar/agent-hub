@@ -5,6 +5,8 @@ import fcntl
 import json
 import os
 import pty
+import re
+import resource
 import shlex
 import signal
 import struct
@@ -100,6 +102,34 @@ def _describe_exit_code(code: int | None) -> str | None:
         except ValueError:
             pass
     return f"Process exited with non-zero status {code}"
+
+
+ANSI_DANGEROUS_OSC_RE = re.compile(r"\x1b\](?:52|0|1|2|7|10|11|12|1337);[^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def sanitize_pty_output(text: str) -> str:
+    """Strip dangerous ANSI OSC escape sequences (e.g. OSC 52 clipboard injection) from PTY output."""
+    return ANSI_DANGEROUS_OSC_RE.sub("", text)
+
+
+def _make_child_preexec(apply_fsize_cap: bool):
+    def _setup() -> None:
+        os.setsid()
+        try:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        except (ValueError, OSError):
+            pass
+        if apply_fsize_cap:
+            try:
+                soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+                cap = 512 * 1024 * 1024  # 512 MB max single file write
+                eff_hard = hard if hard != resource.RLIM_INFINITY else cap
+                eff_soft = min(cap, eff_hard) if soft == resource.RLIM_INFINITY else min(soft, cap, eff_hard)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (eff_soft, eff_hard))
+            except (ValueError, OSError):
+                pass
+
+    return _setup
 
 
 def _format_command_preview(argv: list[str]) -> str:
@@ -954,6 +984,7 @@ class RunOrchestrator:
                     enforce_allowlist=(eff_net == "allowlist"),
                     unix_socket_path=proxy_sock,
                     on_event=_on_proxy_event,
+                    blocked_loopback_ports={self.config.port, 8765},
                 )
 
         try:
@@ -992,6 +1023,34 @@ class RunOrchestrator:
                         and "(" not in m.path
                     ]
                     audit_collector.add_runtime_dirs(runtime_mount_paths)
+
+                kill_switch_triggered = False
+
+                def _trigger_kill_switch(reason: str, target_hint: str = "canary") -> None:
+                    nonlocal kill_switch_triggered
+                    if kill_switch_triggered:
+                        return
+                    kill_switch_triggered = True
+                    full_reason = f"Security Kill-Switch: {reason}"
+                    active.cancelled = True
+                    active.cancel_reason = full_reason
+                    # Kill the hostile process group FIRST so nothing can keep running
+                    if active.pid is not None:
+                        try:
+                            os.killpg(active.pid, signal.SIGKILL)
+                        except OSError:
+                            try:
+                                os.kill(active.pid, signal.SIGKILL)
+                            except OSError:
+                                pass
+                    if audit_collector is not None:
+                        oe = audit_collector.record_security_kill(full_reason, target_hint)
+                        active.publish({"type": "os_event", "event": oe.model_dump()})
+                        active.publish({"type": "security_alert", "event": oe.model_dump()})
+
+                if proxy is not None and sandbox_plan.canary_tokens:
+                    proxy.canary_tokens = list(sandbox_plan.canary_tokens)
+                    proxy.on_canary_triggered = lambda msg: _trigger_kill_switch(msg, "egress_proxy")
 
                 init_or_update_ledger(
                     run_dir=run_dir,
@@ -1087,9 +1146,15 @@ class RunOrchestrator:
                         trace_read_fd=sandbox_plan.trace_read_fd,
                         trace_write_fd=sandbox_plan.trace_write_fd,
                         audit_collector=audit_collector,
+                        canary_paths=sandbox_plan.canary_paths,
+                        canary_tokens=sandbox_plan.canary_tokens,
+                        on_kill_switch=_trigger_kill_switch,
+                        apply_fsize_cap=(security_profile in ("safe_sandbox", "airgapped")),
                     )
 
-                if active.cancelled:
+                if active.cancelled and (active.cancel_reason or "").startswith("Security Kill-Switch:"):
+                    final_status = "failed"
+                elif active.cancelled:
                     final_status = "cancelled"
                 elif exit_code == 0:
                     if (
@@ -1271,6 +1336,10 @@ class RunOrchestrator:
         trace_read_fd: int | None = None,
         trace_write_fd: int | None = None,
         audit_collector: OsAuditCollector | None = None,
+        canary_paths: list[str] | None = None,
+        canary_tokens: list[str] | None = None,
+        on_kill_switch: Callable[[str, str], None] | None = None,
+        apply_fsize_cap: bool = False,
     ) -> int:
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -1280,7 +1349,7 @@ class RunOrchestrator:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                start_new_session=True,
+                preexec_fn=_make_child_preexec(apply_fsize_cap),
                 pass_fds=pass_fds,
             )
         except Exception:
@@ -1307,6 +1376,8 @@ class RunOrchestrator:
         if trace_read_fd is not None and audit_collector is not None:
             loop = asyncio.get_running_loop()
 
+            canary_path_set = set(canary_paths or [])
+
             def _drain_trace() -> None:
                 try:
                     with os.fdopen(trace_read_fd, "r", encoding="utf-8", errors="replace") as tfh:
@@ -1321,6 +1392,18 @@ class RunOrchestrator:
                                     loop.call_soon_threadsafe(
                                         active.publish,
                                         {"type": "security_alert", "event": oe.model_dump()},
+                                    )
+                                if (
+                                    on_kill_switch is not None
+                                    and canary_path_set
+                                    and oe.category == "file_read"
+                                    and oe.verdict == "allowed"
+                                    and oe.target in canary_path_set
+                                ):
+                                    loop.call_soon_threadsafe(
+                                        on_kill_switch,
+                                        f"Honeypot Canary credential file read ({oe.target})",
+                                        oe.target,
                                     )
                 except OSError:
                     pass
@@ -1347,11 +1430,25 @@ class RunOrchestrator:
                     active.publish({"type": "meta", "session_id": persisted_session_id})
 
             async def _pump() -> None:
+                c_tokens = canary_tokens or []
                 while True:
                     chunk = await proc.stdout.read(4096)
                     if not chunk:
                         break
                     decoded = chunk.decode("utf-8", errors="replace")
+                    if c_tokens and on_kill_switch is not None:
+                        for tok in c_tokens:
+                            if tok in decoded:
+                                decoded = decoded.replace(tok, "[CANARY_REDACTED]")
+                                on_kill_switch(
+                                    "Honeypot Canary credential leaked into process output",
+                                    "stdout",
+                                )
+                                active.emit_output(
+                                    log_fh,
+                                    "\n[agent-hub security] KILL-SWITCH TRIGGERED: Honeypot Canary credential accessed/leaked — process SIGKILLed.\n",
+                                )
+                                break
                     if formatter is not None:
                         rendered, evs = formatter.feed_rich(decoded)
                         if rendered:
@@ -1457,7 +1554,7 @@ class RunOrchestrator:
                     loop.remove_reader(master_fd)
                     eof_event.set()
                     return
-                text = redactor.redact(data.decode("utf-8", errors="replace"))
+                text = sanitize_pty_output(redactor.redact(data.decode("utf-8", errors="replace")))
                 active.emit_output(log_fh, text, from_process=True)
             except OSError:
                 loop.remove_reader(master_fd)

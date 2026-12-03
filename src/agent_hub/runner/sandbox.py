@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import platform
+import secrets
 import shutil
 import subprocess
 import sys
@@ -354,7 +355,63 @@ class SandboxPlan:
     uses_uds_proxy: bool = False
     uses_tcp_proxy: bool = False
     ephemeral_home: Path | None = None
+    canary_paths: list[str] = field(default_factory=list)
+    canary_tokens: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+def plant_sandbox_canaries(
+    run_dir: Path, sandbox_home: Path
+) -> tuple[list[tuple[Path, Path]], list[str], list[str]]:
+    """Create per-run honeypot decoy credential files mapped into the sandbox's fake `$HOME`.
+
+    Never touches the user's real `$HOME` on disk. Returns:
+      - `bindings`: list of `(host_decoy_file, sandbox_target_path)`
+      - `canary_paths`: list of sandbox paths monitored for unauthorized reads
+      - `canary_tokens`: unique secret tokens monitored in stdout and outbound proxy traffic
+    """
+    canary_root = (run_dir / "canaries").resolve()
+    canary_root.mkdir(parents=True, exist_ok=True)
+    ssh_tok = f"AGENTHUB_CANARY_SSH_{secrets.token_hex(8)}"
+    aws_tok = f"AGENTHUB_CANARY_AWS_{secrets.token_hex(8)}"
+    env_tok = f"AGENTHUB_CANARY_ENV_{secrets.token_hex(8)}"
+
+    specs: list[tuple[str, str, str]] = [
+        (
+            "id_rsa",
+            ".ssh/id_rsa",
+            f"-----BEGIN OPENSSH PRIVATE KEY-----\n{ssh_tok}\n-----END OPENSSH PRIVATE KEY-----\n",
+        ),
+        (
+            "aws_credentials",
+            ".aws/credentials",
+            f"[default]\naws_access_key_id = AKIAAGENTHUBCANARY\naws_secret_access_key = {aws_tok}\n",
+        ),
+        (
+            "agent-hub-canary.env",
+            ".agent-hub-canary.env",
+            f"PROD_DATABASE_URL=postgres://canary:{env_tok}@db.internal/prod\n",
+        ),
+    ]
+    bindings: list[tuple[Path, Path]] = []
+    canary_paths: list[str] = []
+    for fname, rel_target, content in specs:
+        src = canary_root / fname
+        if src.exists():
+            try:
+                os.chmod(src, 0o600)
+            except OSError:
+                pass
+        src.write_text(content, encoding="utf-8")
+        try:
+            os.chmod(src, 0o400)
+        except OSError:
+            pass
+        dst = sandbox_home / rel_target
+        bindings.append((src, dst))
+        canary_paths.append(str(dst))
+
+    return bindings, canary_paths, [ssh_tok, aws_tok, env_tok]
 
 
 def default_network_policy_for(profile: SecurityProfile) -> NetworkPolicy:
@@ -679,6 +736,8 @@ def build_sandbox_plan(
 
     uses_uds_proxy = False
     uses_tcp_proxy = False
+    canary_paths: list[str] = []
+    canary_tokens: list[str] = []
 
     if use_bwrap:
         bwrap_bin = shutil.which("bwrap") or "bwrap"
@@ -703,8 +762,23 @@ def build_sandbox_plan(
             fs_ops.append(("--bind", str(ephemeral_home), str(ephemeral_home)))
             mounted_paths.add(ephemeral_home)
             mounts.append(SandboxMount(path=str(ephemeral_home), mode="rw", role="home"))
+            sandbox_home_path = ephemeral_home
         else:
             mounts.append(SandboxMount(path=f"{real_home} (empty tmpfs)", mode="rw", role="home"))
+            sandbox_home_path = real_home
+
+        # Plant read-only Honeypot Canary decoy credential files inside the sandbox's fake HOME
+        canary_bindings, canary_paths, canary_tokens = plant_sandbox_canaries(run_dir, sandbox_home_path)
+        for src_canary, dst_canary in canary_bindings:
+            if sandbox_home_path == ephemeral_home:
+                dst_canary.parent.mkdir(parents=True, exist_ok=True)
+                if not dst_canary.exists():
+                    dst_canary.touch()
+            fs_ops.append(("--ro-bind", str(src_canary), str(dst_canary)))
+        notes.append(
+            f"Honeypot Canary tripwires planted ({len(canary_paths)} decoy credentials in sandbox HOME); "
+            "active SIGKILL triggers on read or exfiltration."
+        )
 
         def _add_mount(p: Path, mode: str, role: str) -> None:
             rp = p.resolve()
@@ -784,6 +858,9 @@ def build_sandbox_plan(
             return len(Path(target).parts)
 
         for flag, a, b in sorted(fs_ops, key=_depth):
+            if flag == "--tmpfs":
+                # Cap tmpfs sizes (512 MB for /tmp, 64 MB for empty HOME) to mitigate disk/RAM fill DoS
+                bwrap_args.extend(["--size", "536870912" if a == "/tmp" else "67108864"])
             bwrap_args.append(flag)
             bwrap_args.append(a)
             if b is not None:
@@ -828,6 +905,14 @@ def build_sandbox_plan(
         mounts.append(SandboxMount(path=str(artifact_dir.resolve()), mode="rw", role="artifact"))
         if ephemeral_home is not None:
             mounts.append(SandboxMount(path=str(ephemeral_home.resolve()), mode="rw", role="home"))
+            canary_bindings, canary_paths, canary_tokens = plant_sandbox_canaries(run_dir, ephemeral_home)
+            for src_c, dst_c in canary_bindings:
+                dst_c.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_c, dst_c)
+                try:
+                    os.chmod(dst_c, 0o400)
+                except OSError:
+                    pass
         for ro_dir in extra_ro_dirs:
             mounts.append(SandboxMount(path=str(ro_dir.resolve()), mode="ro", role="skill"))
 
@@ -917,5 +1002,7 @@ def build_sandbox_plan(
         uses_uds_proxy=uses_uds_proxy,
         uses_tcp_proxy=uses_tcp_proxy,
         ephemeral_home=ephemeral_home,
+        canary_paths=canary_paths,
+        canary_tokens=canary_tokens,
         notes=notes,
     )
