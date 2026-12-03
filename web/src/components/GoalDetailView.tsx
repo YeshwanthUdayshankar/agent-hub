@@ -604,6 +604,14 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
             >
               <Download className="h-3.5 w-3.5 text-violet-400" /> State .json
             </button>
+            <a
+              href={`/api/goals/${goalId}/audit-bundle?download=1`}
+              download={`${goalId}-audit-bundle.json`}
+              title="Download tamper-evident Ed25519-signed Audit Bundle (.json)"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-900/40"
+            >
+              <Shield className="h-3.5 w-3.5 text-emerald-400" /> Signed Audit
+            </a>
             {campaign.status === "running" && (
               <button
                 onClick={async () => {

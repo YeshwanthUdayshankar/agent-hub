@@ -607,6 +607,17 @@ class GoalOrchestrator:
         if rec.status == "installing":
             raise ValueError("Installation is already in progress.")
 
+        # Enforce Policy-as-Code on capability installs before executing
+        from agent_hub.policy import enforce_policy_violations, evaluate_install_policy, load_policy
+
+        enforce_policy_violations(
+            evaluate_install_policy(
+                load_policy(self.config),
+                install_kind=rec.install_kind,
+                vetted=is_vetted_install_request(rec),
+            )
+        )
+
         # Validate unvetted package typed confirmation BEFORE mutating status
         if rec.install_kind == "package_cli" and not is_vetted_install_request(rec):
             expected_pkg = (rec.package_name or "").strip()
@@ -732,6 +743,29 @@ class GoalOrchestrator:
         return updated
 
     async def create_campaign(self, req: GoalCreateRequest) -> GoalCampaignRecord:
+        from agent_hub.analytics import compute_cost_analytics
+        from agent_hub.policy import enforce_policy_violations, evaluate_goal_policy, load_policy
+
+        org_policy = load_policy(self.config)
+        month_usd = 0.0
+        if org_policy.enabled and org_policy.max_monthly_usd_spend:
+            runs_snap = await self.db.list_runs(limit=1000)
+            goals_snap = await self.db.list_goals(limit=500)
+            repos_snap = await self.db.list_repos()
+            month_usd = compute_cost_analytics(
+                runs=runs_snap, goals=goals_snap, repos=repos_snap
+            ).month_cost_usd
+        enforce_policy_violations(
+            evaluate_goal_policy(
+                org_policy,
+                security_profile=req.security_profile,
+                network_allowlist=list(req.network_allowlist),
+                auto_approve_adaptive=req.auto_approve_adaptive,
+                max_tokens_budget=req.max_tokens_budget,
+                current_month_usd=month_usd,
+            )
+        )
+
         all_repos = {r.id: r for r in await self.db.list_repos()}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
 

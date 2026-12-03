@@ -528,6 +528,28 @@ class RunOrchestrator:
             if h and h not in eff_allowlist:
                 eff_allowlist.append(h)
 
+        # Enforce declarative Policy-as-Code guardrails before launching any process
+        from agent_hub.analytics import compute_cost_analytics
+        from agent_hub.policy import enforce_policy_violations, evaluate_run_policy, load_policy
+
+        org_policy = load_policy(self.config)
+        month_usd = 0.0
+        if org_policy.enabled and org_policy.max_monthly_usd_spend:
+            runs_snap = await self.db.list_runs(limit=1000)
+            goals_snap = await self.db.list_goals(limit=500)
+            repos_snap = await self.db.list_repos()
+            month_usd = compute_cost_analytics(
+                runs=runs_snap, goals=goals_snap, repos=repos_snap
+            ).month_cost_usd
+        enforce_policy_violations(
+            evaluate_run_policy(
+                org_policy,
+                security_profile=eff_sec_profile,
+                network_allowlist=eff_allowlist,
+                current_month_usd=month_usd,
+            )
+        )
+
         # Persist security preferences in inputs so follow-up turns inherit the exact same policy
         stored_inputs = dict(plan.resolved_inputs)
         stored_inputs["security_profile"] = eff_sec_profile

@@ -15,6 +15,7 @@ from agent_hub.models import (
     GoalIntentUpdateRequest,
     GoalReplanRequest,
 )
+from agent_hub.policy import PolicyViolationError
 from agent_hub.runner.capability_installer import list_installable_capabilities
 
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
@@ -58,6 +59,8 @@ async def list_goals(request: Request, limit: int = Query(default=100, ge=1, le=
 async def create_goal(request: Request, req: GoalCreateRequest):
     try:
         return await request.app.state.goal_orchestrator.create_campaign(req)
+    except PolicyViolationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -129,6 +132,8 @@ async def approve_goal_install(
             install_id,
             confirm_package_name=req.confirm_package_name if req else None,
         )
+    except PolicyViolationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ValueError, RuntimeError) as exc:

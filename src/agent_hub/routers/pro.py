@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from agent_hub.analytics import CostAnalyticsResponse, compute_cost_analytics, render_costs_csv
+from agent_hub.audit_bundle import build_signed_audit_bundle, verify_signed_audit_bundle
 from agent_hub.config import save_config
 from agent_hub.licensing import (
     LicenseStatus,
@@ -17,6 +20,7 @@ from agent_hub.licensing import (
     deactivate_license_key,
     get_license_status,
 )
+from agent_hub.policy import OrgPolicy, policy_summary_dict, save_policy
 from agent_hub.runner.pr_creator import (
     CreatePrRequest,
     CreatePrResponse,
@@ -192,3 +196,109 @@ async def api_create_goal_pr(
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# --- Policy-as-Code Guardrails ---
+
+
+@router.get("/api/policy")
+async def api_get_policy(request: Request) -> dict[str, Any]:
+    return policy_summary_dict(request.app.state.config)
+
+
+@router.put("/api/policy")
+async def api_update_policy(request: Request, policy: OrgPolicy) -> dict[str, Any]:
+    save_policy(request.app.state.config, policy)
+    return policy_summary_dict(request.app.state.config)
+
+
+# --- Tamper-Evident Signed Audit Bundles ---
+
+
+@router.get("/api/runs/{run_id}/audit-bundle")
+async def api_run_audit_bundle(
+    request: Request,
+    run_id: str,
+    download: bool = Query(default=False),
+):
+    db = request.app.state.db
+    orch = request.app.state.orchestrator
+    run = await db.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+
+    os_audit = orch.read_os_audit(run, include_system=False)
+    data_shared = await orch.get_data_shared(run)
+    artifacts = [a.model_dump() for a in orch.list_artifacts(run)]
+    diff_data: dict[str, Any] = {}
+    if run.worktree_path:
+        d = get_worktree_diff(run.id, Path(run.worktree_path), run.worktree_branch)
+        diff_data = {"branch": d.branch, "has_changes": d.has_changes, "files": d.files}
+
+    bundle = build_signed_audit_bundle(
+        request.app.state.config,
+        subject_kind="run",
+        subject_id=run.id,
+        sections={
+            "run": run.model_dump(),
+            "os_audit": os_audit,
+            "data_shared": data_shared,
+            "artifacts": artifacts,
+            "worktree_diff": diff_data,
+        },
+    )
+    if download:
+        return PlainTextResponse(
+            json.dumps(bundle, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{run.id}-audit-bundle.json"'},
+        )
+    return JSONResponse(bundle)
+
+
+@router.get("/api/goals/{campaign_id}/audit-bundle")
+async def api_goal_audit_bundle(
+    request: Request,
+    campaign_id: str,
+    download: bool = Query(default=False),
+):
+    go = request.app.state.goal_orchestrator
+    try:
+        detail = await go.get_detail(campaign_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    bundle = build_signed_audit_bundle(
+        request.app.state.config,
+        subject_kind="goal",
+        subject_id=campaign_id,
+        sections={
+            "campaign": detail.campaign.model_dump(),
+            "intents": [it.model_dump() for it in detail.intents],
+            "facts": [f.model_dump() for f in detail.facts],
+            "events": [ev.model_dump() for ev in detail.events],
+            "install_requests": [ir.model_dump() for ir in detail.install_requests],
+            "worktree_diffs": [
+                {
+                    "repo_id": d.get("repo_id"),
+                    "repo_name": d.get("repo_name"),
+                    "branch": d.get("branch"),
+                    "has_changes": d.get("has_changes"),
+                    "files": d.get("files", []),
+                }
+                for d in detail.worktree_diffs
+            ],
+        },
+    )
+    if download:
+        return PlainTextResponse(
+            json.dumps(bundle, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{campaign_id}-audit-bundle.json"'},
+        )
+    return JSONResponse(bundle)
+
+
+@router.post("/api/audit-bundle/verify")
+async def api_verify_audit_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
+    return verify_signed_audit_bundle(bundle)

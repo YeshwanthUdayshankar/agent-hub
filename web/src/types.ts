@@ -739,3 +739,21 @@ export interface CreatePrResponse {
   commands: string[];
   notes: string[];
 }
+
+export interface OrgPolicy {
+  enabled: boolean;
+  forbid_unrestricted: boolean;
+  require_sandbox_for_goals: boolean;
+  forbid_unvetted_installs: boolean;
+  require_human_approval_for_adaptive: boolean;
+  max_goal_tokens_budget: number | null;
+  max_monthly_usd_spend: number | null;
+  blocked_domains: string[];
+  allowed_domains_only: string[];
+}
+
+export interface OrgPolicyResponse {
+  policy: OrgPolicy;
+  policy_path: string;
+  file_exists: boolean;
+}

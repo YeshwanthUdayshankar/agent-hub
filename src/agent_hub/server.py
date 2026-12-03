@@ -42,6 +42,7 @@ from agent_hub.models import (
     WorkspaceRootDetail,
     WorkspaceRootsUpdateRequest,
 )
+from agent_hub.policy import PolicyViolationError
 from agent_hub.routers.automation import router as automation_router
 from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.mcp import router as mcp_router
@@ -456,6 +457,8 @@ def create_app(config: HubConfig) -> FastAPI:
     async def create_run(req: RunRequest):
         try:
             record = await orchestrator.start_run(req)
+        except PolicyViolationError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

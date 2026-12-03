@@ -1,0 +1,85 @@
+# Agent Hub — Architecture & Capabilities Reference
+
+This document is the complete, up-to-date technical reference for everything implemented in **Agent Hub**—from its local-first core and ARTEX-style Goal Orchestrator to its cross-platform OS sandboxes, bidirectional MCP bridge, offline Ed25519 licensing, Policy-as-Code guardrails, and tamper-evident signed audit bundles.
+
+---
+
+## 1. High-Level System Architecture
+
+```mermaid
+flowchart TB
+    subgraph UI["React + Vite + Tailwind + xterm.js SPA (Code-Split, Hash Deep-Links)"]
+        Dash["Overview & Cost/Savings Strip"]
+        GoalsUI["Goals (Plan -> Gate -> Execute -> Report -> PR)"]
+        RunsUI["Runs (Activity / Raw / PTY / OS Audit / Data Shared / Diff)"]
+        AssetsUI["Repos / Skills / Agents / Engines / Map"]
+        SettingsUI["Runners & Config (Env / Budget / License / Policy)"]
+    end
+
+    subgraph API["FastAPI Local Control Plane (127.0.0.1:8765)"]
+        Core["server.py (Catalog, Runs, WS /api/events)"]
+        GoalsR["routers/goals.py (Campaigns, Installs, Knowledge, WS)"]
+        AutoR["routers/automation.py (Templates, Schedules)"]
+        McpR["routers/mcp.py (MCP Consumer + POST /api/mcp Producer)"]
+        ProR["routers/pro.py (License, Cost Analytics, Worktree PR, Policy, Audit Bundles)"]
+    end
+
+    subgraph Engine["Execution, Security & Persistence Layer"]
+        Policy["Policy-as-Code Gate (policy.py)"]
+        GO["Goal Orchestrator (Dual-Graph Planner + Workers + Verifier + Checkpoints)"]
+        RO["Run Orchestrator (CLI Engines / Coding CLIs / CLI-as-Agent / ModelPool)"]
+        SB["Cross-OS Sandbox (Linux bwrap+strace | macOS Seatbelt | Docker/Podman)"]
+        Proxy["Egress Domain-Allowlist Proxy (UDS / TCP)"]
+        WT["Git Worktree Manager & 1-Click PR Creator"]
+        Audit["Ed25519 Signed Audit Bundles & Data-Shared Ledger"]
+        DB["SQLite (Versioned schema_migrations)"]
+    end
+
+    UI <-->|"Loopback HTTP + CSRF + WebSocket"| API
+    API --> Policy
+    Policy --> GO & RO
+    GO --> RO
+    RO --> SB & Proxy & WT
+    RO & GO --> Audit & DB
+```
+
+---
+
+## 2. Core Modules & Responsibilities
+
+| Module | File | Responsibility |
+|---|---|---|
+| **Config & Persistence** | `src/agent_hub/config.py`, `src/agent_hub/db.py` | Multi-root YAML config, `monthly_usd_budget`, SQLite with versioned `schema_migrations`, rebuildable asset index, durable run/goal/knowledge tables. |
+| **Multi-Format Scanner & Linker** | `src/agent_hub/scanner.py`, `src/agent_hub/linker.py` | Auto-discovers Git repos, `SKILL.md`, Markdown subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, and CLI engines; symlink/copy/ephemeral cross-repo attach with SHA-256 drift detection and repo bootstrapping. |
+| **Unified LLM Client & ModelPool** | `src/agent_hub/runner/llm_client.py`, `src/agent_hub/runner/providers.py` | Zero-dependency stdlib OpenAI-compatible/Anthropic/Gemini client; detects local Ollama, cloud APIs, and coding CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`); automatic 429/quota cooldown & failover. |
+| **Goal Orchestrator (ARTEX)** | `src/agent_hub/runner/goal_orchestrator.py`, `src/agent_hub/runner/goal_planner.py` | Zero-tool Strategist Planner generating minimal reviewable Intent DAGs, human permission gates, selective wake-ups, read-only worktree skipping, `verify_intent_outcome` Verifier, `trust="untrusted"` fact tagging, immutable checkpoints (`state.json`, `execution_plan.md`), Phase `N → N+1` continuation/forking, durable auto-resume, and Workspace Knowledge Store. |
+| **Permission-Gated Capability Installer** | `src/agent_hub/runner/capability_installer.py`, `src/agent_hub/builtin_tools/web_search_agent.py` | Proposes missing built-in agents (e.g., SSRF-hardened zero-dependency Web Search Agent), skills, subagents, or CLI packages; requires explicit approval + typed confirmation for unvetted packages; installs packages in isolated per-tool venvs. |
+| **Cross-Platform OS Sandbox** | `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/proxy.py`, `src/agent_hub/runner/os_audit.py`, `src/agent_hub/runner/data_ledger.py` | **Linux:** `bwrap --unshare-net` + UDS allowlist proxy + `strace` syscall audit. **macOS:** Apple Seatbelt (`sandbox-exec` SBPL) blocking writes outside approved dirs, blocking `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, and locking network to `none` or loopback proxy. **Container hosts:** `docker`/`podman` fallback (`--read-only`, `--cap-drop=ALL`, `--network=none`). Full **OS Interactions** & **Data Shared** provenance ledger. |
+| **Bidirectional MCP** | `src/agent_hub/runner/mcp_client.py`, `src/agent_hub/mcp_server.py`, `src/agent_hub/routers/mcp.py` | Consumes external stdio (sandboxed via `bwrap`) and HTTP MCP servers into the Goal Planner catalog; exposes Agent Hub itself via `POST /api/mcp` and `agent-hub mcp` stdio bridge. |
+| **Policy-as-Code Guardrails** | `src/agent_hub/policy.py` | Declarative `policy.yaml` enforced at runtime before runs, goals, and capability installs (forbid unrestricted profile, require sandbox for goals, block egress domains, block unvetted installs, enforce token/monthly USD caps). |
+| **Tamper-Evident Signed Audit Bundles** | `src/agent_hub/audit_bundle.py` | Exports self-contained `agent-hub.audit-bundle.v1` JSON evidence packs for any Run or Goal, SHA-256 hashing every section and signing the canonical manifest with a local mode-`0600` Ed25519 key; verifiable via `POST /api/audit-bundle/verify`. |
+| **Offline Ed25519 Licensing** | `src/agent_hub/licensing.py`, `scripts/issue_license.py` | Pure-Python RFC 8032 Ed25519 offline license verifier & issuer (`AHPRO-<payload>.<sig>`, zero external crypto deps, zero phone-home). |
+| **Cost & Local-Model Savings Analytics** | `src/agent_hub/analytics.py` | Blended USD rate cards across Anthropic/OpenAI/Gemini/OpenRouter/Ollama, actual vs. estimated spend, quantified savings from local models, monthly budget progress bar, and CSV export. |
+| **1-Click Worktree → PR** | `src/agent_hub/runner/pr_creator.py`, `web/src/components/CreatePrModal.tsx` | Dry-run preview and 1-click commit/push/PR (`gh`/`glab` + compare URL fallback) embedding an auto-generated **Security & Provenance Scorecard** in the PR description. |
+| **Self-Contained Distribution** | `pyproject.toml`, `scripts/build_release.py`, `Dockerfile`, `.github/workflows/release.yml` | Bundles pre-built `web/dist` into `agent_hub/_web_dist/` inside the PyPI wheel (`uvx agent-hub serve` with zero Node.js), multi-stage Docker image, and automated CI/PyPI/GHCR releases. |
+
+---
+
+## 3. Security & Privacy Invariants
+
+1. **Loopback-Only Control Plane:** Binds `127.0.0.1` by default with `Host`/`Origin` allowlist checks and CSRF token enforcement.
+2. **Zero `sh -c` Execution:** All CLI engines, coding CLIs, MCP servers, `git`, `gh`, `glab`, and sandboxes run via discrete `argv` arrays.
+3. **Zero Secrets in SQLite:** `.env` profiles live mode-`0600` on disk (`~/.config/agent-hub/env-profiles/`); secret values are redacted to `[REDACTED]` across live WebSockets and logs.
+4. **Prompt-Injection Isolation:** Facts originating from web/network tools or MCP HTTP servers are tagged `trust="untrusted"` and automatically block `auto_approve_adaptive` execution.
+5. **Supply-Chain & Policy Gates:** Unvetted third-party package installs require typed package confirmation (and can be hard-blocked globally via `policy.yaml`).
+6. **Air-Gapped & Offline First:** Works completely offline with local Ollama models, offline Ed25519 license verification, and local Ed25519 audit bundle signing.
+
+---
+
+## 4. API Surface Summary
+
+- **Catalog & Workspace:** `GET /api/health`, `GET /api/repos`, `GET /api/assets`, `POST /api/scan`, `POST /api/repos/bootstrap`, `POST /api/links`, `GET /api/security/capabilities`, `GET /api/brains`
+- **Runs & Provenance:** `POST /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/input`, `GET /api/runs/{id}/os-audit`, `GET /api/runs/{id}/data-shared`, `GET /api/runs/{id}/diff`, `POST /api/runs/{id}/worktree/apply|discard`, `POST /api/runs/{id}/pr`, `GET /api/runs/{id}/audit-bundle`
+- **Goal Orchestrator:** `POST /api/goals`, `GET /api/goals/{id}`, `POST /api/goals/{id}/approve|replan|pause|resume|cancel|continue|checkpoint`, `POST /api/goals/{id}/installs/{iid}/approve|reject`, `GET /api/goals/{id}/state|plan.md|audit-bundle`, `POST /api/goals/{id}/worktree/apply|discard|pr`, `GET /api/knowledge`
+- **MCP:** `GET/POST/DELETE /api/mcp-servers`, `POST /api/mcp-servers/{id}/sync`, `POST /api/mcp`
+- **Pro, Policy & Governance:** `GET/DELETE /api/license`, `POST /api/license/activate`, `GET /api/analytics/costs`, `PUT /api/analytics/budget`, `GET /api/analytics/costs/export.csv`, `GET/PUT /api/policy`, `POST /api/audit-bundle/verify`

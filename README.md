@@ -39,6 +39,8 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Activity & Chat + Live Diagnostics + PTY** | Streams real-time `stream-json` events into a structured **Activity & Chat** timeline (collapsible tool calls, outputs, errors, token usage, cost) alongside a line-numbered, error-highlighted, filterable, downloadable **Raw Log** (`.log`) with Failure Diagnostic Banners—plus an embedded **`xterm.js` PTY** terminal for interactive TUIs. |
 | **Cron Scheduler & OS Autostart** | Schedule any CLI engine, skill, or subagent on recurring 5-field cron schedules (`0 9 * * 1-5`, `*/15 * * * *`, `@daily`, `@weekly`) with Pause/Resume and **Run Now**, plus 1-command OS startup service installation (`systemd --user` on Linux / `launchd` on macOS). |
 | **Local-First Security & Telemetry** | Loopback-only (`127.0.0.1`), `Host`/`Origin`/CSRF checks, strict path confinement, discrete `argv` execution (zero `sh -c`), mode-`0600` `.env` profiles (keys-only in UI, never persisted in SQLite), automatic log secret redaction, and optional **Langfuse** trace deep-linking. |
+| **Policy-as-Code & Signed Audit Bundles** | Enforce declarative `~/.config/agent-hub/policy.yaml` rules at runtime (block `unrestricted` profile, forbidden egress domains, unvetted installs, adaptive auto-approve, and monthly USD caps) and export tamper-evident Ed25519-signed JSON Audit Bundles (`GET /api/runs/{id}/audit-bundle`, `GET /api/goals/{id}/audit-bundle`, `POST /api/audit-bundle/verify`). |
+| **USD Cost, Local-Model Savings & 1-Click Worktree PRs** | Track actual/estimated USD spend and **dollars saved via local Ollama models** across repos, goals, and brains with CSV export (`GET /api/analytics/costs/export.csv`), offline Ed25519 license activation (`AHPRO-...`), and **1-Click Worktree → GitHub/GitLab Pull Requests** embedding an auto-generated Security & Provenance Scorecard. |
 
 ---
 
@@ -228,6 +230,8 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 
 ## Documentation Index
 
+- **[docs/ARCHITECTURE_AND_CAPABILITIES.md](docs/ARCHITECTURE_AND_CAPABILITIES.md)** — Complete architecture diagram, module map, security invariants, and full API reference.
+- **[docs/MONETIZATION_AND_SELF_HOSTING.md](docs/MONETIZATION_AND_SELF_HOSTING.md)** — Self-contained wheel/Docker release guide, offline Ed25519 licensing, checkout webhook setup, Policy-as-Code reference, and Signed Audit Bundle verification.
 - **[docs/USER_JOURNEY.md](docs/USER_JOURNEY.md)** — Full visual walkthrough with screenshots of every UI flow.
 - **Dedicated Input & Output User Journeys (`docs/journeys/`):**
   - [01 — Cross-Repo Multi-Turn Skill & Context Continuity](docs/journeys/01-cross-repo-multi-turn-skill.md)

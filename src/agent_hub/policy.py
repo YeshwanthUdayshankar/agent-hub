@@ -1,0 +1,180 @@
+"""Declarative Policy-as-Code guardrails engine (`~/.config/agent-hub/policy.yaml`).
+
+Enforces organization and personal security policies at runtime BEFORE any run,
+goal campaign, or capability installation executes.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+from agent_hub.config import HubConfig
+
+
+class PolicyViolationError(ValueError):
+    """Raised when an action violates the active Agent Hub Policy-as-Code rules."""
+
+    def __init__(self, violations: list[str]) -> None:
+        self.violations = list(violations)
+        super().__init__("Policy violation: " + "; ".join(self.violations))
+
+
+class OrgPolicy(BaseModel):
+    enabled: bool = True
+    forbid_unrestricted: bool = False
+    require_sandbox_for_goals: bool = False
+    forbid_unvetted_installs: bool = False
+    require_human_approval_for_adaptive: bool = False
+    max_goal_tokens_budget: int | None = Field(default=None, ge=1000)
+    max_monthly_usd_spend: float | None = Field(default=None, ge=0.0)
+    blocked_domains: list[str] = Field(default_factory=list)
+    allowed_domains_only: list[str] = Field(default_factory=list)
+
+
+def policy_file_path(cfg: HubConfig) -> Path:
+    override = os.environ.get("AGENT_HUB_POLICY_FILE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return cfg.config_dir / "policy.yaml"
+
+
+def load_policy(cfg: HubConfig) -> OrgPolicy:
+    p = policy_file_path(cfg)
+    if not p.is_file():
+        return OrgPolicy()
+    try:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return OrgPolicy(**raw)
+    except Exception:
+        pass
+    return OrgPolicy()
+
+
+def save_policy(cfg: HubConfig, policy: OrgPolicy) -> Path:
+    p = policy_file_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(yaml.safe_dump(policy.model_dump(), sort_keys=False), encoding="utf-8")
+    return p
+
+
+def _host_matches_pattern(host: str, pattern: str) -> bool:
+    h = host.strip().lower().lstrip(".")
+    pat = pattern.strip().lower()
+    if not h or not pat:
+        return False
+    if fnmatch.fnmatch(h, pat):
+        return True
+    if pat.startswith("*.") and h == pat[2:]:
+        return True
+    return False
+
+
+def _check_domains(policy: OrgPolicy, domains: list[str]) -> list[str]:
+    violations: list[str] = []
+    for d in domains:
+        clean = d.strip().lower()
+        if not clean:
+            continue
+        for blocked in policy.blocked_domains:
+            if _host_matches_pattern(clean, blocked):
+                violations.append(f"Domain '{clean}' is blocked by policy rule '{blocked}'.")
+                break
+        if policy.allowed_domains_only:
+            if not any(_host_matches_pattern(clean, allow) for allow in policy.allowed_domains_only):
+                violations.append(
+                    f"Domain '{clean}' is not in policy allowed_domains_only list."
+                )
+    return violations
+
+
+def evaluate_run_policy(
+    policy: OrgPolicy,
+    *,
+    security_profile: str,
+    network_allowlist: list[str],
+    current_month_usd: float = 0.0,
+) -> list[str]:
+    if not policy.enabled:
+        return []
+    violations: list[str] = []
+    if policy.forbid_unrestricted and security_profile == "unrestricted":
+        violations.append("Security profile 'unrestricted' is forbidden by active policy.")
+    violations.extend(_check_domains(policy, network_allowlist))
+    if (
+        policy.max_monthly_usd_spend is not None
+        and policy.max_monthly_usd_spend > 0
+        and current_month_usd >= policy.max_monthly_usd_spend
+    ):
+        violations.append(
+            f"Monthly USD spend ceiling reached (${current_month_usd:.2f} / ${policy.max_monthly_usd_spend:.2f})."
+        )
+    return violations
+
+
+def evaluate_goal_policy(
+    policy: OrgPolicy,
+    *,
+    security_profile: str,
+    network_allowlist: list[str],
+    auto_approve_adaptive: bool,
+    max_tokens_budget: int | None,
+    current_month_usd: float = 0.0,
+) -> list[str]:
+    if not policy.enabled:
+        return []
+    violations = evaluate_run_policy(
+        policy,
+        security_profile=security_profile,
+        network_allowlist=network_allowlist,
+        current_month_usd=current_month_usd,
+    )
+    if policy.require_sandbox_for_goals and security_profile not in ("safe_sandbox", "airgapped"):
+        violations.append(
+            f"Goals must run in 'safe_sandbox' or 'airgapped' profile (got '{security_profile}')."
+        )
+    if policy.require_human_approval_for_adaptive and auto_approve_adaptive:
+        violations.append("Adaptive auto-approval is disabled by policy; human approval is required.")
+    if (
+        policy.max_goal_tokens_budget is not None
+        and max_tokens_budget is not None
+        and max_tokens_budget > policy.max_goal_tokens_budget
+    ):
+        violations.append(
+            f"Goal token budget ({max_tokens_budget:,}) exceeds policy maximum ({policy.max_goal_tokens_budget:,})."
+        )
+    return violations
+
+
+def evaluate_install_policy(
+    policy: OrgPolicy,
+    *,
+    install_kind: str,
+    vetted: bool,
+) -> list[str]:
+    if not policy.enabled:
+        return []
+    if policy.forbid_unvetted_installs and install_kind == "package_cli" and not vetted:
+        return ["Installing unvetted third-party packages is forbidden by active policy."]
+    return []
+
+
+def enforce_policy_violations(violations: list[str]) -> None:
+    if violations:
+        raise PolicyViolationError(violations)
+
+
+def policy_summary_dict(cfg: HubConfig) -> dict[str, Any]:
+    pol = load_policy(cfg)
+    p = policy_file_path(cfg)
+    return {
+        "policy": pol.model_dump(),
+        "policy_path": str(p),
+        "file_exists": p.is_file(),
+    }

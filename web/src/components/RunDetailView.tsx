@@ -713,6 +713,15 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
               Mark Complete
             </button>
           )}
+          <a
+            href={`/api/runs/${runId}/audit-bundle?download=1`}
+            download={`${runId}-audit-bundle.json`}
+            title="Download tamper-evident Ed25519-signed Audit Bundle (.json)"
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/40"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            Signed Audit
+          </a>
           {run.langfuse_url && (
             <a
               href={run.langfuse_url}

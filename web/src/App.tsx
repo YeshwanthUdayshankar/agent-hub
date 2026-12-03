@@ -29,6 +29,7 @@ import {
   DollarSign,
   KeyRound,
   Download,
+  Shield,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
 import type {
@@ -40,6 +41,7 @@ import type {
   GoalCampaignRecord,
   HealthStatus,
   LicenseStatus,
+  OrgPolicy,
   RepoInfo,
   RunRecord,
   ScheduleRecord,
@@ -93,6 +95,10 @@ export function App() {
   const [licenseError, setLicenseError] = useState<string | null>(null);
   const [budgetInput, setBudgetInput] = useState("");
   const [budgetSavedMsg, setBudgetSavedMsg] = useState<string | null>(null);
+  const [policy, setPolicy] = useState<OrgPolicy | null>(null);
+  const [policyPath, setPolicyPath] = useState<string>("");
+  const [blockedDomainsInput, setBlockedDomainsInput] = useState<string>("");
+  const [policySavedMsg, setPolicySavedMsg] = useState<string | null>(null);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
@@ -129,7 +135,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst, pol] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -142,6 +148,7 @@ export function App() {
       api.goals().catch(() => [] as GoalCampaignRecord[]),
       api.license().catch(() => null),
       api.costAnalytics().catch(() => null),
+      api.policy().catch(() => null),
     ]);
     setHealth(h);
     setRepos(r);
@@ -157,6 +164,11 @@ export function App() {
     setCosts(cst);
     if (cst?.monthly_usd_budget !== undefined && cst?.monthly_usd_budget !== null) {
       setBudgetInput(String(cst.monthly_usd_budget));
+    }
+    if (pol) {
+      setPolicy(pol.policy);
+      setPolicyPath(pol.policy_path);
+      setBlockedDomainsInput(pol.policy.blocked_domains.join(", "));
     }
   }, []);
 
@@ -1984,6 +1996,71 @@ export function App() {
                   <div className="text-[11px] text-rose-300">{licenseError || license?.error}</div>
                 )}
               </div>
+
+              {/* Policy-as-Code Guardrails (policy.yaml) */}
+              {policy && (
+                <div className="rounded-xl border border-emerald-700/40 bg-slate-900/60 p-4 text-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold text-white">
+                      <Shield className="h-4 w-4 text-emerald-400" />
+                      Policy-as-Code Guardrails
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-400">{policyPath || "policy.yaml"}</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(
+                      [
+                        ["forbid_unrestricted", "Forbid Unrestricted (no-sandbox) profile"],
+                        ["require_sandbox_for_goals", "Require Safe Sandbox / Air-Gapped for Goals"],
+                        ["forbid_unvetted_installs", "Block unvetted third-party package installs"],
+                        ["require_human_approval_for_adaptive", "Require human approval for adaptive steps"],
+                      ] as const
+                    ).map(([field, label]) => (
+                      <label key={field} className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={policy[field]}
+                          onChange={(e) => setPolicy({ ...policy, [field]: e.target.checked })}
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">
+                      Blocked Egress Domains (comma-separated globs, e.g. <code className="font-mono">*.pastebin.com, webhook.site</code>)
+                    </label>
+                    <input
+                      value={blockedDomainsInput}
+                      onChange={(e) => setBlockedDomainsInput(e.target.value)}
+                      placeholder="*.pastebin.com, webhook.site, *.ngrok.io"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-[11px] text-white placeholder:text-slate-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setPolicySavedMsg(null);
+                        const nextPol: OrgPolicy = {
+                          ...policy,
+                          blocked_domains: blockedDomainsInput
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        };
+                        const saved = await api.updatePolicy(nextPol);
+                        setPolicy(saved.policy);
+                        setPolicySavedMsg("Saved Policy-as-Code rules to policy.yaml (enforced immediately).");
+                      }}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      Save Policy
+                    </button>
+                    {policySavedMsg && <span className="text-[11px] text-emerald-300">{policySavedMsg}</span>}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>

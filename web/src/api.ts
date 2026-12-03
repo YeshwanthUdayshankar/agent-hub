@@ -474,4 +474,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  policy: () => request<import("./types").OrgPolicyResponse>("/api/policy"),
+  updatePolicy: (policy: import("./types").OrgPolicy) =>
+    request<import("./types").OrgPolicyResponse>("/api/policy", {
+      method: "PUT",
+      body: JSON.stringify(policy),
+    }),
 };
