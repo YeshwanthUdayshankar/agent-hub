@@ -774,9 +774,15 @@ export function App() {
             </div>
           ) : section === "security" ? (
             <SecurityLabView
+              repos={repos}
+              brains={brains}
               onOpenGoal={(goalId) => {
                 setSelectedGoalId(goalId);
                 setSection("goals");
+              }}
+              onOpenRun={(runId) => {
+                setSelectedRunId(runId);
+                setSection("runs");
               }}
               onCatalogUpdated={() => void refreshAll()}
             />

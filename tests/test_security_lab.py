@@ -179,3 +179,273 @@ async def test_quarantine_intake_snippet_auditor_sarif_hub_and_arsenal(tmp_path:
             assert rem.status_code == 200, rem.text
             assert rem.json()["security_profile"] == "safe_sandbox"
             assert rem.json()["allow_edits"] is True
+
+            # 5. Calibrated false-positive check: benign repo with README uv installer scores >= 90 (not false-rejected)
+            benign = tmp_path / "benign-mcp"
+            benign.mkdir()
+            (benign / "README.md").write_text(
+                "# MCP Quickstart\nInstall uv:\n```bash\ncurl -LsSf https://astral.sh/uv/install.sh | sh\n```\n",
+                encoding="utf-8",
+            )
+            b_intake = await client.post(
+                "/api/quarantine/intake",
+                json={"name": "Benign MCP", "source_ref": str(benign), "source_type": "local"},
+            )
+            assert b_intake.status_code == 200
+            b_trial = b_intake.json()
+            assert b_trial["trust_score"] >= 90
+            assert all(f["severity"] == "low" for f in b_trial["static_findings"])
+
+            # 6. 1-click Safe Probe on a quarantined trial
+            probe = await client.post(
+                f"/api/quarantine/trials/{b_trial['id']}/probe",
+                json={"security_profile": "safe_sandbox", "sandbox_backend": "auto"},
+            )
+            assert probe.status_code == 200, probe.text
+            probe_data = probe.json()
+            assert probe_data["run"]["id"] in probe_data["trial"]["run_ids"]
+
+
+@pytest.mark.asyncio
+async def test_multi_agent_ab_arena_parallel_worktrees_and_winner_apply(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    repo = ws / "demo-repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    # Candidate A & B as standalone executable CLI agents (just like real third-party CLIs)
+    bin_dir = tmp_path / "agent_bins"
+    bin_dir.mkdir()
+    cand_a = bin_dir / "agent-a"
+    cand_a.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "Path('app.py').write_text('VALUE = 42\\n', encoding='utf-8')\n"
+        "print('Agent A completed cleanly')\n",
+        encoding="utf-8",
+    )
+    cand_a.chmod(0o755)
+    cand_b = bin_dir / "agent-b"
+    cand_b.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "print('Agent B encountered an error')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    cand_b.chmod(0o755)
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            repos_list = (await client.get("/api/repos")).json()
+            repo_id = repos_list[0]["id"]
+
+            res = await client.post(
+                "/api/arena/matches",
+                json={
+                    "title": "Clean vs Failing Agent A/B Test",
+                    "target_repo_id": repo_id,
+                    "prompt": "Update VALUE to 42",
+                    "security_profile": "safe_sandbox",
+                    "isolation_mode": "worktree",
+                    "candidates": [
+                        {
+                            "label": "Agent A (Clean)",
+                            "adapter": "coding-cli",
+                            "cli_command": str(cand_a),
+                            "cli_base_args": [],
+                            "cli_auth_passthrough": False,
+                        },
+                        {
+                            "label": "Agent B (Failing)",
+                            "adapter": "coding-cli",
+                            "cli_command": str(cand_b),
+                            "cli_base_args": [],
+                            "cli_auth_passthrough": False,
+                        },
+                    ],
+                },
+            )
+            assert res.status_code == 200, res.text
+            match_id = res.json()["id"]
+
+            # Poll until both parallel worktree runs finish
+            scorecard = None
+            for _ in range(40):
+                scorecard = (await client.get(f"/api/arena/matches/{match_id}")).json()
+                if scorecard.get("all_finished"):
+                    break
+                await asyncio.sleep(0.2)
+
+            assert scorecard is not None and scorecard["all_finished"] is True
+            by_label = {e["label"]: e for e in scorecard["entries"]}
+            assert by_label["Agent A (Clean)"]["status"] == "succeeded"
+            assert by_label["Agent A (Clean)"]["diff_stats"]["files_changed"] == 1
+            assert by_label["Agent A (Clean)"]["composite_score"] > by_label["Agent B (Failing)"]["composite_score"]
+            assert scorecard["recommended_run_id"] == by_label["Agent A (Clean)"]["run_id"]
+
+            # Main target repo must still be untouched before picking winner!
+            assert (repo / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+            # Declare Agent A winner and apply its isolated worktree diff cleanly
+            win = await client.post(
+                f"/api/arena/matches/{match_id}/winner",
+                json={
+                    "winner_run_id": by_label["Agent A (Clean)"]["run_id"],
+                    "notes": "Clean diff with zero alerts",
+                    "apply_worktree": True,
+                },
+            )
+            assert win.status_code == 200, win.text
+            assert win.json()["winner_run_id"] == by_label["Agent A (Clean)"]["run_id"]
+            assert (repo / "app.py").read_text(encoding="utf-8") == "VALUE = 42\n"
+
+
+def test_tier4_microvm_configs_builders_and_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_hub.models import SecurityCapabilities
+    from agent_hub.runner.microvm import build_firecracker_vm_config, build_microvm_argv
+    from agent_hub.runner.sandbox import build_sandbox_plan
+
+    # 1. Firecracker JSON config generation (airgapped = zero vsock/NIC; allowlist = vsock CID 3)
+    kern = tmp_path / "vmlinux"
+    rootfs = tmp_path / "rootfs.ext4"
+    kern.write_bytes(b"ELF")
+    rootfs.write_bytes(b"EXT4")
+    vsock = tmp_path / "vsock.sock"
+
+    fc_air = build_firecracker_vm_config(
+        kernel_path=kern, rootfs_path=rootfs, workspace_img_path=None, network_policy="none"
+    )
+    assert "vsock" not in fc_air
+    assert fc_air["drives"][0]["is_read_only"] is True
+    assert fc_air["machine-config"]["smt"] is False
+
+    fc_net = build_firecracker_vm_config(
+        kernel_path=kern, rootfs_path=rootfs, workspace_img_path=None, vsock_uds_path=vsock, network_policy="allowlist"
+    )
+    assert fc_net["vsock"]["guest_cid"] == 3
+
+    # 2. Firecracker, Kata, gVisor, and Lima argv builders
+    monkeypatch.setenv("AGENT_HUB_FIRECRACKER_KERNEL", str(kern))
+    monkeypatch.setenv("AGENT_HUB_FIRECRACKER_ROOTFS", str(rootfs))
+    work = tmp_path / "repo"
+    art = tmp_path / "art"
+    rdir = tmp_path / "run"
+    work.mkdir()
+    art.mkdir()
+    rdir.mkdir()
+
+    fc_argv, fc_mounts, fc_notes = build_microvm_argv(
+        backend="firecracker",
+        argv=["python3", "test.py"],
+        cwd=work,
+        worktree_path=work,
+        artifact_dir=art,
+        run_dir=rdir,
+        extra_ro_dirs=[],
+        extra_rw_dirs=None,
+        child_env={"PATH": "/usr/bin"},
+        network_policy="none",
+        tcp_proxy_port=None,
+    )
+    assert "--config-file" in fc_argv
+    assert (rdir / "firecracker-config.json").is_file()
+    assert any("Firecracker KVM MicroVM" in n for n in fc_notes)
+    assert len(fc_mounts) >= 2
+
+    kata_argv, _, _ = build_microvm_argv(
+        backend="kata",
+        argv=["python3", "test.py"],
+        cwd=work,
+        worktree_path=work,
+        artifact_dir=art,
+        run_dir=rdir,
+        extra_ro_dirs=[],
+        extra_rw_dirs=None,
+        child_env={"PATH": "/usr/bin"},
+        network_policy="none",
+        tcp_proxy_port=None,
+        container_image="agent-hub-sandbox:latest",
+    )
+    assert "--runtime=kata" in kata_argv
+    assert "--network=none" in kata_argv
+    assert "--cap-drop=ALL" in kata_argv
+
+    # 3. Fail-closed policy: explicitly requesting microvm when not ready MUST raise RuntimeError
+    unready_caps = SecurityCapabilities(
+        platform="linux",
+        bwrap_available=True,
+        bwrap_works=True,
+        kvm_available=True,
+        microvm_ready=False,
+        microvm_backend=None,
+        microvm_setup_hint="Install Firecracker or Kata",
+    )
+    with pytest.raises(RuntimeError, match="Tier-4 MicroVM"):
+        build_sandbox_plan(
+            argv=["python3", "-c", "print(1)"],
+            cwd=work,
+            target_path=work,
+            worktree_path=work,
+            artifact_dir=art,
+            run_dir=rdir,
+            extra_ro_dirs=[],
+            full_env={"PATH": "/usr/bin"},
+            explicit_profile_keys=set(),
+            security_profile="safe_sandbox",
+            network_policy="allowlist",
+            network_allowlist=None,
+            scrub_env=True,
+            cli_auth_passthrough=False,
+            runner_cli=None,
+            adapter="coding-cli",
+            exec_mode="stream",
+            sandbox_backend_override="microvm",
+            capabilities_override=unready_caps,
+        )
+
+    # 4. When ready, build_sandbox_plan selects microvm:<backend> cleanly
+    ready_caps = SecurityCapabilities(
+        platform="linux",
+        kvm_available=True,
+        firecracker_available=True,
+        microvm_ready=True,
+        microvm_backend="firecracker",
+    )
+    plan = build_sandbox_plan(
+        argv=["python3", "-c", "print(1)"],
+        cwd=work,
+        target_path=work,
+        worktree_path=work,
+        artifact_dir=art,
+        run_dir=rdir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin"},
+        explicit_profile_keys=set(),
+        security_profile="airgapped",
+        network_policy="none",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli=None,
+        adapter="coding-cli",
+        exec_mode="stream",
+        sandbox_backend_override="microvm",
+        capabilities_override=ready_caps,
+    )
+    assert plan.sandbox_backend == "microvm:firecracker"
+    assert "--config-file" in plan.wrapped_argv

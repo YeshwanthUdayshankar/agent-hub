@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_hub.models import NetworkPolicy, SecurityCapabilities, SecurityProfile
+from agent_hub.runner.microvm import build_microvm_argv, detect_microvm_capabilities
 from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST
 
 SANDBOX_ENV_ALLOWLIST: set[str] = {
@@ -305,11 +306,14 @@ def detect_security_capabilities(*, force_refresh: bool = False) -> SecurityCapa
     bwrap_ok = _probe_bwrap() if bwrap_bin else False
     strace_ok = _probe_strace() if strace_bin else False
     seatbelt_ok = _probe_seatbelt() if seatbelt_bin else False
+    mvm = detect_microvm_capabilities()
     sandbox_img = os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip()
     if bwrap_ok:
         recommended = "bwrap"
     elif seatbelt_ok:
         recommended = "seatbelt"
+    elif mvm.microvm_ready and mvm.microvm_backend:
+        recommended = f"microvm:{mvm.microvm_backend}"
     elif container_rt and sandbox_img:
         recommended = container_rt
     else:
@@ -325,6 +329,15 @@ def detect_security_capabilities(*, force_refresh: bool = False) -> SecurityCapa
         container_runtime=container_rt,
         seatbelt_available=bool(seatbelt_bin),
         seatbelt_works=seatbelt_ok,
+        kvm_available=mvm.kvm_available,
+        firecracker_available=mvm.firecracker_available,
+        qemu_available=mvm.qemu_available,
+        lima_available=mvm.lima_available,
+        kata_available=mvm.kata_available,
+        gvisor_available=mvm.gvisor_available,
+        microvm_backend=mvm.microvm_backend,
+        microvm_ready=mvm.microvm_ready,
+        microvm_setup_hint=mvm.microvm_setup_hint,
         recommended_backend=recommended,
         default_allowlist=list(DEFAULT_LLM_ALLOWLIST),
     )
@@ -626,6 +639,7 @@ def build_sandbox_plan(
     uds_proxy_path: Path | None = None,
     tcp_proxy_port: int | None = None,
     container_image: str | None = None,
+    sandbox_backend_override: str | None = None,
     capabilities_override: SecurityCapabilities | None = None,
 ) -> SandboxPlan:
     """Construct the concrete wrapped argv, mounts, env, and strace pipe FDs for a run."""
@@ -659,24 +673,55 @@ def build_sandbox_plan(
         )
 
     want_isolation = security_profile in ("safe_sandbox", "airgapped")
-    use_bwrap = want_isolation and caps.bwrap_works
-    use_seatbelt = want_isolation and not use_bwrap and caps.seatbelt_works
+    pref = (sandbox_backend_override or "auto").strip().lower()
     eff_container_image = (container_image or os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "")).strip()
-    use_container = (
-        want_isolation
-        and not use_bwrap
-        and not use_seatbelt
-        and bool(caps.container_runtime)
-        and bool(eff_container_image)
-    )
-    if want_isolation and not (use_bwrap or use_seatbelt or use_container):
+
+    use_microvm = False
+    use_bwrap = False
+    use_seatbelt = False
+    use_container = False
+
+    if want_isolation:
+        if pref == "microvm":
+            if not caps.microvm_ready or not caps.microvm_backend:
+                raise RuntimeError(
+                    f"Tier-4 MicroVM isolation was explicitly requested, but no MicroVM backend is ready. {caps.microvm_setup_hint}"
+                )
+            use_microvm = True
+        elif pref in ("docker", "podman"):
+            rt = pref if (pref == "docker" and caps.docker_available) or (pref == "podman" and caps.podman_available) else None
+            if not rt or not eff_container_image:
+                raise RuntimeError(
+                    f"Container sandbox '{pref}' was explicitly requested, but requires {pref} installed and AGENT_HUB_SANDBOX_IMAGE set."
+                )
+            use_container = True
+        elif pref == "bwrap":
+            if not caps.bwrap_works:
+                raise RuntimeError("Bubblewrap (bwrap) sandbox was explicitly requested but is not available on this host.")
+            use_bwrap = True
+        elif pref == "seatbelt":
+            if not caps.seatbelt_works:
+                raise RuntimeError("macOS Seatbelt (sandbox-exec) was explicitly requested but is not available on this host.")
+            use_seatbelt = True
+        else:
+            use_bwrap = caps.bwrap_works
+            use_seatbelt = not use_bwrap and caps.seatbelt_works
+            use_microvm = not use_bwrap and not use_seatbelt and caps.microvm_ready and bool(caps.microvm_backend)
+            use_container = (
+                not use_bwrap
+                and not use_seatbelt
+                and not use_microvm
+                and bool(caps.container_runtime)
+                and bool(eff_container_image)
+            )
+    if want_isolation and not (use_bwrap or use_seatbelt or use_container or use_microvm):
         hint = (
             " Set AGENT_HUB_SANDBOX_IMAGE=<image> to enable container isolation."
             if caps.container_runtime
             else ""
         )
         notes.append(
-            "OS-level sandbox (bwrap / macOS Seatbelt / container) is unavailable in this environment; "
+            "OS-level sandbox (bwrap / macOS Seatbelt / MicroVM / container) is unavailable in this environment; "
             f"falling back to host-monitored isolation (scrubbed env + worktree + allowlist proxy + audit).{hint}"
         )
 
@@ -714,7 +759,7 @@ def build_sandbox_plan(
     pass_fds: tuple[int, ...] = ()
     inner_argv = list(argv)
 
-    use_strace = caps.strace_works and exec_mode == "stream" and not use_container
+    use_strace = caps.strace_works and exec_mode == "stream" and not use_container and not use_microvm
     if use_strace:
         trace_r, trace_w = os.pipe()
         os.set_inheritable(trace_w, True)
@@ -950,11 +995,35 @@ def build_sandbox_plan(
             notes.append(
                 f"macOS Seatbelt (sandbox-exec) kernel profile active: writes confined, host credentials blocked, outbound confined to allowlist proxy ({len(eff_allowlist)} pattern(s))."
             )
-    elif use_container and caps.container_runtime:
+    elif use_microvm and caps.microvm_backend:
+        if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
+            uses_tcp_proxy = True
+        m_argv, m_mounts, m_notes = build_microvm_argv(
+            backend=caps.microvm_backend,
+            argv=list(argv),
+            cwd=cwd,
+            worktree_path=worktree_path,
+            artifact_dir=artifact_dir,
+            run_dir=run_dir,
+            extra_ro_dirs=extra_ro_dirs,
+            extra_rw_dirs=extra_rw_dirs,
+            child_env=child_env,
+            network_policy=eff_net,
+            tcp_proxy_port=tcp_proxy_port,
+            uds_proxy_path=uds_proxy_path,
+            container_image=eff_container_image,
+        )
+        for m in m_mounts:
+            mounts.append(SandboxMount(path=m["path"], mode=m["mode"], role=m["role"]))
+        notes.extend(m_notes)
+        wrapped_argv = m_argv
+        backend = f"microvm:{caps.microvm_backend}"
+    elif use_container and (pref in ("docker", "podman") or caps.container_runtime):
+        eff_rt = pref if pref in ("docker", "podman") else (caps.container_runtime or "docker")
         if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
             uses_tcp_proxy = True
         c_argv, c_mounts, c_notes = build_container_sandbox_argv(
-            runtime=caps.container_runtime,
+            runtime=eff_rt,
             image=eff_container_image,
             argv=list(argv),
             cwd=cwd,
@@ -969,7 +1038,7 @@ def build_sandbox_plan(
         mounts.extend(c_mounts)
         notes.extend(c_notes)
         wrapped_argv = c_argv
-        backend = caps.container_runtime
+        backend = eff_rt
     else:
         # Host-monitored fallback (still gets isolated Git worktree, scrubbed env, loopback allowlist proxy, and strace!)
         mounts.append(SandboxMount(path=str(cwd), mode="rw", role="worktree" if worktree_path else "target"))

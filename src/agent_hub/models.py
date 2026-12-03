@@ -14,6 +14,7 @@ RunStatus = Literal["queued", "running", "awaiting_input", "succeeded", "failed"
 TargetConvention = Literal["agents", "claude", "both"]
 SecurityProfile = Literal["safe_sandbox", "airgapped", "monitored", "unrestricted"]
 NetworkPolicy = Literal["none", "allowlist", "monitored", "unrestricted"]
+SandboxBackendPreference = Literal["auto", "bwrap", "seatbelt", "docker", "podman", "microvm"]
 
 
 class RepoInfo(BaseModel):
@@ -204,6 +205,7 @@ class RunRequest(BaseModel):
     security_profile: SecurityProfile | None = None
     network_policy: NetworkPolicy | None = None
     network_allowlist: list[str] = Field(default_factory=list)
+    sandbox_backend: SandboxBackendPreference = "auto"
     scrub_env: bool | None = None
     cli_auth_passthrough: bool = True
 
@@ -219,6 +221,15 @@ class SecurityCapabilities(BaseModel):
     container_runtime: str | None = None
     seatbelt_available: bool = False
     seatbelt_works: bool = False
+    kvm_available: bool = False
+    firecracker_available: bool = False
+    qemu_available: bool = False
+    lima_available: bool = False
+    kata_available: bool = False
+    gvisor_available: bool = False
+    microvm_backend: str | None = None
+    microvm_ready: bool = False
+    microvm_setup_hint: str = ""
     recommended_backend: str = "host-monitored"
     default_allowlist: list[str] = Field(default_factory=list)
 

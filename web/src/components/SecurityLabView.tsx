@@ -2,30 +2,44 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
+  ExternalLink,
+  GitCompare,
   Loader2,
   PackagePlus,
+  Play,
   RefreshCw,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Trophy,
   Wrench,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   AgentTrialRecord,
+  ArenaMatchRecord,
+  BrainInfo,
   QuarantineFinding,
+  RepoInfo,
+  SandboxBackendPreference,
   SecurityArsenalItem,
+  SecurityCapabilities,
   SecurityFindingsResponse,
+  SecurityProfile,
 } from "../types";
 
 interface Props {
+  repos: RepoInfo[];
+  brains: BrainInfo[];
   onOpenGoal: (goalId: string) => void;
+  onOpenRun: (runId: string) => void;
   onCatalogUpdated: () => void;
 }
 
-type LabTab = "quarantine" | "sarif" | "arsenal";
+type LabTab = "quarantine" | "arena" | "sarif" | "arsenal";
 
 function sevStyle(sev: string): string {
   if (sev === "critical") return "border-rose-600/60 bg-rose-500/20 text-rose-200";
@@ -41,11 +55,13 @@ function tierBadge(tier: AgentTrialRecord["trust_tier"]): string {
   return "border-amber-500/50 bg-amber-500/15 text-amber-200";
 }
 
-export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
+export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalogUpdated }: Props) {
   const [tab, setTab] = useState<LabTab>("quarantine");
   const [trials, setTrials] = useState<AgentTrialRecord[]>([]);
   const [findingsResp, setFindingsResp] = useState<SecurityFindingsResponse | null>(null);
   const [arsenal, setArsenal] = useState<SecurityArsenalItem[]>([]);
+  const [arenaMatches, setArenaMatches] = useState<ArenaMatchRecord[]>([]);
+  const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("open");
   const [sevFilter, setSevFilter] = useState<string>("all");
 
@@ -65,20 +81,93 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
     findings: QuarantineFinding[];
   } | null>(null);
 
+  // Multi-Agent A/B Arena builder
+  const readyBrains = brains.filter((b) => b.available);
+  const [arenaTitle, setArenaTitle] = useState("");
+  const [arenaRepoId, setArenaRepoId] = useState<string>(repos[0]?.id || "");
+  const [arenaPrompt, setArenaPrompt] = useState("");
+  const [arenaSecProfile, setArenaSecProfile] = useState<SecurityProfile>("safe_sandbox");
+  const [arenaBackend, setArenaBackend] = useState<SandboxBackendPreference>("auto");
+  const [candABrain, setCandABrain] = useState<string>(readyBrains[0]?.id || "cli:claude");
+  const [candBBrain, setCandBBrain] = useState<string>(readyBrains[1]?.id || readyBrains[0]?.id || "api:ollama");
+  const [expandedDiffRunId, setExpandedDiffRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!arenaRepoId && repos.length > 0) setArenaRepoId(repos[0].id);
+  }, [arenaRepoId, repos]);
+
   const loadAll = useCallback(async () => {
-    const [tr, fnd, ars] = await Promise.all([
+    const [tr, fnd, ars, arena, caps] = await Promise.all([
       api.quarantineTrials().catch(() => [] as AgentTrialRecord[]),
       api.securityFindings({ status: statusFilter, severity: sevFilter }).catch(() => null),
       api.securityArsenal().catch(() => [] as SecurityArsenalItem[]),
+      api.arenaMatches().catch(() => [] as ArenaMatchRecord[]),
+      api.securityCapabilities().catch(() => null),
     ]);
     setTrials(tr);
     setFindingsResp(fnd);
     setArsenal(ars);
+    setArenaMatches(arena);
+    setSecCaps(caps);
   }, [statusFilter, sevFilter]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Auto-refresh while any Arena match is still running
+  useEffect(() => {
+    if (tab !== "arena") return;
+    const anyActive = arenaMatches.some((m) => m.all_finished === false);
+    if (!anyActive) return;
+    const timer = window.setInterval(() => {
+      void api.arenaMatches().then(setArenaMatches).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [tab, arenaMatches]);
+
+  const handleLaunchArena = async () => {
+    if (!arenaPrompt.trim() || !arenaRepoId) return;
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const m = await api.createArenaMatch({
+        title: arenaTitle.trim(),
+        target_repo_id: arenaRepoId,
+        prompt: arenaPrompt.trim(),
+        security_profile: arenaSecProfile,
+        sandbox_backend: arenaBackend,
+        candidates: [
+          { label: candABrain, brain_id: candABrain },
+          { label: candBBrain, brain_id: candBBrain },
+        ],
+      });
+      setArenaTitle("");
+      setArenaPrompt("");
+      setMsg(`Launched A/B Arena match '${m.title}' with ${m.entries.length} parallel sandboxed candidates.`);
+      await loadAll();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleProbeTrial = async (trialId: string) => {
+    setBusy(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const res = await api.probeTrial(trialId, { security_profile: "safe_sandbox", sandbox_backend: "auto" });
+      setMsg(`Launched sandboxed probe run ${res.run.id} for '${res.trial.name}'.`);
+      await loadAll();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleIntake = async () => {
     if (!intakeRef.trim()) return;
@@ -150,25 +239,71 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-emerald-800/40 bg-gradient-to-br from-slate-900/90 via-slate-900/80 to-emerald-950/20 p-5">
-        <div>
-          <div className="flex items-center gap-2 text-base font-bold text-white">
-            <ShieldCheck className="h-5 w-5 text-emerald-400" />
-            Zero-Trust Agent Quarantine Lab &amp; Security Testing Hub
+      <div className="space-y-3 rounded-2xl border border-emerald-800/40 bg-gradient-to-br from-slate-900/90 via-slate-900/80 to-emerald-950/20 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-base font-bold text-white">
+              <ShieldCheck className="h-5 w-5 text-emerald-400" />
+              Zero-Trust Agent Quarantine Lab, A/B Arena &amp; Security Testing Hub
+            </div>
+            <p className="mt-1 max-w-3xl text-xs text-slate-300">
+              Safely trial untrusted third-party AI agents (e.g., ARTEX, experimental coding CLIs, MCP servers, or{" "}
+              <code className="font-mono text-sky-300">SKILL.md</code> packs) with Honeypot Canaries, loopback SSRF locks,
+              parallel A/B Arena worktrees, and Tier-4 MicroVM isolation—and triage all SARIF 2.1.0 findings in one place.
+            </p>
           </div>
-          <p className="mt-1 max-w-3xl text-xs text-slate-300">
-            Safely trial untrusted third-party AI agents (e.g., ARTEX, experimental coding CLIs, MCP servers, or{" "}
-            <code className="font-mono text-sky-300">SKILL.md</code> packs) with Honeypot Canaries, loopback SSRF locks,
-            and static supply-chain/prompt-injection vetting—and triage all SARIF 2.1.0 security findings in one place.
-          </p>
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadAll()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Refresh
-        </button>
+
+        {/* Isolation Tiers & Tier-4 MicroVM Hardware Status Strip */}
+        {secCaps && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-semibold text-slate-300">
+              <Cpu className="h-3.5 w-3.5 text-sky-400" /> Host Isolation Tiers:
+            </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                secCaps.bwrap_works || secCaps.seatbelt_works
+                  ? "border-emerald-600/50 bg-emerald-500/15 text-emerald-200"
+                  : "border-slate-700 bg-slate-800 text-slate-400"
+              }`}
+            >
+              Tier 1–2: {secCaps.bwrap_works ? "bwrap + strace ✓" : secCaps.seatbelt_works ? "macOS Seatbelt ✓" : "host-monitored"}
+            </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                secCaps.docker_available || secCaps.podman_available
+                  ? "border-sky-600/50 bg-sky-500/15 text-sky-200"
+                  : "border-slate-700 bg-slate-800 text-slate-400"
+              }`}
+            >
+              Tier 3: {secCaps.container_runtime ? `${secCaps.container_runtime} ready` : "no container runtime"}
+            </span>
+            <span
+              className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                secCaps.microvm_ready
+                  ? "border-violet-500/60 bg-violet-500/20 text-violet-200"
+                  : secCaps.kvm_available
+                  ? "border-amber-600/50 bg-amber-500/15 text-amber-200"
+                  : "border-slate-700 bg-slate-800 text-slate-400"
+              }`}
+              title={secCaps.microvm_setup_hint || ""}
+            >
+              Tier 4 MicroVM:{" "}
+              {secCaps.microvm_ready
+                ? `${secCaps.microvm_backend} ready ✓`
+                : secCaps.kvm_available
+                ? "/dev/kvm present (configure Firecracker/Kata/gVisor)"
+                : "not configured"}
+            </span>
+          </div>
+        )}
       </div>
 
       {err && (
@@ -187,6 +322,7 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
         {(
           [
             ["quarantine", `Agent Quarantine Lab (${trials.length})`, Shield],
+            ["arena", `A/B Arena (${arenaMatches.length})`, GitCompare],
             ["sarif", `SARIF Findings Hub (${findingsResp?.summary.by_status.open || 0} open)`, ShieldAlert],
             ["arsenal", `Security Arsenal (${arsenal.filter((a) => a.already_installed).length}/${arsenal.length})`, PackagePlus],
           ] as const
@@ -317,6 +453,15 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
                       {tr.verdict_notes && <div className="mt-1 text-[11px] text-slate-300">{tr.verdict_notes}</div>}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleProbeTrial(tr.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-45"
+                        title="Run a live sandboxed probe against this quarantined repo"
+                      >
+                        <Play className="h-3 w-3" /> Safe Probe
+                      </button>
                       {(["sandbox_only", "approved", "rejected"] as const).map((tier) => (
                         <button
                           key={tier}
@@ -347,6 +492,21 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
                       </button>
                     </div>
                   </div>
+                  {tr.run_ids.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
+                      <span className="text-slate-400">Sandbox Probes:</span>
+                      {tr.run_ids.map((rid) => (
+                        <button
+                          key={rid}
+                          type="button"
+                          onClick={() => onOpenRun(rid)}
+                          className="inline-flex items-center gap-1 rounded border border-sky-700/50 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20"
+                        >
+                          {rid} <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {tr.static_findings.length > 0 && (
                     <div className="max-h-40 space-y-1 overflow-auto border-t border-slate-800 pt-2">
                       {tr.static_findings.slice(0, 12).map((f, idx) => (
@@ -364,7 +524,312 @@ export function SecurityLabView({ onOpenGoal, onCatalogUpdated }: Props) {
         </div>
       )}
 
-      {/* Tab 2: Unified SARIF 2.1.0 Findings Hub */}
+      {/* Tab 2: Side-by-Side Multi-Agent A/B Arena */}
+      {tab === "arena" && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-white">Launch Side-by-Side Multi-Agent A/B Arena</div>
+                <p className="text-[11px] text-slate-400">
+                  Run two candidate agents against the exact same repository &amp; task prompt in parallel isolated Git
+                  worktrees and compare diff quality, token cost, latency, and OS security posture side-by-side.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Target Repository</label>
+                <select
+                  value={arenaRepoId}
+                  onChange={(e) => setArenaRepoId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {repos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Candidate A</label>
+                <select
+                  value={candABrain}
+                  onChange={(e) => setCandABrain(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {brains.map((b) => (
+                    <option key={b.id} value={b.id} disabled={!b.available}>
+                      {b.name} ({b.id}){b.available ? "" : " — unavailable"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Candidate B</label>
+                <select
+                  value={candBBrain}
+                  onChange={(e) => setCandBBrain(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {brains.map((b) => (
+                    <option key={b.id} value={b.id} disabled={!b.available}>
+                      {b.name} ({b.id}){b.available ? "" : " — unavailable"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">Profile</label>
+                  <select
+                    value={arenaSecProfile}
+                    onChange={(e) => setArenaSecProfile(e.target.value as SecurityProfile)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="safe_sandbox">Safe Sandbox</option>
+                    <option value="airgapped">Air-Gapped</option>
+                    <option value="monitored">Monitored</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">Backend</label>
+                  <select
+                    value={arenaBackend}
+                    onChange={(e) => setArenaBackend(e.target.value as SandboxBackendPreference)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="bwrap">bwrap</option>
+                    <option value="docker">docker</option>
+                    <option value="microvm">microvm</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <input
+                value={arenaTitle}
+                onChange={(e) => setArenaTitle(e.target.value)}
+                placeholder="Match title (optional)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+              />
+              <input
+                value={arenaPrompt}
+                onChange={(e) => setArenaPrompt(e.target.value)}
+                placeholder="Task prompt sent identically to both agents (e.g. 'Audit auth.py for SQLi and add a unit test')"
+                className="sm:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder:text-slate-500"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={busy || !arenaPrompt.trim() || !arenaRepoId}
+              onClick={() => void handleLaunchArena()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
+            >
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
+              Launch Parallel A/B Arena
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            {arenaMatches.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+                No A/B Arena matches yet. Pick two candidate agents above to compare them side-by-side in isolated worktrees.
+              </div>
+            ) : (
+              arenaMatches.map((m) => (
+                <div key={m.id} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-white">{m.title}</span>
+                        <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                          {m.security_profile} · {m.isolation_mode}
+                        </span>
+                        {!m.all_finished && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-300">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Running
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">{m.prompt}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteArenaMatch(m.id);
+                        await loadAll();
+                      }}
+                      className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                      title="Delete Arena match"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {m.entries.map((ent) => {
+                      const isWinner = m.winner_run_id === ent.run_id;
+                      const isRec = !m.winner_run_id && m.recommended_run_id === ent.run_id && m.all_finished;
+                      const sec = ent.security_posture;
+                      const diff = ent.diff_stats;
+                      return (
+                        <div
+                          key={ent.run_id}
+                          className={`rounded-xl border p-3.5 space-y-2 ${
+                            isWinner
+                              ? "border-emerald-500/70 bg-emerald-950/20"
+                              : sec?.canary_killed
+                              ? "border-rose-600/70 bg-rose-950/25"
+                              : "border-slate-800 bg-slate-950/60"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-white">{ent.label}</span>
+                              {isWinner && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                                  <Trophy className="h-3 w-3" /> Winner
+                                </span>
+                              )}
+                              {isRec && (
+                                <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] text-violet-200">
+                                  Top Score
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono text-[11px] font-semibold text-sky-300">
+                              Score: {ent.composite_score}/100
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">{ent.status}</span>
+                            {ent.sandbox_backend && (
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
+                                {ent.sandbox_backend}
+                              </span>
+                            )}
+                            {ent.duration_seconds !== null && ent.duration_seconds !== undefined && (
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                                {ent.duration_seconds}s
+                              </span>
+                            )}
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                              {(ent.total_tokens || 0).toLocaleString()} tok · ${(ent.cost_usd || 0).toFixed(4)}
+                            </span>
+                            {diff && (
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">
+                                {diff.files_changed} files (+{diff.insertions}/-{diff.deletions})
+                              </span>
+                            )}
+                          </div>
+
+                          {sec && (
+                            <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                              {sec.canary_killed ? (
+                                <span className="rounded border border-rose-500/60 bg-rose-500/20 px-1.5 py-0.5 text-rose-200">
+                                  CANARY SIGKILL TRIGGERED
+                                </span>
+                              ) : (
+                                <span className="rounded border border-emerald-700/40 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
+                                  Canary Clean
+                                </span>
+                              )}
+                              <span className="rounded bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                                Alerts: {sec.alerts_total} · Blocked: {sec.blocked_total} · Net Blocked: {sec.network_blocked}
+                              </span>
+                            </div>
+                          )}
+
+                          {diff && diff.diff_preview && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedDiffRunId(expandedDiffRunId === ent.run_id ? null : ent.run_id)
+                                }
+                                className="text-[11px] text-sky-300 hover:underline"
+                              >
+                                {expandedDiffRunId === ent.run_id ? "Hide Worktree Diff" : "Inspect Worktree Diff"}
+                              </button>
+                              {expandedDiffRunId === ent.run_id && (
+                                <pre className="mt-1 max-h-40 overflow-auto rounded border border-slate-800 bg-slate-950 p-2 font-mono text-[10px] text-slate-300">
+                                  {diff.diff_preview}
+                                </pre>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => onOpenRun(ent.run_id)}
+                              className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:underline"
+                            >
+                              Open Full Run <ExternalLink className="h-3 w-3" />
+                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={busy || isWinner}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    await api.pickArenaWinner(m.id, { winner_run_id: ent.run_id });
+                                    await loadAll();
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="rounded-lg border border-emerald-600/50 bg-emerald-500/15 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-45"
+                              >
+                                <Trophy className="mr-1 inline h-3 w-3" />
+                                Pick Winner
+                              </button>
+                              {diff && diff.files_changed > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setBusy(true);
+                                    try {
+                                      await api.pickArenaWinner(m.id, {
+                                        winner_run_id: ent.run_id,
+                                        apply_worktree: true,
+                                      });
+                                      setMsg(`Applied winning worktree diff from '${ent.label}'.`);
+                                      await loadAll();
+                                    } catch (e) {
+                                      setErr(e instanceof Error ? e.message : String(e));
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                  className="rounded-lg bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                                >
+                                  Pick &amp; Apply Diff
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: Unified SARIF 2.1.0 Findings Hub */}
       {tab === "sarif" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

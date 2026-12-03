@@ -118,6 +118,7 @@ export function RunModal({
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
   const [showSandboxDetails, setShowSandboxDetails] = useState(false);
   const [allowlistText, setAllowlistText] = useState("");
+  const [sandboxBackend, setSandboxBackend] = useState<import("../types").SandboxBackendPreference>("auto");
   const [cliAuthPassthrough, setCliAuthPassthrough] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
 
@@ -318,6 +319,7 @@ export function RunModal({
           (effAdapter === "coding-cli" || isCliAsAgent) && execMode === "stream" ? keepSessionOpen : false,
         security_profile: securityProfile,
         network_allowlist: securityProfile === "safe_sandbox" ? parsedAllowlist : [],
+        sandbox_backend: sandboxBackend,
         cli_auth_passthrough: cliAuthPassthrough,
       });
       onLaunched(run);
@@ -878,6 +880,41 @@ export function RunModal({
                 </button>
                 {showSandboxDetails && (
                   <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 text-[11px]">
+                    {(securityProfile === "safe_sandbox" || securityProfile === "airgapped") && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="font-medium text-slate-300">
+                          Sandbox Isolation Backend (Tier 1–4):
+                        </label>
+                        <select
+                          value={sandboxBackend}
+                          onChange={(e) =>
+                            setSandboxBackend(
+                              e.target.value as import("../types").SandboxBackendPreference
+                            )
+                          }
+                          className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-white"
+                        >
+                          <option value="auto">Auto ({secCaps?.recommended_backend || "bwrap"})</option>
+                          <option value="bwrap" disabled={!secCaps?.bwrap_works}>
+                            Linux Bubblewrap (bwrap) {secCaps?.bwrap_works ? "✓" : "(unavailable)"}
+                          </option>
+                          <option value="seatbelt" disabled={!secCaps?.seatbelt_works}>
+                            macOS Seatbelt {secCaps?.seatbelt_works ? "✓" : "(unavailable)"}
+                          </option>
+                          <option value="docker" disabled={!secCaps?.docker_available}>
+                            Docker Container {secCaps?.docker_available ? "" : "(unavailable)"}
+                          </option>
+                          <option value="microvm">
+                            Tier-4 MicroVM ({secCaps?.microvm_ready ? secCaps.microvm_backend : "fail-closed if unconfigured"})
+                          </option>
+                        </select>
+                      </div>
+                    )}
+                    {sandboxBackend === "microvm" && secCaps && !secCaps.microvm_ready && (
+                      <div className="rounded border border-amber-700/50 bg-amber-950/30 px-2 py-1.5 text-[10px] text-amber-200">
+                        {secCaps.microvm_setup_hint}
+                      </div>
+                    )}
                     {securityProfile === "safe_sandbox" && (
                       <div>
                         <label className="mb-1 block font-medium text-slate-300">

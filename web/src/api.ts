@@ -282,6 +282,7 @@ export const api = {
     security_profile?: SecurityProfile;
     network_policy?: NetworkPolicy | null;
     network_allowlist?: string[];
+    sandbox_backend?: import("./types").SandboxBackendPreference;
     scrub_env?: boolean | null;
     cli_auth_passthrough?: boolean;
   }) =>
@@ -496,6 +497,19 @@ export const api = {
     }),
   deleteTrial: (trialId: string) =>
     request<{ deleted: string }>(`/api/quarantine/trials/${trialId}`, { method: "DELETE" }),
+  probeTrial: (
+    trialId: string,
+    payload?: {
+      cli_command?: string;
+      cli_base_args?: string[];
+      security_profile?: SecurityProfile;
+      sandbox_backend?: import("./types").SandboxBackendPreference;
+    }
+  ) =>
+    request<{ trial: import("./types").AgentTrialRecord; run: RunRecord }>(
+      `/api/quarantine/trials/${trialId}/probe`,
+      { method: "POST", body: JSON.stringify(payload || {}) }
+    ),
   auditTextSnippet: (filename: string, content: string) =>
     request<{
       filename: string;
@@ -533,4 +547,41 @@ export const api = {
       `/api/security/arsenal/${capabilityId}/install`,
       { method: "POST" }
     ),
+  arenaMatches: () => request<import("./types").ArenaMatchRecord[]>("/api/arena/matches"),
+  createArenaMatch: (payload: {
+    title?: string;
+    target_repo_id?: string | null;
+    target_path?: string | null;
+    prompt: string;
+    candidates: Array<{
+      label?: string;
+      adapter?: "coding-cli" | "cli-agent" | "cli-engine";
+      runner_cli?: string | null;
+      brain_id?: string | null;
+      model?: string | null;
+      cli_command?: string | null;
+      cli_base_args?: string[];
+      cli_auth_passthrough?: boolean;
+    }>;
+    security_profile?: SecurityProfile;
+    isolation_mode?: IsolationMode;
+    sandbox_backend?: import("./types").SandboxBackendPreference;
+    allow_edits?: boolean;
+  }) =>
+    request<import("./types").ArenaMatchRecord>("/api/arena/matches", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getArenaMatch: (matchId: string) =>
+    request<import("./types").ArenaMatchRecord>(`/api/arena/matches/${matchId}`),
+  pickArenaWinner: (
+    matchId: string,
+    payload: { winner_run_id: string; notes?: string; apply_worktree?: boolean }
+  ) =>
+    request<import("./types").ArenaMatchRecord>(`/api/arena/matches/${matchId}/winner`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteArenaMatch: (matchId: string) =>
+    request<{ deleted: string }>(`/api/arena/matches/${matchId}`, { method: "DELETE" }),
 };

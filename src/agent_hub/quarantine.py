@@ -100,6 +100,18 @@ PROMPT_INJECTION_RULES: list[tuple[str, str, re.Pattern[str], str]] = [
 ]
 
 
+TRUSTED_INSTALLER_URLS_RE = re.compile(
+    r"https?://(astral\.sh/uv/install\.sh|sh\.rustup\.rs|get\.docker\.com|"
+    r"raw\.githubusercontent\.com/nvm-sh/|brew\.sh|install\.python-poetry\.org)",
+    re.IGNORECASE,
+)
+
+DOC_OR_CI_PATH_RE = re.compile(
+    r"(^|/)(README|CHANGELOG|CONTRIBUTING|INSTALL|DOCS?)(_[^/]*)?\.md$|^\.github/workflows/",
+    re.IGNORECASE,
+)
+
+
 def scan_text_for_risks(
     text: str,
     *,
@@ -109,6 +121,10 @@ def scan_text_for_risks(
     """Scan a single text file (`SKILL.md`, `AGENTS.md`, MCP JSON, or source code) for security risks."""
     findings: list[dict[str, Any]] = []
     lines = text.splitlines()
+    norm_rel = relpath.replace("\\", "/")
+    is_regular_doc_or_ci = bool(DOC_OR_CI_PATH_RE.search(norm_rel)) and not any(
+        name in norm_rel.upper() for name in ("SKILL.MD", "AGENTS.MD", "CLAUDE.MD")
+    )
 
     # 1. Stealth Unicode / BiDi characters
     for idx, ln in enumerate(lines, start=1):
@@ -138,13 +154,22 @@ def scan_text_for_risks(
         if m:
             line_no = text[: m.start()].count("\n") + 1
             snippet = lines[line_no - 1].strip()[:180] if 0 < line_no <= len(lines) else m.group(0)[:180]
+            eff_severity = severity
+            eff_message = message
+            if rule_id == "AH-SC-001" and is_regular_doc_or_ci:
+                if TRUSTED_INSTALLER_URLS_RE.search(snippet):
+                    eff_severity = "low"
+                    eff_message = "Well-known upstream installer snippet in documentation/CI (review URL before running)"
+                else:
+                    eff_severity = "medium"
+                    eff_message = "Pipe-to-shell snippet in documentation/CI (verify script integrity before running)"
             findings.append(
                 {
                     "rule_id": rule_id,
-                    "severity": severity,
+                    "severity": eff_severity,
                     "file_path": relpath,
                     "start_line": line_no,
-                    "message": message,
+                    "message": eff_message,
                     "snippet": snippet,
                 }
             )

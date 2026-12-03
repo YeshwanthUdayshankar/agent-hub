@@ -11,6 +11,7 @@ flowchart TB
     subgraph UI["React + Vite + Tailwind + xterm.js SPA (Code-Split, Hash Deep-Links)"]
         Dash["Overview & Cost/Savings Strip"]
         GoalsUI["Goals (Plan -> Gate -> Execute -> Report -> PR)"]
+        SecUI["Security Lab (Quarantine / A/B Arena / SARIF Hub / Arsenal)"]
         RunsUI["Runs (Activity / Raw / PTY / OS Audit / Data Shared / Diff)"]
         AssetsUI["Repos / Skills / Agents / Engines / Map"]
         SettingsUI["Runners & Config (Env / Budget / License / Policy)"]
@@ -19,6 +20,7 @@ flowchart TB
     subgraph API["FastAPI Local Control Plane (127.0.0.1:8765)"]
         Core["server.py (Catalog, Runs, WS /api/events)"]
         GoalsR["routers/goals.py (Campaigns, Installs, Knowledge, WS)"]
+        SecR["routers/security_lab.py (Quarantine, A/B Arena, SARIF, Arsenal)"]
         AutoR["routers/automation.py (Templates, Schedules)"]
         McpR["routers/mcp.py (MCP Consumer + POST /api/mcp Producer)"]
         ProR["routers/pro.py (License, Cost Analytics, Worktree PR, Policy, Audit Bundles)"]
@@ -27,9 +29,9 @@ flowchart TB
     subgraph Engine["Execution, Security & Persistence Layer"]
         Policy["Policy-as-Code Gate (policy.py)"]
         GO["Goal Orchestrator (Dual-Graph Planner + Workers + Verifier + Checkpoints)"]
-        RO["Run Orchestrator (CLI Engines / Coding CLIs / CLI-as-Agent / ModelPool)"]
-        SB["Cross-OS Sandbox (Linux bwrap+strace | macOS Seatbelt | Docker/Podman)"]
-        Proxy["Egress Domain-Allowlist Proxy (UDS / TCP)"]
+        RO["Run Orchestrator & A/B Arena (CLI Engines / Coding CLIs / CLI-as-Agent / ModelPool)"]
+        SB["4-Tier Cross-OS Sandbox (bwrap+strace | macOS Seatbelt | Docker/Podman | Tier-4 MicroVM)"]
+        Proxy["Egress Domain-Allowlist Proxy (UDS / TCP + Loopback SSRF Lock + Honeypot Canaries)"]
         WT["Git Worktree Manager & 1-Click PR Creator"]
         Audit["Ed25519 Signed Audit Bundles & Data-Shared Ledger"]
         DB["SQLite (Versioned schema_migrations)"]
@@ -54,12 +56,13 @@ flowchart TB
 | **Unified LLM Client & ModelPool** | `src/agent_hub/runner/llm_client.py`, `src/agent_hub/runner/providers.py` | Zero-dependency stdlib OpenAI-compatible/Anthropic/Gemini client; detects local Ollama, cloud APIs, and coding CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`); automatic 429/quota cooldown & failover. |
 | **Goal Orchestrator (ARTEX)** | `src/agent_hub/runner/goal_orchestrator.py`, `src/agent_hub/runner/goal_planner.py` | Zero-tool Strategist Planner generating minimal reviewable Intent DAGs, human permission gates, selective wake-ups, read-only worktree skipping, `verify_intent_outcome` Verifier, `trust="untrusted"` fact tagging, immutable checkpoints (`state.json`, `execution_plan.md`), Phase `N → N+1` continuation/forking, durable auto-resume, and Workspace Knowledge Store. |
 | **Permission-Gated Capability Installer** | `src/agent_hub/runner/capability_installer.py`, `src/agent_hub/builtin_tools/web_search_agent.py` | Proposes missing built-in agents (e.g., SSRF-hardened zero-dependency Web Search Agent), skills, subagents, or CLI packages; requires explicit approval + typed confirmation for unvetted packages; installs packages in isolated per-tool venvs. |
-| **Cross-Platform OS Sandbox** | `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/proxy.py`, `src/agent_hub/runner/os_audit.py`, `src/agent_hub/runner/data_ledger.py` | **Linux:** `bwrap --unshare-net` + UDS allowlist proxy + `strace` syscall audit. **macOS:** Apple Seatbelt (`sandbox-exec` SBPL) blocking writes outside approved dirs, blocking `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, and locking network to `none` or loopback proxy. **Container hosts:** `docker`/`podman` fallback (`--read-only`, `--cap-drop=ALL`, `--network=none`). Full **OS Interactions** & **Data Shared** provenance ledger. |
+| **4-Tier Cross-Platform OS & MicroVM Sandbox** | `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/microvm.py`, `src/agent_hub/runner/proxy.py`, `src/agent_hub/runner/os_audit.py`, `src/agent_hub/runner/data_ledger.py` | **Tier 1–2 (OS Native):** Linux `bwrap --unshare-net` + UDS allowlist proxy + `strace` syscall audit + tmpfs size caps + `RLIMIT_CORE=0`/`RLIMIT_FSIZE=512MB`; macOS Apple Seatbelt (`sandbox-exec` SBPL) blocking writes outside approved dirs, blocking `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, and locking network to `none` or loopback proxy. **Tier 3 (Container):** `docker`/`podman` (`--read-only`, `--cap-drop=ALL`, `--network=none`). **Tier 4 (MicroVM):** Hardware-virtualized **Firecracker KVM**, **Kata Containers** (`--runtime=kata`), **gVisor** (`--runtime=runsc`), and **Lima** (`limactl`) with honest capability probing (`/dev/kvm` detection) and **fail-closed** enforcement when `sandbox_backend="microvm"` is explicitly requested without ready VM assets. |
 | **Bidirectional MCP** | `src/agent_hub/runner/mcp_client.py`, `src/agent_hub/mcp_server.py`, `src/agent_hub/routers/mcp.py` | Consumes external stdio (sandboxed via `bwrap`) and HTTP MCP servers into the Goal Planner catalog; exposes Agent Hub itself via `POST /api/mcp` and `agent-hub mcp` stdio bridge. |
 | **Policy-as-Code Guardrails** | `src/agent_hub/policy.py` | Declarative `policy.yaml` enforced at runtime before runs, goals, and capability installs (forbid unrestricted profile, require sandbox for goals, block egress domains, block unvetted installs, enforce token/monthly USD caps). |
 | **Tamper-Evident Signed Audit Bundles** | `src/agent_hub/audit_bundle.py` | Exports self-contained `agent-hub.audit-bundle.v1` JSON evidence packs for any Run or Goal, SHA-256 hashing every section and signing the canonical manifest with a local mode-`0600` Ed25519 key; verifiable via `POST /api/audit-bundle/verify`. |
-| **Agent Quarantine Lab & Honeypot Canaries** | `src/agent_hub/quarantine.py`, `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/proxy.py` | Zero-execution static intake scanner (npm/pip hooks, credential harvesting, stealth Unicode, prompt injection), Trust Scorecard (`0–100`), Honeypot Canary decoy credentials with active `SIGKILL` tripwires, loopback control-plane SSRF & anti-DNS-rebinding guards, and Zero-Key credential-injecting proxy support. |
-| **Unified SARIF 2.1.0 Hub & Security Arsenal** | `src/agent_hub/sarif_hub.py`, `src/agent_hub/builtin_tools/mcp_skill_auditor.py`, `src/agent_hub/routers/security_lab.py` | Deduplicated SARIF 2.1.0 & `lint-report.json` Findings Triage UI, suppressions, 1-click **Fix & Verify** Goal creation, built-in zero-dependency **MCP & `SKILL.md` Security Auditor**, and 1-click vetted Security Arsenal (Semgrep, Bandit, Checkov, pip-audit, Promptfoo, specialist Security Subagents & Skills). |
+| **Agent Quarantine Lab & Honeypot Canaries** | `src/agent_hub/quarantine.py`, `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/proxy.py` | Zero-execution static intake scanner (npm/pip hooks, credential harvesting, stealth Unicode, prompt injection, context-calibrated `AH-SC-001` scoring to avoid false-rejecting README/CI upstream installers), Trust Scorecard (`0–100`), 1-click **Safe Probe** runs linked to trials, Honeypot Canary decoy credentials with active `SIGKILL` tripwires (`<0.1s` termination), loopback control-plane SSRF & anti-DNS-rebinding guards, and Zero-Key credential-injecting HTTP proxy support. |
+| **Side-by-Side Multi-Agent A/B Arena** | `src/agent_hub/arena.py`, `src/agent_hub/routers/security_lab.py`, `web/src/components/SecurityLabView.tsx` | Runs 2–4 candidate agents against the exact same target repository & prompt in parallel isolated Git worktrees + sandboxes; computes live composite scorecards comparing status, diff stats & unified diff preview, token/USD cost, latency, OS alerts, blocked egress, and Canary Kill-Switch triggers, with 1-click **Pick Winner** & **Pick & Apply Diff**. |
+| **Unified SARIF 2.1.0 Hub & Security Arsenal** | `src/agent_hub/sarif_hub.py`, `src/agent_hub/builtin_tools/mcp_skill_auditor.py`, `src/agent_hub/routers/security_lab.py` | Deduplicated SARIF 2.1.0 & `lint-report.json` Findings Triage UI, suppressions, 1-click **Fix & Verify** Goal creation, built-in zero-dependency **MCP & `SKILL.md` Security Auditor**, and 1-click vetted Security Arsenal (13 security tools, specialist AppSec/Red-Team Subagents, and Audit Skills). |
 | **Offline Ed25519 Licensing** | `src/agent_hub/licensing.py`, `scripts/issue_license.py` | Pure-Python RFC 8032 Ed25519 offline license verifier & issuer (`AHPRO-<payload>.<sig>`, zero external crypto deps, zero phone-home). |
 | **Cost & Local-Model Savings Analytics** | `src/agent_hub/analytics.py` | Blended USD rate cards across Anthropic/OpenAI/Gemini/OpenRouter/Ollama, actual vs. estimated spend, quantified savings from local models, monthly budget progress bar, and CSV export. |
 | **1-Click Worktree → PR** | `src/agent_hub/runner/pr_creator.py`, `web/src/components/CreatePrModal.tsx` | Dry-run preview and 1-click commit/push/PR (`gh`/`glab` + compare URL fallback) embedding an auto-generated **Security & Provenance Scorecard** in the PR description. |
@@ -84,4 +87,15 @@ flowchart TB
 - **Runs & Provenance:** `POST /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/input`, `GET /api/runs/{id}/os-audit`, `GET /api/runs/{id}/data-shared`, `GET /api/runs/{id}/diff`, `POST /api/runs/{id}/worktree/apply|discard`, `POST /api/runs/{id}/pr`, `GET /api/runs/{id}/audit-bundle`
 - **Goal Orchestrator:** `POST /api/goals`, `GET /api/goals/{id}`, `POST /api/goals/{id}/approve|replan|pause|resume|cancel|continue|checkpoint`, `POST /api/goals/{id}/installs/{iid}/approve|reject`, `GET /api/goals/{id}/state|plan.md|audit-bundle`, `POST /api/goals/{id}/worktree/apply|discard|pr`, `GET /api/knowledge`
 - **MCP:** `GET/POST/DELETE /api/mcp-servers`, `POST /api/mcp-servers/{id}/sync`, `POST /api/mcp`
+- **Security Lab, Quarantine & A/B Arena:** `GET /api/quarantine/trials`, `POST /api/quarantine/intake`, `POST /api/quarantine/trials/{id}/probe`, `POST /api/quarantine/trials/{id}/verdict`, `DELETE /api/quarantine/trials/{id}`, `POST /api/quarantine/audit-text`, `GET/POST /api/arena/matches`, `GET/DELETE /api/arena/matches/{id}`, `POST /api/arena/matches/{id}/winner`, `GET /api/security/findings`, `POST /api/security/sarif/ingest`, `POST /api/security/sarif/sync-runs`, `PATCH /api/security/findings/{id}`, `POST /api/security/findings/{id}/remediate`, `GET /api/security/arsenal`, `POST /api/security/arsenal/{id}/install`
 - **Pro, Policy & Governance:** `GET/DELETE /api/license`, `POST /api/license/activate`, `GET /api/analytics/costs`, `PUT /api/analytics/budget`, `GET /api/analytics/costs/export.csv`, `GET/PUT /api/policy`, `POST /api/audit-bundle/verify`
+
+---
+
+## 5. Configuring Tier-4 MicroVM Isolation
+
+Agent Hub automatically inspects host virtualization capabilities via `GET /api/security/capabilities` and fails closed (returning HTTP `400`) if `sandbox_backend="microvm"` is explicitly requested without a ready hypervisor/image:
+
+- **Linux (Firecracker KVM):** Ensure `/dev/kvm` is accessible, install `firecracker`, and export `AGENT_HUB_FIRECRACKER_KERNEL=/path/to/vmlinux` and `AGENT_HUB_FIRECRACKER_ROOTFS=/path/to/rootfs.ext4`.
+- **Linux (Kata Containers or gVisor):** Register `kata` or `runsc` as a Docker runtime and export `AGENT_HUB_SANDBOX_IMAGE=<your-sandbox-image>`.
+- **macOS (Lima MicroVM):** Run `brew install lima && limactl start --name=agent-hub-vm template://ubuntu-lts` (or set `AGENT_HUB_LIMA_INSTANCE=<name>`).

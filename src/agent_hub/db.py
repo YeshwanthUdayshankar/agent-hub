@@ -340,6 +340,22 @@ CREATE TABLE IF NOT EXISTS security_findings (
   last_seen_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS arena_matches (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  target_repo_id TEXT,
+  target_path TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  security_profile TEXT NOT NULL DEFAULT 'safe_sandbox',
+  isolation_mode TEXT NOT NULL DEFAULT 'worktree',
+  sandbox_backend TEXT,
+  entries_json TEXT NOT NULL DEFAULT '[]',
+  winner_run_id TEXT,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_assets_kind ON assets(kind);
 CREATE INDEX IF NOT EXISTS idx_assets_repo ON assets(repo_id);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(started_at DESC);
@@ -349,6 +365,7 @@ CREATE INDEX IF NOT EXISTS idx_goals_updated ON goal_campaigns(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_goal_intents_campaign ON goal_intents(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_trials_updated ON agent_trials(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_findings_sev_status ON security_findings(status, severity);
+CREATE INDEX IF NOT EXISTS idx_arena_updated ON arena_matches(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, anchor);
 CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_goal_installs_campaign ON goal_install_requests(campaign_id, created_at);
@@ -1974,3 +1991,73 @@ class HubDatabase:
             )
             await self.conn.commit()
         return await self.get_security_finding(finding_id)
+
+    # ---- Multi-Agent A/B Arena Matches ----
+
+    @staticmethod
+    def _row_to_arena_match(row: aiosqlite.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "target_repo_id": row["target_repo_id"],
+            "target_path": row["target_path"],
+            "prompt": row["prompt"],
+            "security_profile": row["security_profile"],
+            "isolation_mode": row["isolation_mode"],
+            "sandbox_backend": row["sandbox_backend"],
+            "entries": json.loads(row["entries_json"] or "[]"),
+            "winner_run_id": row["winner_run_id"],
+            "notes": row["notes"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    async def upsert_arena_match(self, match: dict[str, Any]) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO arena_matches (
+                  id, title, target_repo_id, target_path, prompt, security_profile,
+                  isolation_mode, sandbox_backend, entries_json, winner_run_id,
+                  notes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  title=excluded.title,
+                  entries_json=excluded.entries_json,
+                  winner_run_id=excluded.winner_run_id,
+                  notes=excluded.notes,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    match["id"],
+                    match["title"],
+                    match.get("target_repo_id"),
+                    match["target_path"],
+                    match["prompt"],
+                    match.get("security_profile", "safe_sandbox"),
+                    match.get("isolation_mode", "worktree"),
+                    match.get("sandbox_backend"),
+                    json.dumps(match.get("entries", [])),
+                    match.get("winner_run_id"),
+                    match.get("notes", ""),
+                    match["created_at"],
+                    match["updated_at"],
+                ),
+            )
+            await self.conn.commit()
+
+    async def list_arena_matches(self, limit: int = 50) -> list[dict[str, Any]]:
+        cur = await self.conn.execute(
+            "SELECT * FROM arena_matches ORDER BY updated_at DESC LIMIT ?", (limit,)
+        )
+        return [self._row_to_arena_match(r) for r in await cur.fetchall()]
+
+    async def get_arena_match(self, match_id: str) -> dict[str, Any] | None:
+        cur = await self.conn.execute("SELECT * FROM arena_matches WHERE id = ?", (match_id,))
+        row = await cur.fetchone()
+        return self._row_to_arena_match(row) if row else None
+
+    async def delete_arena_match(self, match_id: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM arena_matches WHERE id = ?", (match_id,))
+            await self.conn.commit()

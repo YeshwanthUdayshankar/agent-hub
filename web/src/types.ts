@@ -19,6 +19,7 @@ export type RunStatus =
 export type TargetConvention = "agents" | "claude" | "both";
 export type SecurityProfile = "safe_sandbox" | "airgapped" | "monitored" | "unrestricted";
 export type NetworkPolicy = "none" | "allowlist" | "monitored" | "unrestricted";
+export type SandboxBackendPreference = "auto" | "bwrap" | "seatbelt" | "docker" | "podman" | "microvm";
 
 export interface SecurityCapabilities {
   platform: string;
@@ -31,6 +32,15 @@ export interface SecurityCapabilities {
   container_runtime?: string | null;
   seatbelt_available: boolean;
   seatbelt_works?: boolean;
+  kvm_available?: boolean;
+  firecracker_available?: boolean;
+  qemu_available?: boolean;
+  lima_available?: boolean;
+  kata_available?: boolean;
+  gvisor_available?: boolean;
+  microvm_backend?: string | null;
+  microvm_ready?: boolean;
+  microvm_setup_hint?: string;
   recommended_backend?: string;
   default_allowlist: string[];
 }
@@ -822,4 +832,58 @@ export interface SecurityArsenalItem {
   command_preview: string;
   vetted: boolean;
   already_installed: boolean;
+}
+
+export interface ArenaEntryScorecard {
+  label: string;
+  adapter: string;
+  runner_cli: string | null;
+  brain_id: string | null;
+  model: string | null;
+  cli_command: string | null;
+  run_id: string;
+  status: string;
+  exit_code?: number | null;
+  error_message?: string | null;
+  sandbox_backend?: string | null;
+  worktree_branch?: string | null;
+  duration_seconds?: number | null;
+  total_tokens?: number;
+  cost_usd?: number;
+  local_savings_usd?: number;
+  composite_score: number;
+  security_posture?: {
+    alerts_total: number;
+    blocked_total: number;
+    network_allowed: number;
+    network_blocked: number;
+    files_written: number;
+    canary_killed: boolean;
+    withheld_env_count: number;
+  };
+  diff_stats?: {
+    files_changed: number;
+    insertions: number;
+    deletions: number;
+    diff_preview: string;
+  };
+  output_preview?: string;
+}
+
+export interface ArenaMatchRecord {
+  id: string;
+  title: string;
+  target_repo_id: string | null;
+  target_path: string;
+  prompt: string;
+  security_profile: SecurityProfile;
+  isolation_mode: IsolationMode;
+  sandbox_backend: string | null;
+  winner_run_id: string | null;
+  recommended_run_id?: string | null;
+  all_finished?: boolean;
+  notes: string;
+  entries: ArenaEntryScorecard[];
+  created_at: string;
+  updated_at: string;
 }

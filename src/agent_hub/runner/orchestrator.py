@@ -580,9 +580,33 @@ class RunOrchestrator:
             )
         )
 
+        # Fail-closed validation when user explicitly demands Tier-4 MicroVM or specific backend
+        if eff_sec_profile in ("safe_sandbox", "airgapped") and req.sandbox_backend != "auto":
+            host_caps = detect_security_capabilities()
+            if req.sandbox_backend == "microvm" and not host_caps.microvm_ready:
+                raise ValueError(
+                    f"Tier-4 MicroVM sandbox requested, but no MicroVM hypervisor/image is ready. "
+                    f"{host_caps.microvm_setup_hint}"
+                )
+            if req.sandbox_backend == "bwrap" and not host_caps.bwrap_works:
+                raise ValueError("Bubblewrap (bwrap) sandbox requested, but bwrap is unavailable on this host.")
+            if req.sandbox_backend == "seatbelt" and not host_caps.seatbelt_works:
+                raise ValueError("macOS Seatbelt (sandbox-exec) requested, but Seatbelt is unavailable on this host.")
+            if req.sandbox_backend in ("docker", "podman"):
+                rt_ok = (req.sandbox_backend == "docker" and host_caps.docker_available) or (
+                    req.sandbox_backend == "podman" and host_caps.podman_available
+                )
+                if not rt_ok or not os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip():
+                    raise ValueError(
+                        f"Container sandbox '{req.sandbox_backend}' requested, but requires "
+                        f"{req.sandbox_backend} installed and AGENT_HUB_SANDBOX_IMAGE set."
+                    )
+
         # Persist security preferences in inputs so follow-up turns inherit the exact same policy
         stored_inputs = dict(plan.resolved_inputs)
         stored_inputs["security_profile"] = eff_sec_profile
+        if req.sandbox_backend != "auto":
+            stored_inputs["sandbox_backend"] = req.sandbox_backend
         if req.network_allowlist or plan.extra_allowlist_hosts:
             stored_inputs["network_allowlist"] = eff_allowlist
         if req.scrub_env is not None:
@@ -646,6 +670,7 @@ class RunOrchestrator:
                 security_profile=eff_sec_profile,
                 network_policy=eff_net_policy,
                 network_allowlist=eff_allowlist,
+                sandbox_backend_override=req.sandbox_backend,
                 scrub_env=req.scrub_env,
                 cli_auth_passthrough=req.cli_auth_passthrough,
             )
@@ -929,6 +954,7 @@ class RunOrchestrator:
         security_profile: SecurityProfile = "monitored",
         network_policy: NetworkPolicy | None = None,
         network_allowlist: list[str] | None = None,
+        sandbox_backend_override: str | None = None,
         scrub_env: bool | None = None,
         cli_auth_passthrough: bool = True,
     ) -> None:
@@ -976,7 +1002,12 @@ class RunOrchestrator:
                 if oe.severity in ("warning", "high"):
                     active.publish({"type": "security_alert", "event": oe.model_dump()})
 
-            want_bwrap = security_profile in ("safe_sandbox", "airgapped") and caps.bwrap_works
+            eff_pref = (sandbox_backend_override or "auto").strip().lower()
+            want_bwrap = (
+                security_profile in ("safe_sandbox", "airgapped")
+                and caps.bwrap_works
+                and eff_pref in ("auto", "bwrap")
+            )
             if eff_net in ("allowlist", "monitored"):
                 proxy_sock = (run_dir / "proxy.sock") if want_bwrap else None
                 proxy = EgressAllowlistProxy(
@@ -1013,6 +1044,7 @@ class RunOrchestrator:
                     exec_mode=active.exec_mode,
                     uds_proxy_path=proxy.unix_socket_path if proxy else None,
                     tcp_proxy_port=proxy.listen_port if proxy else None,
+                    sandbox_backend_override=sandbox_backend_override,
                 )
 
                 if audit_collector is not None:
