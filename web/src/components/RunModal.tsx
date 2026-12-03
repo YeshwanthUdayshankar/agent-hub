@@ -797,8 +797,14 @@ export function RunModal({
               </label>
               {secCaps && (
                 <span className="font-mono text-[10px] text-slate-400">
-                  {secCaps.bwrap_works ? "bwrap ready" : "host-monitored"} ·{" "}
-                  {secCaps.strace_works ? "strace OS audit" : "proxy+diff audit"}
+                  {secCaps.bwrap_works
+                    ? "bwrap ready"
+                    : secCaps.seatbelt_works
+                    ? "macOS Seatbelt ready"
+                    : secCaps.recommended_backend && secCaps.recommended_backend !== "host-monitored"
+                    ? `${secCaps.recommended_backend} sandbox ready`
+                    : "host-monitored"}{" "}
+                  · {secCaps.strace_works ? "strace OS audit" : "proxy+diff audit"}
                 </span>
               )}
             </div>

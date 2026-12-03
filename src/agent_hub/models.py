@@ -215,7 +215,11 @@ class SecurityCapabilities(BaseModel):
     strace_available: bool = False
     strace_works: bool = False
     docker_available: bool = False
+    podman_available: bool = False
+    container_runtime: str | None = None
     seatbelt_available: bool = False
+    seatbelt_works: bool = False
+    recommended_backend: str = "host-monitored"
     default_allowlist: list[str] = Field(default_factory=list)
 
 

@@ -70,6 +70,7 @@ def _is_local_origin(origin: str) -> bool:
 def _find_web_dist() -> Path | None:
     candidates = [
         Path(__file__).resolve().parents[2] / "web" / "dist",
+        Path(__file__).resolve().parent / "_web_dist",
         Path.cwd() / "web" / "dist",
     ]
     for c in candidates:

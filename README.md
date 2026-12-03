@@ -34,7 +34,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Run Any CLI as an Agent (Model-Agnostic)** | Toggle any CLI Engine or ad-hoc local binary (`ruff`, `pytest`, `eslint`, `trivy`, `repo-linter`) from **Direct CLI** to **Run as Agent (Goal-Driven)**: auto-probes `--help`, enforces strict single-CLI discrete `argv` (with optional companion CLI allowlist), and runs with **any available brain**—Anthropic, OpenAI, Gemini, OpenRouter, Ollama/OpenAI-compatible endpoints, or installed Coding CLIs—inside `Safe Sandbox`. |
 | **Multi-Turn Context & User Input** | Captures each coding CLI's native conversation/session ID (`agy --conversation`, `claude --resume`, `gemini --resume`, with transcript context-carry fallback), pauses in `awaiting_input` when the agent asks questions or finishes a turn, and lets you reply inline while preserving full LLM context, isolated worktree state, and artifacts across turns. |
 | **Git Worktree Isolation** | Mutating runs execute in isolated Git worktrees (`agent-hub/<run-id>`) with ephemeral skill staging excluded cleanly from diffs, a built-in unified diff viewer, and 1-click **Apply to Target Repo** or **Discard Worktree**. |
-| **OS Sandbox & Zero-Trust Testing** | Test untrusted or new agents safely with 4 selectable security profiles: **Safe Sandbox** (Linux `bwrap --unshare-net` + UDS domain-allowlist proxy + empty `--tmpfs $HOME` hiding `~/.ssh`/`~/.aws`/`~/.gnupg` + scrubbed env + isolated worktree), **Air-Gapped** (zero network), **Monitored** (host runtime + worktree + proxy + syscall audit), and **Unrestricted**. |
+| **OS Sandbox & Zero-Trust Testing** | Test untrusted or new agents safely across Linux, macOS, and containers with 4 selectable security profiles: **Safe Sandbox** (Linux `bwrap --unshare-net` + UDS allowlist proxy, **macOS Seatbelt `sandbox-exec`** kernel write/credential/network confinement, or **Docker/Podman** container fallback via `AGENT_HUB_SANDBOX_IMAGE` + scrubbed env + isolated worktree), **Air-Gapped** (hard zero network), **Monitored** (host runtime + worktree + proxy + audit), and **Unrestricted**. |
 | **OS Interactions & Data-Shared Provenance** | Every run captures kernel syscall telemetry (`strace`: processes, file reads/writes/deletes, chmod, socket connects) plus allowlist proxy egress into the **OS Interactions** tab, and builds a **Data Shared** provenance ledger showing exact prompts/SHA-256, RO/RW mounts, exposed vs. withheld host env vars, files read, mutations, artifacts, and outbound hosts—exportable as Markdown Audit Reports (`.md`) and JSON ledgers. |
 | **Activity & Chat + Live Diagnostics + PTY** | Streams real-time `stream-json` events into a structured **Activity & Chat** timeline (collapsible tool calls, outputs, errors, token usage, cost) alongside a line-numbered, error-highlighted, filterable, downloadable **Raw Log** (`.log`) with Failure Diagnostic Banners—plus an embedded **`xterm.js` PTY** terminal for interactive TUIs. |
 | **Cron Scheduler & OS Autostart** | Schedule any CLI engine, skill, or subagent on recurring 5-field cron schedules (`0 9 * * 1-5`, `*/15 * * * *`, `@daily`, `@weekly`) with Pause/Resume and **Run Now**, plus 1-command OS startup service installation (`systemd --user` on Linux / `launchd` on macOS). |
@@ -62,12 +62,38 @@ For full design decisions, data schemas, and API contracts, see **[docs/REQUIREM
 
 ## Quickstart
 
-### Prerequisites
-- Python **3.12+** and [`uv`](https://docs.astral.sh/uv/)
-- Node.js **20+** and `npm` (only needed to build the frontend UI)
-- `git`
+### Option A: Zero-Node 1-Command Launch (`uvx` / `pipx` / Wheel)
 
-### 1. Install backend & build the frontend
+Published wheels bundle the pre-built React UI inside `agent_hub/_web_dist/` — no Node.js required:
+
+```bash
+# Run directly with uvx (Python 3.12+)
+uvx agent-hub serve --root /path/to/your/projects
+
+# Or install globally with pipx / uv tool
+uv tool install agent-hub
+agent-hub doctor --root /path/to/your/projects
+agent-hub serve --root /path/to/your/projects
+# Open http://127.0.0.1:8765
+```
+
+### Option B: Docker (Loopback-Bound)
+
+```bash
+docker build -t agent-hub .
+docker run --rm -p 127.0.0.1:8765:8765 \
+  -v /path/to/your/projects:/workspace \
+  -v agent-hub-data:/data \
+  agent-hub
+# Open http://127.0.0.1:8765
+```
+
+### Option C: From Source (Development)
+
+#### Prerequisites
+- Python **3.12+** and [`uv`](https://docs.astral.sh/uv/)
+- Node.js **20+** and `npm` (only needed when developing or building the frontend UI)
+- `git`
 
 ```bash
 git clone https://github.com/YeshwanthUdayshankar/agent-hub.git
@@ -78,23 +104,27 @@ uv sync --extra dev
 
 # Build the React/Vite UI (served directly by FastAPI)
 cd web && npm install && npm run build && cd ..
-```
 
-### 2. Verify environment & scan your workspace
-
-```bash
+# Verify environment, detected CLIs, and OS sandbox backend
 uv run agent-hub doctor --root /path/to/your/projects
-uv run agent-hub scan --root /path/to/your/projects
-```
 
-### 3. Start the Control Plane UI
-
-```bash
+# Start the Control Plane UI
 uv run agent-hub serve --root /path/to/your/projects
 # Open http://127.0.0.1:8765
 ```
 
+> **Building a self-contained wheel locally:** run `uv run python scripts/build_release.py` to build `web/dist`, bundle it into `dist/agent_hub-*.whl`, and verify the wheel archive.
+>
 > **Development mode (UI hot reload):** run FastAPI on `:8765` (`uv run agent-hub serve --root ...`) and `cd web && npm run dev` on `:5173`.
+
+### Cross-Platform OS Sandbox Support
+
+| Platform | Default `Safe Sandbox` / `Air-Gapped` Backend | Enforced Protections |
+|---|---|---|
+| **Linux** | **`bwrap` (Bubblewrap)** + `strace` | RO OS mounts, empty `--tmpfs $HOME`, `--unshare-net` + UDS domain-allowlist proxy, kernel syscall audit. |
+| **macOS** | **`sandbox-exec` (Apple Seatbelt)** | Global `(deny file-write*)` outside worktree/artifacts/tmp, blocks `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, `(deny network*)` for Air-Gapped or loopback proxy lock for Safe Sandbox. |
+| **Windows / Container Hosts** | **`docker` / `podman`** *(opt-in via `AGENT_HUB_SANDBOX_IMAGE=<image>`)* | `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--network=none` (Air-Gapped) or allowlist proxy, scoped RO/RW volume binds. |
+| **Fallback (Any OS)** | **`host-monitored`** | Isolated Git worktree, scrubbed environment, ephemeral `HOME`, loopback domain-allowlist proxy, and Data-Shared provenance ledger. |
 
 ---
 

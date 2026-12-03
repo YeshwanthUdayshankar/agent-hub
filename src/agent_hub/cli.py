@@ -11,6 +11,7 @@ from agent_hub import __version__
 from agent_hub.config import load_config
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.env_redactor import check_langfuse_reachable
+from agent_hub.runner.sandbox import detect_security_capabilities
 from agent_hub.scanner import scan_workspace
 from agent_hub.server import create_app
 from agent_hub.service import (
@@ -137,6 +138,12 @@ def doctor(
     svc = get_service_status()
     typer.echo(
         f"OS Service : {svc.platform} — installed={svc.installed}, enabled={svc.enabled}, active={svc.active}"
+    )
+    caps = detect_security_capabilities(force_refresh=True)
+    typer.echo(
+        f"Sandbox    : {caps.recommended_backend} (platform={caps.platform}, "
+        f"bwrap={caps.bwrap_works}, seatbelt={caps.seatbelt_works}, "
+        f"container={caps.container_runtime or 'none'}, strace={caps.strace_works})"
     )
 
 

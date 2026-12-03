@@ -12,6 +12,7 @@ build/
 # Frontend
 web/node_modules/
 web/dist/
+src/agent_hub/_web_dist/
 *.tsbuildinfo
 
 # Local runtime state & secrets

@@ -76,6 +76,220 @@ def _probe_strace() -> bool:
         return False
 
 
+def _probe_seatbelt() -> bool:
+    if platform.system().lower() != "darwin":
+        return False
+    sb = shutil.which("sandbox-exec")
+    if not sb:
+        return False
+    try:
+        res = subprocess.run(
+            [sb, "-p", "(version 1)(allow default)", "/usr/bin/true"],
+            capture_output=True,
+            timeout=3.0,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _sbpl_quote(value: str) -> str:
+    """Escape a string literal safely for Apple Seatbelt (SBPL)."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def build_seatbelt_profile(
+    *,
+    cwd: Path,
+    target_path: Path,
+    worktree_path: Path | None,
+    artifact_dir: Path,
+    ephemeral_home: Path | None,
+    real_home: Path,
+    extra_ro_dirs: list[Path],
+    extra_rw_dirs: list[Path] | None,
+    cli_auth_dirs: list[tuple[Path, str]],
+    network_policy: NetworkPolicy,
+    tcp_proxy_port: int | None,
+) -> str:
+    """Generate a macOS Seatbelt (SBPL) sandbox profile enforcing filesystem and network isolation.
+
+    In Apple SBPL, the last matching rule takes precedence. We allow base OS reads so native
+    macOS binaries (Python, Node, Git, Coding CLIs) run cleanly, then:
+      1. Deny ALL file writes globally and selectively re-allow only approved RW paths.
+      2. Deny reading sensitive host credential stores (~/.ssh, ~/.aws, Keychains, browsers, etc.).
+      3. Enforce kernel network policy: full `(deny network*)` for airgapped, or loopback-only
+         egress to Agent Hub's domain-allowlist TCP proxy for safe_sandbox.
+    """
+    lines: list[str] = [
+        "(version 1)",
+        ";; Agent Hub macOS Seatbelt Profile (auto-generated)",
+        "(allow default)",
+        "",
+        ";; 1. Deny all writes globally, then re-allow strictly scoped RW paths",
+        "(deny file-write*)",
+    ]
+
+    rw_subpaths: list[str] = [
+        "/private/tmp",
+        "/tmp",
+        "/private/var/tmp",
+        "/private/var/folders",
+    ]
+    for p in (cwd, artifact_dir, worktree_path, ephemeral_home, *(extra_rw_dirs or [])):
+        if p is not None:
+            resolved = str(p.resolve())
+            if resolved not in rw_subpaths:
+                rw_subpaths.append(resolved)
+    for auth_p, mode in cli_auth_dirs:
+        if mode == "rw":
+            resolved = str(auth_p.resolve())
+            if resolved not in rw_subpaths:
+                rw_subpaths.append(resolved)
+
+    lines.append("(allow file-write*")
+    lines.append('  (literal "/dev/null")')
+    lines.append('  (literal "/dev/tty")')
+    lines.append('  (literal "/dev/dtracehelper")')
+    lines.append('  (regex #"^/dev/fd/")')
+    for sp in rw_subpaths:
+        lines.append(f"  (subpath {_sbpl_quote(sp)})")
+    lines.append(")")
+    lines.append("")
+
+    # 2. Deny reading sensitive host credential / personal stores inside real HOME
+    sensitive_rel_paths = [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".config/gh",
+        ".config/gcloud",
+        ".azure",
+        "Library/Keychains",
+        "Library/Cookies",
+        "Library/Application Support/Google/Chrome",
+        "Library/Application Support/Firefox",
+        "Library/Application Support/BraveSoftware",
+        "Library/Safari",
+    ]
+    lines.append(";; 2. Block host credential stores & browser profiles")
+    lines.append("(deny file-read*")
+    for rel in sensitive_rel_paths:
+        lines.append(f"  (subpath {_sbpl_quote(str((real_home / rel).resolve(strict=False)))})")
+    lines.append(")")
+    lines.append("")
+
+    # Re-allow explicitly approved RO/RW paths (in case target/worktree/auth lives under HOME)
+    explicit_read_paths: list[str] = []
+    for p in (cwd, target_path, worktree_path, artifact_dir, ephemeral_home, *extra_ro_dirs, *(extra_rw_dirs or [])):
+        if p is not None:
+            rp = str(p.resolve())
+            if rp not in explicit_read_paths:
+                explicit_read_paths.append(rp)
+    for auth_p, _mode in cli_auth_dirs:
+        rp = str(auth_p.resolve())
+        if rp not in explicit_read_paths:
+            explicit_read_paths.append(rp)
+    if explicit_read_paths:
+        lines.append(";; Re-allow explicitly scoped workspace, skill, and CLI auth reads")
+        lines.append("(allow file-read*")
+        for rp in explicit_read_paths:
+            lines.append(f"  (subpath {_sbpl_quote(rp)})")
+        lines.append(")")
+        lines.append("")
+
+    # 3. Kernel-enforced network policy
+    if network_policy == "none":
+        lines.append(";; 3. Air-gapped: deny all kernel network access")
+        lines.append("(deny network*)")
+    elif network_policy == "allowlist" and tcp_proxy_port is not None:
+        lines.append(";; 3. Safe Sandbox: block direct outbound sockets; force Agent Hub allowlist proxy")
+        lines.append("(deny network-outbound)")
+        lines.append(f'(allow network-outbound (remote ip "localhost:{tcp_proxy_port}"))')
+        lines.append("(allow network-outbound (remote unix-socket))")
+    else:
+        lines.append(";; 3. Monitored network policy (proxy configured via env)")
+
+    return "\n".join(lines) + "\n"
+
+
+def build_container_sandbox_argv(
+    *,
+    runtime: str,
+    image: str,
+    argv: list[str],
+    cwd: Path,
+    worktree_path: Path | None,
+    artifact_dir: Path,
+    extra_ro_dirs: list[Path],
+    extra_rw_dirs: list[Path] | None,
+    child_env: dict[str, str],
+    network_policy: NetworkPolicy,
+    tcp_proxy_port: int | None,
+) -> tuple[list[str], list[SandboxMount], list[str]]:
+    """Construct a hardened Docker/Podman invocation for cross-platform container sandboxing."""
+    cmd: list[str] = [
+        runtime,
+        "run",
+        "--rm",
+        "--init",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev",
+        "--tmpfs",
+        "/home/sandbox:rw,nosuid,nodev",
+    ]
+    mounts: list[SandboxMount] = []
+    notes: list[str] = []
+    mounted: set[str] = set()
+
+    def _bind(p: Path, mode: str, role: str) -> None:
+        rp = str(p.resolve())
+        if rp in mounted or not p.exists():
+            return
+        mounted.add(rp)
+        cmd.extend(["-v", f"{rp}:{rp}:{mode}"])
+        mounts.append(SandboxMount(path=rp, mode=mode, role=role))
+
+    _bind(cwd, "rw", "worktree" if (worktree_path and cwd == worktree_path) else "target")
+    if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
+        _bind(worktree_path, "rw", "worktree")
+    _bind(artifact_dir, "rw", "artifact")
+    for ro_d in extra_ro_dirs:
+        _bind(ro_d, "ro", "skill")
+    for rw_d in extra_rw_dirs or []:
+        _bind(rw_d, "rw", "agent_state")
+
+    if network_policy == "none":
+        cmd.append("--network=none")
+        notes.append(f"Container ({runtime}) hard network isolation (--network=none) active.")
+    elif network_policy in ("allowlist", "monitored") and tcp_proxy_port is not None:
+        cmd.extend(["--add-host=host.docker.internal:host-gateway"])
+        proxy_url = f"http://host.docker.internal:{tcp_proxy_port}"
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+            cmd.extend(["-e", f"{k}={proxy_url}"])
+        cmd.extend(["-e", "NO_PROXY=127.0.0.1,localhost,host.docker.internal"])
+        notes.append(
+            f"Container ({runtime}) sandbox active with host allowlist proxy ({proxy_url})."
+        )
+
+    for k, v in sorted(child_env.items()):
+        if k in ("HOME", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+            continue
+        cmd.extend(["-e", f"{k}={v}"])
+    cmd.extend(["-e", "HOME=/home/sandbox"])
+    cmd.extend(["-w", str(cwd.resolve()), image, *argv])
+    return cmd, mounts, notes
+
+
 def detect_security_capabilities(*, force_refresh: bool = False) -> SecurityCapabilities:
     global _CACHED_CAPS
     if _CACHED_CAPS is not None and not force_refresh:
@@ -84,9 +298,21 @@ def detect_security_capabilities(*, force_refresh: bool = False) -> SecurityCapa
     bwrap_bin = shutil.which("bwrap")
     strace_bin = shutil.which("strace")
     docker_bin = shutil.which("docker")
+    podman_bin = shutil.which("podman")
+    container_rt = "docker" if docker_bin else ("podman" if podman_bin else None)
     seatbelt_bin = shutil.which("sandbox-exec") if plat == "darwin" else None
     bwrap_ok = _probe_bwrap() if bwrap_bin else False
     strace_ok = _probe_strace() if strace_bin else False
+    seatbelt_ok = _probe_seatbelt() if seatbelt_bin else False
+    sandbox_img = os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "").strip()
+    if bwrap_ok:
+        recommended = "bwrap"
+    elif seatbelt_ok:
+        recommended = "seatbelt"
+    elif container_rt and sandbox_img:
+        recommended = container_rt
+    else:
+        recommended = "host-monitored"
     _CACHED_CAPS = SecurityCapabilities(
         platform=plat,
         bwrap_available=bool(bwrap_bin),
@@ -94,7 +320,11 @@ def detect_security_capabilities(*, force_refresh: bool = False) -> SecurityCapa
         strace_available=bool(strace_bin),
         strace_works=strace_ok,
         docker_available=bool(docker_bin),
+        podman_available=bool(podman_bin),
+        container_runtime=container_rt,
         seatbelt_available=bool(seatbelt_bin),
+        seatbelt_works=seatbelt_ok,
+        recommended_backend=recommended,
         default_allowlist=list(DEFAULT_LLM_ALLOWLIST),
     )
     return _CACHED_CAPS
@@ -338,9 +568,11 @@ def build_sandbox_plan(
     exec_mode: str,
     uds_proxy_path: Path | None = None,
     tcp_proxy_port: int | None = None,
+    container_image: str | None = None,
+    capabilities_override: SecurityCapabilities | None = None,
 ) -> SandboxPlan:
     """Construct the concrete wrapped argv, mounts, env, and strace pipe FDs for a run."""
-    caps = detect_security_capabilities()
+    caps = capabilities_override or detect_security_capabilities()
     eff_net: NetworkPolicy = network_policy or default_network_policy_for(security_profile)
     eff_scrub = (
         scrub_env
@@ -369,12 +601,26 @@ def build_sandbox_plan(
             allowlist=eff_allowlist,
         )
 
-    want_bwrap = security_profile in ("safe_sandbox", "airgapped")
-    use_bwrap = want_bwrap and caps.bwrap_works
-    if want_bwrap and not caps.bwrap_works:
+    want_isolation = security_profile in ("safe_sandbox", "airgapped")
+    use_bwrap = want_isolation and caps.bwrap_works
+    use_seatbelt = want_isolation and not use_bwrap and caps.seatbelt_works
+    eff_container_image = (container_image or os.environ.get("AGENT_HUB_SANDBOX_IMAGE", "")).strip()
+    use_container = (
+        want_isolation
+        and not use_bwrap
+        and not use_seatbelt
+        and bool(caps.container_runtime)
+        and bool(eff_container_image)
+    )
+    if want_isolation and not (use_bwrap or use_seatbelt or use_container):
+        hint = (
+            " Set AGENT_HUB_SANDBOX_IMAGE=<image> to enable container isolation."
+            if caps.container_runtime
+            else ""
+        )
         notes.append(
-            "Bubblewrap (bwrap) namespace isolation is unavailable in this environment; "
-            "falling back to host-monitored isolation (scrubbed env + worktree + allowlist proxy + OS audit)."
+            "OS-level sandbox (bwrap / macOS Seatbelt / container) is unavailable in this environment; "
+            f"falling back to host-monitored isolation (scrubbed env + worktree + allowlist proxy + audit).{hint}"
         )
 
     # Ephemeral sandbox HOME directory (never leaks host ~/.ssh, ~/.aws, etc.)
@@ -384,12 +630,13 @@ def build_sandbox_plan(
         for sub in ("", ".cache", ".config", ".local/share"):
             (ephemeral_home / sub).mkdir(parents=True, exist_ok=True)
 
-    # When OAuth CLI auth passthrough is ON under bwrap, keep HOME as host home path
-    # (backed by empty --tmpfs <host_home>) so CLI finds its selectively mounted ~/.claude or ~/.gemini
+    # When OAuth CLI auth passthrough is ON under bwrap or macOS Seatbelt, keep HOME as host home
+    # path so the coding CLI finds its selectively permitted auth dir (~/.claude, ~/.gemini, etc.)
+    # while ~/.ssh, ~/.aws, ~/.gnupg, and Keychains stay blocked by the kernel sandbox.
     real_home = Path.home().resolve()
     env_home_override: Path | None = ephemeral_home
-    if use_bwrap and cli_auth_passthrough and adapter == "coding-cli" and runner_cli in CLI_AUTH_PATHS:
-        env_home_override = None  # bwrap mounts empty tmpfs at real_home + selective CLI subdir
+    if (use_bwrap or use_seatbelt) and cli_auth_passthrough and adapter == "coding-cli" and runner_cli in CLI_AUTH_PATHS:
+        env_home_override = None
 
     child_env, exposed, withheld = scrub_environment(
         full_env,
@@ -397,18 +644,20 @@ def build_sandbox_plan(
         explicit_profile_keys=explicit_profile_keys,
         ephemeral_home=env_home_override,
     )
-    if use_bwrap and env_home_override is None:
+    if (use_bwrap or use_seatbelt) and env_home_override is None:
         child_env["HOME"] = str(real_home)
         if not any(e["key"] == "HOME" for e in exposed):
-            exposed.append({"key": "HOME", "source": "sandbox_tmpfs_home"})
+            exposed.append(
+                {"key": "HOME", "source": "sandbox_tmpfs_home" if use_bwrap else "sandbox_seatbelt_home"}
+            )
 
-    # Setup strace pipe FD when available and not interactive PTY (strace + PTY works too, keep clean for stream)
+    # Setup strace pipe FD when available and not interactive PTY or container runtime
     trace_r: int | None = None
     trace_w: int | None = None
     pass_fds: tuple[int, ...] = ()
     inner_argv = list(argv)
 
-    use_strace = caps.strace_works and exec_mode == "stream"
+    use_strace = caps.strace_works and exec_mode == "stream" and not use_container
     if use_strace:
         trace_r, trace_w = os.pipe()
         os.set_inheritable(trace_w, True)
@@ -566,6 +815,76 @@ def build_sandbox_plan(
         bwrap_args.extend(["--chdir", str(cwd), "--"])
         wrapped_argv = bwrap_args + inner_argv
         backend = "bwrap"
+    elif use_seatbelt:
+        cli_auth_dirs: list[tuple[Path, str]] = []
+        if cli_auth_passthrough and adapter == "coding-cli" and runner_cli in CLI_AUTH_PATHS:
+            for rel_sub, mode in CLI_AUTH_PATHS[runner_cli]:
+                auth_p = real_home / rel_sub
+                if auth_p.exists():
+                    cli_auth_dirs.append((auth_p, mode))
+                    mounts.append(SandboxMount(path=str(auth_p.resolve()), mode=mode, role="cli_auth"))
+
+        mounts.append(SandboxMount(path=str(cwd.resolve()), mode="rw", role="worktree" if worktree_path else "target"))
+        mounts.append(SandboxMount(path=str(artifact_dir.resolve()), mode="rw", role="artifact"))
+        if ephemeral_home is not None:
+            mounts.append(SandboxMount(path=str(ephemeral_home.resolve()), mode="rw", role="home"))
+        for ro_dir in extra_ro_dirs:
+            mounts.append(SandboxMount(path=str(ro_dir.resolve()), mode="ro", role="skill"))
+
+        if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
+            proxy_url = f"http://127.0.0.1:{tcp_proxy_port}"
+            for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                child_env[k] = proxy_url
+            child_env.setdefault("NO_PROXY", "127.0.0.1,localhost")
+            child_env.setdefault("no_proxy", "127.0.0.1,localhost")
+            uses_tcp_proxy = True
+
+        sbpl_text = build_seatbelt_profile(
+            cwd=cwd,
+            target_path=target_path,
+            worktree_path=worktree_path,
+            artifact_dir=artifact_dir,
+            ephemeral_home=ephemeral_home,
+            real_home=real_home,
+            extra_ro_dirs=extra_ro_dirs,
+            extra_rw_dirs=extra_rw_dirs,
+            cli_auth_dirs=cli_auth_dirs,
+            network_policy=eff_net,
+            tcp_proxy_port=tcp_proxy_port,
+        )
+        run_dir.mkdir(parents=True, exist_ok=True)
+        profile_path = (run_dir / "sandbox.sb").resolve()
+        profile_path.write_text(sbpl_text, encoding="utf-8")
+
+        sb_bin = shutil.which("sandbox-exec") or "/usr/bin/sandbox-exec"
+        wrapped_argv = [sb_bin, "-f", str(profile_path), "--", *inner_argv]
+        backend = "seatbelt"
+        if eff_net == "none":
+            notes.append("macOS Seatbelt (sandbox-exec) kernel profile active: writes confined, host credentials blocked, zero network.")
+        else:
+            notes.append(
+                f"macOS Seatbelt (sandbox-exec) kernel profile active: writes confined, host credentials blocked, outbound confined to allowlist proxy ({len(eff_allowlist)} pattern(s))."
+            )
+    elif use_container and caps.container_runtime:
+        if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
+            uses_tcp_proxy = True
+        c_argv, c_mounts, c_notes = build_container_sandbox_argv(
+            runtime=caps.container_runtime,
+            image=eff_container_image,
+            argv=list(argv),
+            cwd=cwd,
+            worktree_path=worktree_path,
+            artifact_dir=artifact_dir,
+            extra_ro_dirs=extra_ro_dirs,
+            extra_rw_dirs=extra_rw_dirs,
+            child_env=child_env,
+            network_policy=eff_net,
+            tcp_proxy_port=tcp_proxy_port,
+        )
+        mounts.extend(c_mounts)
+        notes.extend(c_notes)
+        wrapped_argv = c_argv
+        backend = caps.container_runtime
     else:
         # Host-monitored fallback (still gets isolated Git worktree, scrubbed env, loopback allowlist proxy, and strace!)
         mounts.append(SandboxMount(path=str(cwd), mode="rw", role="worktree" if worktree_path else "target"))

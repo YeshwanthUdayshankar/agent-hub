@@ -27,7 +27,11 @@ export interface SecurityCapabilities {
   strace_available: boolean;
   strace_works: boolean;
   docker_available: boolean;
+  podman_available?: boolean;
+  container_runtime?: string | null;
   seatbelt_available: boolean;
+  seatbelt_works?: boolean;
+  recommended_backend?: string;
   default_allowlist: string[];
 }
 
