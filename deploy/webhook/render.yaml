@@ -1,6 +1,7 @@
 services:
   - type: web
     name: agent-hub-license-webhook
+    plan: free
     runtime: docker
     dockerfilePath: ./deploy/webhook/Dockerfile
     dockerContext: .
