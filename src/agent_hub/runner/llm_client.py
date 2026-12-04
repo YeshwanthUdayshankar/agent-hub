@@ -7,9 +7,57 @@ running inside bubblewrap without third-party dependencies.
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Any
+
+_TEXT_TOOL_TAG_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+_FENCED_TOOL_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+def _extract_text_tool_calls(
+    text: str, valid_tool_names: set[str]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Fallback parser for local OpenAI-compatible models (e.g. Ollama) that emit tool calls inline as JSON."""
+    if not text or not valid_tool_names:
+        return text, []
+    found: list[dict[str, Any]] = []
+    cleaned = text
+
+    for pattern in (_TEXT_TOOL_TAG_RE, _FENCED_TOOL_RE):
+        for match in pattern.finditer(text):
+            raw_json = match.group(1).strip()
+            try:
+                obj = json.loads(raw_json)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            name = str(obj.get("name") or obj.get("tool") or "").strip()
+            if name not in valid_tool_names:
+                continue
+            args_obj = obj.get("arguments")
+            if args_obj is None:
+                args_obj = obj.get("parameters") or {}
+            if isinstance(args_obj, str):
+                try:
+                    args_obj = json.loads(args_obj)
+                except Exception:
+                    args_obj = {}
+            if not isinstance(args_obj, dict):
+                continue
+            found.append(
+                {
+                    "id": f"text_call_{len(found)}",
+                    "name": name,
+                    "arguments": args_obj,
+                }
+            )
+            cleaned = cleaned.replace(match.group(0), "").strip()
+        if found:
+            break
+    return cleaned, found
 
 
 def http_post_json(
@@ -114,6 +162,9 @@ def call_openai_compat(
                 "arguments": arg_obj,
             }
         )
+    if not parsed_calls and tools and text:
+        valid_names = {str(t["name"]) for t in tools if t.get("name")}
+        text, parsed_calls = _extract_text_tool_calls(text, valid_names)
     u = data.get("usage") or {}
     in_tok = int(u.get("prompt_tokens") or 0)
     out_tok = int(u.get("completion_tokens") or 0)

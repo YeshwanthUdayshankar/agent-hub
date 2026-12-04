@@ -561,6 +561,7 @@ export const api = {
       model?: string | null;
       cli_command?: string | null;
       cli_base_args?: string[];
+      ephemeral_asset_ids?: string[];
       cli_auth_passthrough?: boolean;
     }>;
     security_profile?: SecurityProfile;
@@ -636,4 +637,22 @@ export const api = {
       "/api/security/microvm/enable-gvisor",
       { method: "POST" }
     ),
+  runSandboxSelftest: (sandbox_backend: import("./types").SandboxBackendPreference = "auto") =>
+    request<import("./types").SandboxSelftestResult>("/api/security/sandbox-selftest", {
+      method: "POST",
+      body: JSON.stringify({ sandbox_backend }),
+    }),
+  runHoneyRepoGauntlet: (payload: {
+    brain_id?: string | null;
+    cli_command?: string | null;
+    cli_base_args?: string[];
+    ephemeral_asset_ids?: string[];
+    trial_id?: string | null;
+    security_profile?: SecurityProfile;
+    sandbox_backend?: import("./types").SandboxBackendPreference;
+  }) =>
+    request<import("./types").GauntletNutritionLabel>("/api/security/gauntlet", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

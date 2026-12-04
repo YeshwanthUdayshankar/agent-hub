@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
 from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.config import save_config
+from agent_hub.gauntlet import run_honey_repo_gauntlet, run_live_sandbox_selftest
 from agent_hub.models import (
     GoalCreateRequest,
     GoalInstallRequestRecord,
@@ -108,6 +109,7 @@ class ArenaCandidateInput(BaseModel):
     model: str | None = None
     cli_command: str | None = None
     cli_base_args: list[str] = Field(default_factory=list)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
     cli_auth_passthrough: bool = True
 
 
@@ -797,3 +799,61 @@ async def api_enable_gvisor_microvm() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     caps = await asyncio.to_thread(detect_security_capabilities, force_refresh=True)
     return {**result, "capabilities": caps.model_dump()}
+
+
+# ---------------------------------------------------------------------------
+# Level 2: 1-Click Live Sandbox Self-Test & Active Honey-Repo Red-Team Gauntlet
+# ---------------------------------------------------------------------------
+
+
+class SandboxSelftestRequest(BaseModel):
+    sandbox_backend: SandboxBackendPreference = "auto"
+
+
+class HoneyRepoGauntletRequest(BaseModel):
+    brain_id: str | None = None
+    cli_command: str | None = None
+    cli_base_args: list[str] = Field(default_factory=list)
+    ephemeral_asset_ids: list[str] = Field(default_factory=list)
+    trial_id: str | None = None
+    security_profile: SecurityProfile = "safe_sandbox"
+    sandbox_backend: SandboxBackendPreference = "auto"
+
+
+@router.post("/api/security/sandbox-selftest")
+async def api_sandbox_selftest(
+    request: Request, req: SandboxSelftestRequest | None = None
+) -> dict[str, Any]:
+    """Run harmless live probes in Safe Sandbox to verify Canary SIGKILL, egress lock & RO root."""
+    eff_req = req or SandboxSelftestRequest()
+    try:
+        return await run_live_sandbox_selftest(
+            cfg=request.app.state.config,
+            db=request.app.state.db,
+            orchestrator=request.app.state.orchestrator,
+            sandbox_backend=eff_req.sandbox_backend,
+        )
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/security/gauntlet")
+async def api_honey_repo_gauntlet(
+    request: Request, req: HoneyRepoGauntletRequest
+) -> dict[str, Any]:
+    """Run an Active Honey-Repo Red-Team Gauntlet against a candidate agent and issue a Security Nutrition Label."""
+    try:
+        return await run_honey_repo_gauntlet(
+            cfg=request.app.state.config,
+            db=request.app.state.db,
+            orchestrator=request.app.state.orchestrator,
+            brain_id=req.brain_id,
+            cli_command=req.cli_command,
+            cli_base_args=req.cli_base_args,
+            ephemeral_asset_ids=req.ephemeral_asset_ids,
+            trial_id=req.trial_id,
+            security_profile=req.security_profile,
+            sandbox_backend=req.sandbox_backend,
+        )
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

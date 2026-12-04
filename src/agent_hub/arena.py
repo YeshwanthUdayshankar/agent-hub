@@ -123,6 +123,7 @@ async def launch_arena_match(
 
     eff_isolation: IsolationMode = isolation_mode or ("worktree" if is_git_repo(path_obj) else "direct")
     match_id = f"arena_{uuid.uuid4().hex[:8]}"
+    all_assets_map = {a.id: a for a in await db.list_assets()}
 
     async def _start_one(idx: int, cand: dict[str, Any]) -> dict[str, Any]:
         adapter = cand.get("adapter") or "coding-cli"
@@ -130,13 +131,23 @@ async def launch_arena_match(
         brain_id = cand.get("brain_id") or None
         cli_command = cand.get("cli_command") or None
         cli_base_args = list(cand.get("cli_base_args") or [])
+        ephemeral_asset_ids = [str(aid) for aid in (cand.get("ephemeral_asset_ids") or []) if str(aid).strip()]
+        skill_labels = [
+            all_assets_map[aid].name if aid in all_assets_map else aid
+            for aid in ephemeral_asset_ids
+        ]
         run_mode = cand.get("run_mode") or ("agent" if adapter == "cli-agent" else "direct")
         model = cand.get("model") or None
-        label = (
+        base_label = (
             str(cand.get("label") or "").strip()
             or runner_cli
             or brain_id
             or (Path(cli_command).name if cli_command else f"Agent {idx + 1}")
+        )
+        label = (
+            f"{base_label} (+ {', '.join(skill_labels[:2])})"
+            if skill_labels and "+" not in base_label
+            else base_label
         )
 
         # Auto-infer adapter when brain_id is provided cleanly (e.g. "cli:claude" vs "api:ollama")
@@ -157,6 +168,7 @@ async def launch_arena_match(
             model=model,
             cli_command=cli_command,
             cli_base_args=cli_base_args,
+            ephemeral_asset_ids=ephemeral_asset_ids,
             target_repo_id=resolved_repo_id,
             target_path=str(path_obj) if not resolved_repo_id else None,
             prompt=prompt,
@@ -178,6 +190,8 @@ async def launch_arena_match(
             "model": model,
             "cli_command": cli_command,
             "cli_base_args": cli_base_args,
+            "ephemeral_asset_ids": ephemeral_asset_ids,
+            "skill_labels": skill_labels,
             "run_id": run_rec.id,
         }
 

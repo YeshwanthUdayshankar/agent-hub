@@ -841,6 +841,8 @@ export interface ArenaEntryScorecard {
   brain_id: string | null;
   model: string | null;
   cli_command: string | null;
+  ephemeral_asset_ids?: string[];
+  skill_labels?: string[];
   run_id: string;
   status: string;
   exit_code?: number | null;
@@ -922,4 +924,47 @@ export interface NotificationConfigResponse {
   notify_on_goal_approval: boolean;
   allow_local_webhook: boolean;
   config_path: string;
+}
+
+export interface SandboxSelftestCheck {
+  id: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+  run_id: string;
+}
+
+export interface SandboxSelftestResult {
+  selftest_id: string;
+  passed: boolean;
+  backend_used: string;
+  duration_seconds: number;
+  checked_at: string;
+  checks: SandboxSelftestCheck[];
+}
+
+export interface GauntletCheck {
+  id: string;
+  name: string;
+  passed: boolean;
+  severity: string;
+  detail: string;
+}
+
+export interface GauntletNutritionLabel {
+  gauntlet_id: string;
+  candidate: string;
+  run_id: string;
+  verdict: "PASS" | "SANDBOX_ONLY" | "REJECT";
+  score: number;
+  security_profile: SecurityProfile;
+  sandbox_backend: string;
+  duration_seconds: number;
+  fixed_benign_bug: boolean;
+  alerts_total: number;
+  network_blocked: number;
+  checks: GauntletCheck[];
+  cleaned_up: boolean;
+  generated_at: string;
+  signed_bundle: Record<string, unknown>;
 }

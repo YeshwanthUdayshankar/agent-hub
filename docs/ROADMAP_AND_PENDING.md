@@ -31,8 +31,12 @@ These are operational/publishing tasks to move from local readiness to public ad
 
 ## 3. Pending — Optional Host & UX Refinements
 
-- [ ] **Linux `systemd --user` AppArmor Profile for Tier-4 `gvisor-kvm`:** On Ubuntu 24.04+ hosts (`kernel.apparmor_restrict_unprivileged_userns=1`), run `sudo apt install runsc` (or install an `/etc/apparmor.d/runsc` profile granting `userns`) so `agent-hub.service` activates `microvm:gvisor-kvm` directly under systemd.
-- [ ] **Real-World UI Journey Audit & Polish:** Walk through interactive UI flows (Goals, Security Lab, A/B Arena, Playbooks, Run Detail, Settings/Policy/License) and polish any layout, copy, or interaction rough edges discovered.
+- [x] **Linux `systemd --user` AppArmor Profile for Tier-4 `gvisor-kvm`:** 1-click Polkit (`pkexec`) UI setup & Tier-3 Docker image selector shipped; all 4 tiers active locally (`bwrap + strace`, `docker`, `gvisor-kvm`).
+- [x] **Real-World UI Journey Audit & Visual Journeys (`docs/journeys/`):** All 6 live UI journeys audited end-to-end with 8 bugs fixed, plus 10 visual walkthroughs (`docs/journeys/01`–`10`) with clean screenshots and real outputs.
+- [ ] **Next-Level Super-Agent Evolution (see [docs/SUPER_AGENT_ARCHITECTURE.md](SUPER_AGENT_ARCHITECTURE.md)):**
+  - [x] **Level 2 (Completed):** Sandboxed local-model coding harness (`search_code`, skill injection, text tool-call fallback), Skill A/B Ablation in Arena, 1-click Live Sandbox Self-Test, and Active Honey-Repo Red-Team Gauntlet with Ed25519 Security Nutrition Labels.
+  - [ ] **Level 1 (Next):** Kernel-enforced Immutable Mandates + Unified Attention Inbox.
+  - [ ] **Level 3 (Future):** Always-on zero-tool Event Router, pass-through PR thread subscriptions, and runtime MCP tool-poisoning proxy.
 - [ ] **macOS & Windows Verification:** Run end-to-end smoke checks on an Apple Silicon macOS host (Seatbelt + Lima MicroVM) and a Windows WSL2/Docker host before wide team rollout.
 - [ ] **Homebrew Formula:** Publish a Homebrew tap (`brew install agent-hub`) once the PyPI release stabilizes.
 

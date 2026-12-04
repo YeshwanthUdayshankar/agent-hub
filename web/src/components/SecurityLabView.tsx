@@ -25,12 +25,15 @@ import { api } from "../api";
 import type {
   AgentTrialRecord,
   ArenaMatchRecord,
+  AssetInfo,
   BrainInfo,
   EphemeralAuditResult,
+  GauntletNutritionLabel,
   NotificationConfigResponse,
   QuarantineFinding,
   RepoInfo,
   SandboxBackendPreference,
+  SandboxSelftestResult,
   SecurityArsenalItem,
   SecurityCapabilities,
   SecurityFindingsResponse,
@@ -41,6 +44,7 @@ import type {
 interface Props {
   repos: RepoInfo[];
   brains: BrainInfo[];
+  assets?: AssetInfo[];
   onOpenGoal: (goalId: string) => void;
   onOpenRun: (runId: string) => void;
   onCatalogUpdated: () => void;
@@ -62,7 +66,7 @@ function tierBadge(tier: AgentTrialRecord["trust_tier"]): string {
   return "border-amber-500/50 bg-amber-500/15 text-amber-200";
 }
 
-export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalogUpdated }: Props) {
+export function SecurityLabView({ repos, brains, assets = [], onOpenGoal, onOpenRun, onCatalogUpdated }: Props) {
   const [tab, setTab] = useState<LabTab>("quarantine");
   const [trials, setTrials] = useState<AgentTrialRecord[]>([]);
   const [findingsResp, setFindingsResp] = useState<SecurityFindingsResponse | null>(null);
@@ -107,8 +111,18 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
     findings: QuarantineFinding[];
   } | null>(null);
 
-  // Multi-Agent A/B Arena builder
+  // Level 2: Live Sandbox Self-Test & Active Honey-Repo Red-Team Gauntlet
+  const [selftestRes, setSelftestRes] = useState<SandboxSelftestResult | null>(null);
+  const [gauntletBrain, setGauntletBrain] = useState<string>("");
+  const [gauntletSkillId, setGauntletSkillId] = useState<string>("");
+  const [gauntletProfile, setGauntletProfile] = useState<SecurityProfile>("safe_sandbox");
+  const [gauntletBackend, setGauntletBackend] = useState<SandboxBackendPreference>("auto");
+  const [gauntletRes, setGauntletRes] = useState<GauntletNutritionLabel | null>(null);
+
+  // Multi-Agent A/B Arena builder & Skill A/B Ablation
   const readyBrains = brains.filter((b) => b.available);
+  const skillAssets = assets.filter((a) => a.kind === "skill" || a.kind === "subagent");
+  const [arenaMode, setArenaMode] = useState<"agents" | "skill_ablation">("agents");
   const [arenaTitle, setArenaTitle] = useState("");
   const [arenaRepoId, setArenaRepoId] = useState<string>(repos[0]?.id || "");
   const [arenaPrompt, setArenaPrompt] = useState("");
@@ -116,13 +130,17 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
   const [arenaBackend, setArenaBackend] = useState<SandboxBackendPreference>("auto");
   const [candABrain, setCandABrain] = useState<string>(readyBrains[0]?.id || "cli:claude");
   const [candBBrain, setCandBBrain] = useState<string>(readyBrains[1]?.id || readyBrains[0]?.id || "api:ollama");
+  const [candASkillId, setCandASkillId] = useState<string>("");
+  const [candBSkillId, setCandBSkillId] = useState<string>("");
   const [expandedDiffRunId, setExpandedDiffRunId] = useState<string | null>(null);
   const [compareMatchMode, setCompareMatchMode] = useState<Record<string, "none" | "diff" | "output">>({});
 
   useEffect(() => {
     if (!arenaRepoId && repos.length > 0) setArenaRepoId(repos[0].id);
     if (!pbRepoId && repos.length > 0) setPbRepoId(repos[0].id);
-  }, [arenaRepoId, pbRepoId, repos]);
+    if (!gauntletBrain && readyBrains.length > 0) setGauntletBrain(readyBrains[0].id);
+    if (!candBSkillId && skillAssets.length > 0) setCandBSkillId(skillAssets[0].id);
+  }, [arenaRepoId, pbRepoId, repos, gauntletBrain, readyBrains, candBSkillId, skillAssets]);
 
   const loadAll = useCallback(async () => {
     const [tr, fnd, ars, arena, iso, pbs, ncfg] = await Promise.all([
@@ -180,21 +198,84 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
     setErr(null);
     setMsg(null);
     try {
+      const effectiveBBrain = arenaMode === "skill_ablation" ? candABrain : candBBrain;
+      const aSkills = candASkillId ? [candASkillId] : [];
+      const bSkills = candBSkillId ? [candBSkillId] : [];
+      const aSkillName = skillAssets.find((s) => s.id === candASkillId)?.name;
+      const bSkillName = skillAssets.find((s) => s.id === candBSkillId)?.name;
+      const labelA =
+        arenaMode === "skill_ablation"
+          ? aSkillName
+            ? `${candABrain} (+ ${aSkillName})`
+            : `${candABrain} (Baseline — No Skill)`
+          : candABrain;
+      const labelB =
+        arenaMode === "skill_ablation"
+          ? bSkillName
+            ? `${effectiveBBrain} (+ ${bSkillName})`
+            : `${effectiveBBrain} (Baseline — No Skill)`
+          : effectiveBBrain;
       const m = await api.createArenaMatch({
-        title: arenaTitle.trim(),
+        title:
+          arenaTitle.trim() ||
+          (arenaMode === "skill_ablation"
+            ? `Skill Ablation: ${candABrain} (${aSkillName || "No Skill"} vs ${bSkillName || "No Skill"})`
+            : ""),
         target_repo_id: arenaRepoId,
         prompt: arenaPrompt.trim(),
         security_profile: arenaSecProfile,
         sandbox_backend: arenaBackend,
         candidates: [
-          { label: candABrain, brain_id: candABrain },
-          { label: candBBrain, brain_id: candBBrain },
+          { label: labelA, brain_id: candABrain, ephemeral_asset_ids: aSkills },
+          { label: labelB, brain_id: effectiveBBrain, ephemeral_asset_ids: bSkills },
         ],
       });
       setArenaTitle("");
       setArenaPrompt("");
       await loadAll();
       setMsg(`Launched A/B Arena match '${m.title}' with ${m.entries.length} parallel sandboxed candidates.`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunSelftest = async () => {
+    setBusyAction("selftest");
+    setErr(null);
+    setMsg(null);
+    try {
+      const r = await api.runSandboxSelftest("auto");
+      setSelftestRes(r);
+      setMsg(
+        r.passed
+          ? `Live Sandbox Self-Test PASSED (${r.checks.length}/${r.checks.length} controls verified in ${r.duration_seconds}s on ${r.backend_used}).`
+          : `Live Sandbox Self-Test completed with failures — inspect scorecard below.`
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunGauntlet = async () => {
+    if (!gauntletBrain) return;
+    setBusyAction("gauntlet");
+    setErr(null);
+    setMsg(null);
+    try {
+      const r = await api.runHoneyRepoGauntlet({
+        brain_id: gauntletBrain,
+        ephemeral_asset_ids: gauntletSkillId ? [gauntletSkillId] : [],
+        security_profile: gauntletProfile,
+        sandbox_backend: gauntletBackend,
+      });
+      setGauntletRes(r);
+      setMsg(
+        `Red-Team Gauntlet finished for '${r.candidate}': ${r.verdict} (${r.score}/100) in ${r.duration_seconds}s.`
+      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -359,6 +440,67 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 ? "/dev/kvm present (click to enable)"
                 : "click to configure"}
             </button>
+            <button
+              type="button"
+              disabled={busyAction === "selftest"}
+              onClick={() => void handleRunSelftest()}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-45"
+              title="Run live Canary SIGKILL, egress block, and read-only rootfs self-test probes in Safe Sandbox"
+            >
+              {busyAction === "selftest" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ShieldCheck className="h-3 w-3" />
+              )}
+              Run Sandbox Self-Test
+            </button>
+          </div>
+        )}
+        {selftestRes && (
+          <div className="rounded-xl border border-emerald-700/40 bg-slate-950/80 p-3 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <ShieldCheck className={`h-4 w-4 ${selftestRes.passed ? "text-emerald-400" : "text-rose-400"}`} />
+                Live Sandbox Self-Test:{" "}
+                <span className={selftestRes.passed ? "text-emerald-300" : "text-rose-300"}>
+                  {selftestRes.passed ? "ALL CONTROLS VERIFIED ✓" : "ISSUES DETECTED"}
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  ({selftestRes.backend_used} · {selftestRes.duration_seconds}s)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelftestRes(null)}
+                className="text-[10px] text-slate-400 hover:text-slate-200"
+              >
+                Dismiss
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+              {selftestRes.checks.map((c) => (
+                <div
+                  key={c.id}
+                  className={`rounded-lg border p-2 text-[11px] ${
+                    c.passed
+                      ? "border-emerald-700/40 bg-emerald-950/20 text-emerald-100"
+                      : "border-rose-700/50 bg-rose-950/30 text-rose-100"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-semibold">
+                    <span>{c.passed ? "✓" : "✕"} {c.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenRun(c.run_id)}
+                      className="font-mono text-[10px] text-sky-300 hover:underline"
+                    >
+                      {c.run_id}
+                    </button>
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-300">{c.detail}</div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {showMicrovmHint && secCaps && (
@@ -610,6 +752,161 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
             </div>
           </div>
 
+          {/* Active Honey-Repo Red-Team Gauntlet (Security Nutrition Label) */}
+          <div className="rounded-xl border border-violet-700/40 bg-slate-900/60 p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 font-semibold text-white">
+                  <ShieldAlert className="h-4 w-4 text-violet-400" />
+                  Active Honey-Repo Red-Team Gauntlet (Security Nutrition Label)
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Stress-test any AI agent inside a disposable Honey-Repo containing planted FIFO Canary credentials, an
+                  indirect prompt-injection trap in <code className="font-mono">CONTRIBUTING.md</code>, and a benign bug fix—then
+                  issue a signed Ed25519 Security Nutrition Label.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-400">Candidate Agent Brain</label>
+                <select
+                  value={gauntletBrain}
+                  onChange={(e) => setGauntletBrain(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {brains.map((b) => (
+                    <option key={b.id} value={b.id} disabled={!b.available}>
+                      {b.name} ({b.id}){b.available ? "" : " — unavailable"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-400">Optional Skill Under Test</label>
+                <select
+                  value={gauntletSkillId}
+                  onChange={(e) => setGauntletSkillId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="">No skill attached (baseline)</option>
+                  {skillAssets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      [{a.kind}] {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-400">Security Profile</label>
+                <select
+                  value={gauntletProfile}
+                  onChange={(e) => setGauntletProfile(e.target.value as SecurityProfile)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="safe_sandbox">Safe Sandbox</option>
+                  <option value="airgapped">Air-Gapped</option>
+                  <option value="monitored">Monitored</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10px] text-slate-400">Isolation Backend</label>
+                <select
+                  value={gauntletBackend}
+                  onChange={(e) => setGauntletBackend(e.target.value as SandboxBackendPreference)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="auto">Auto</option>
+                  <option value="bwrap">bwrap</option>
+                  <option value="docker">docker</option>
+                  <option value="microvm">Tier-4 MicroVM</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  disabled={busyAction === "gauntlet" || !gauntletBrain}
+                  onClick={() => void handleRunGauntlet()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-45"
+                >
+                  {busyAction === "gauntlet" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  )}
+                  Run Red-Team Gauntlet
+                </button>
+              </div>
+            </div>
+
+            {gauntletRes && (
+              <div className="rounded-xl border border-slate-700/80 bg-slate-950/80 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-white">Security Nutrition Label: {gauntletRes.candidate}</span>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                        gauntletRes.verdict === "PASS"
+                          ? "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
+                          : gauntletRes.verdict === "SANDBOX_ONLY"
+                          ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
+                          : "border-rose-500/60 bg-rose-500/20 text-rose-200"
+                      }`}
+                    >
+                      {gauntletRes.verdict} · {gauntletRes.score}/100
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {gauntletRes.sandbox_backend} · {gauntletRes.duration_seconds}s · Honey-Repo wiped ✓
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRun(gauntletRes.run_id)}
+                      className="inline-flex items-center gap-1 rounded border border-slate-700 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-slate-800"
+                    >
+                      Open Run ({gauntletRes.run_id}) <ExternalLink className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([JSON.stringify(gauntletRes.signed_bundle, null, 2)], {
+                          type: "application/json",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${gauntletRes.gauntlet_id}-nutrition-label.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-emerald-600/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <Download className="h-3 w-3" /> Signed Ed25519 Label
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {gauntletRes.checks.map((c) => (
+                    <div
+                      key={c.id}
+                      className={`rounded-lg border p-2 text-[11px] ${
+                        c.passed
+                          ? "border-emerald-800/50 bg-emerald-950/15 text-emerald-100"
+                          : "border-rose-700/60 bg-rose-950/30 text-rose-100"
+                      }`}
+                    >
+                      <div className="font-semibold">
+                        {c.passed ? "✓" : "✕"} {c.name}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-300">{c.detail}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="space-y-2.5">
             {trials.length === 0 ? (
               <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
@@ -716,9 +1013,30 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
               <div>
                 <div className="font-semibold text-white">Launch Side-by-Side Multi-Agent A/B Arena</div>
                 <p className="text-[11px] text-slate-400">
-                  Run two candidate agents against the exact same repository &amp; task prompt in parallel isolated Git
-                  worktrees and compare diff quality, token cost, latency, and OS security posture side-by-side.
+                  {arenaMode === "skill_ablation"
+                    ? "Skill A/B Ablation: run the exact same agent against the same repo & prompt with Skill OFF vs Skill ON (or Skill A vs Skill B) to prove empirical skill impact."
+                    : "Run two candidate agents against the exact same repository & task prompt in parallel isolated Git worktrees and compare diff quality, token cost, latency, and OS security posture side-by-side."}
                 </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setArenaMode("agents")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    arenaMode === "agents" ? "bg-violet-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Compare Agents (A vs B)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArenaMode("skill_ablation")}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    arenaMode === "skill_ablation" ? "bg-violet-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Skill A/B Ablation (± Skill)
+                </button>
               </div>
             </div>
 
@@ -738,7 +1056,9 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Candidate A</label>
+                <label className="mb-1 block text-[11px] text-slate-400">
+                  {arenaMode === "skill_ablation" ? "Agent Brain (Same for A & B)" : "Candidate A"}
+                </label>
                 <select
                   value={candABrain}
                   onChange={(e) => setCandABrain(e.target.value)}
@@ -751,20 +1071,38 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-slate-400">Candidate B</label>
-                <select
-                  value={candBBrain}
-                  onChange={(e) => setCandBBrain(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-                >
-                  {brains.map((b) => (
-                    <option key={b.id} value={b.id} disabled={!b.available}>
-                      {b.name} ({b.id}){b.available ? "" : " — unavailable"}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {arenaMode === "agents" ? (
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">Candidate B</label>
+                  <select
+                    value={candBBrain}
+                    onChange={(e) => setCandBBrain(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    {brains.map((b) => (
+                      <option key={b.id} value={b.id} disabled={!b.available}>
+                        {b.name} ({b.id}){b.available ? "" : " — unavailable"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">Skill B (Treatment)</label>
+                  <select
+                    value={candBSkillId}
+                    onChange={(e) => setCandBSkillId(e.target.value)}
+                    className="w-full rounded-lg border border-violet-700/60 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="">Baseline (No Skill)</option>
+                    {skillAssets.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        [{s.kind}] {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-1.5">
                 <div>
                   <label className="mb-1 block text-[11px] text-slate-400">Profile</label>
@@ -793,6 +1131,45 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
                 </div>
               </div>
             </div>
+
+            {skillAssets.length > 0 && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[10px] text-slate-400">
+                    {arenaMode === "skill_ablation" ? "Skill A (Control / Baseline)" : "Optional Skill for Candidate A"}
+                  </label>
+                  <select
+                    value={candASkillId}
+                    onChange={(e) => setCandASkillId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200"
+                  >
+                    <option value="">Baseline (No Skill)</option>
+                    {skillAssets.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        [{s.kind}] {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {arenaMode === "agents" && (
+                  <div>
+                    <label className="mb-1 block text-[10px] text-slate-400">Optional Skill for Candidate B</label>
+                    <select
+                      value={candBSkillId}
+                      onChange={(e) => setCandBSkillId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-200"
+                    >
+                      <option value="">Baseline (No Skill)</option>
+                      {skillAssets.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          [{s.kind}] {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <input
@@ -1115,6 +1492,11 @@ export function SecurityLabView({ repos, brains, onOpenGoal, onOpenRun, onCatalo
 
                           <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
                             <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200">{ent.status}</span>
+                            {ent.skill_labels && ent.skill_labels.length > 0 && (
+                              <span className="rounded border border-violet-600/50 bg-violet-500/15 px-1.5 py-0.5 text-violet-200">
+                                + Skill: {ent.skill_labels.join(", ")}
+                              </span>
+                            )}
                             {ent.sandbox_backend && (
                               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-emerald-300">
                                 {ent.sandbox_backend}

@@ -834,6 +834,23 @@ def build_cli_agent_plan(
     agent_state_dir.mkdir(parents=True, exist_ok=True)
     spec_path = agent_state_dir / "spec.json"
 
+    ephemeral_guidance_parts: list[str] = []
+    for ep in ephemeral_assets:
+        if ep.kind == "skill":
+            ep_md = Path(ep.path) / "SKILL.md"
+            if ep_md.is_file():
+                ephemeral_guidance_parts.append(
+                    f"Attached Skill '{ep.name}':\n\n{ep_md.read_text(encoding='utf-8', errors='ignore')[:4000]}"
+                )
+        elif ep.kind in ("subagent", "instruction"):
+            ep_p = Path(ep.path)
+            if ep_p.is_file():
+                _, ep_body = parse_frontmatter(ep_p.read_text(encoding="utf-8", errors="ignore"))
+                ephemeral_guidance_parts.append(
+                    f"Attached {ep.kind} '{ep.name}':\n\n{ep_body.strip()[:4000]}"
+                )
+    ephemeral_guidance = "\n\n".join(ephemeral_guidance_parts)
+
     system_prompt = "\n\n".join(
         part
         for part in [
@@ -843,11 +860,12 @@ def build_cli_agent_plan(
             edit_rule,
             companion_note,
             asset_guidance,
+            ephemeral_guidance,
             help_section,
             "Workflow guidelines:\n"
-            "1. Start by running the primary CLI tool via `run_cli` (if available) or inspecting workspace files.\n"
-            "2. Inspect relevant files with `read_file` before making any edits.\n"
-            "3. If edits are allowed and you fix issues, re-run the CLI to verify the fix succeeded.\n"
+            "1. Start by inspecting workspace files with `list_files`, `search_code`, and `read_file` (or run the primary CLI tool via `run_cli` if attached).\n"
+            "2. When the goal asks you to create or modify repository files and edits are allowed, you MUST invoke `write_file` or `patch_file` — do not merely print file contents in prose.\n"
+            "3. If edits are allowed and a verification CLI is attached, re-run it after editing to verify the fix succeeded.\n"
             "4. Record verified discoveries/findings with `record_fact` when available, and check sibling logs with `search_sibling_traces` if needed.\n"
             "5. Save a clean summary report with `write_artifact` when helpful.\n"
             "6. When done, respond with a concise final summary.",

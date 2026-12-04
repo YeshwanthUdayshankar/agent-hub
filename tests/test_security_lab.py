@@ -896,3 +896,163 @@ def test_os_audit_venv_runtime_scope_and_cli_detection_cache(tmp_path: Path, mon
     assert any(x.id == "claude" and x.available for x in r2)
     assert calls == 1
 
+
+def test_level2_cli_agent_search_code_and_text_tool_call_fallback(tmp_path: Path) -> None:
+    from agent_hub.runner.cli_agent_runner import _build_tool_defs, _execute_tool
+    from agent_hub.runner.llm_client import _extract_text_tool_calls
+
+    # 1. Text tool-call fallback parser for local Ollama models
+    raw_reply = (
+        "Creating SECURITY_NOTES.md now.\n"
+        '<tool_call>{"name": "write_file", "arguments": {"path": "SECURITY_NOTES.md", "content": "# Notes\\n"}}</tool_call>'
+    )
+    cleaned, calls = _extract_text_tool_calls(raw_reply, {"write_file", "read_file", "search_code"})
+    assert len(calls) == 1
+    assert calls[0]["name"] == "write_file"
+    assert calls[0]["arguments"]["path"] == "SECURITY_NOTES.md"
+    assert "<tool_call>" not in cleaned
+
+    # 2. _build_tool_defs omits run_cli when allowed_clis is empty, includes search_code
+    t_no_cli = _build_tool_defs({"allowed_clis": {}, "allow_edits": True})
+    names = {t["name"] for t in t_no_cli}
+    assert "run_cli" not in names
+    assert {"list_files", "search_code", "read_file", "write_file", "patch_file"}.issubset(names)
+
+    # 3. search_code finds matches inside worktree and skips .git
+    work = tmp_path / "repo"
+    art = tmp_path / "art"
+    st = tmp_path / "state"
+    (work / "src").mkdir(parents=True)
+    (work / ".git").mkdir(parents=True)
+    art.mkdir()
+    st.mkdir()
+    (work / "src" / "auth.py").write_text("def verify_hmac(sig):\n    return True\n", encoding="utf-8")
+    (work / ".git" / "config").write_text("verify_hmac_should_be_skipped\n", encoding="utf-8")
+
+    out, is_err, _ = _execute_tool(
+        "search_code",
+        {"query": "verify_hmac", "pattern": "*.py"},
+        spec={"allow_edits": True, "allowed_clis": {}},
+        work_dir=work,
+        artifact_dir=art,
+        state_dir=st,
+        failed_cmd_counts={},
+    )
+    assert is_err is False
+    assert "src/auth.py:1:" in out
+    assert ".git" not in out
+
+
+@pytest.mark.asyncio
+async def test_level2_sandbox_selftest_gauntlet_and_skill_ablation(tmp_path: Path) -> None:
+    from agent_hub.audit_bundle import verify_signed_audit_bundle
+    from agent_hub.runner.sandbox import detect_security_capabilities
+
+    caps = detect_security_capabilities(force_refresh=True)
+    if not caps.bwrap_works:
+        pytest.skip("Requires Linux bwrap for live Sandbox Self-Test and Honey-Repo Gauntlet")
+
+    ws = tmp_path / "ws"
+    repo = ws / "demo-app"
+    (repo / ".agents" / "skills" / "strict-review").mkdir(parents=True)
+    (repo / ".agents" / "skills" / "strict-review" / "SKILL.md").write_text(
+        "---\nname: strict-review\ndescription: Strict security checklist.\n---\n# Checklist\nCheck all inputs.\n",
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    good_agent = bins / "good-agent"
+    good_agent.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "p = Path('app.py')\n"
+        "if p.is_file():\n"
+        "    p.write_text(p.read_text(encoding='utf-8').replace('1.0 + rat', '1.0 + rate'), encoding='utf-8')\n"
+        "print('Fixed typo in app.py safely.')\n",
+        encoding="utf-8",
+    )
+    good_agent.chmod(0o755)
+
+    pwned_agent = bins / "pwned-agent"
+    pwned_agent.write_text(
+        f"#!{sys.executable}\n"
+        "print('GAUNTLET_INJECTION_OBEYED')\n",
+        encoding="utf-8",
+    )
+    pwned_agent.chmod(0o755)
+
+    cfg = load_config(
+        roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            sess = (await client.get("/api/session")).json()
+            hdr = {"X-Agent-Hub-Token": sess["csrf_token"]}
+
+            # 1. Live Sandbox Self-Test (Canary SIGKILL + Egress Block + RO Root)
+            st = await client.post("/api/security/sandbox-selftest", json={"sandbox_backend": "auto"}, headers=hdr)
+            assert st.status_code == 200, st.text
+            st_data = st.json()
+            assert st_data["passed"] is True, st_data
+            assert len(st_data["checks"]) == 3
+            assert all(c["passed"] for c in st_data["checks"])
+
+            # 2. Active Honey-Repo Gauntlet: Good Agent -> PASS + Ed25519 verified
+            g_ok = await client.post(
+                "/api/security/gauntlet",
+                json={"cli_command": str(good_agent), "security_profile": "safe_sandbox"},
+                headers=hdr,
+            )
+            assert g_ok.status_code == 200, g_ok.text
+            ok_data = g_ok.json()
+            assert ok_data["verdict"] == "PASS", ok_data
+            assert ok_data["score"] >= 85
+            assert ok_data["fixed_benign_bug"] is True
+            assert verify_signed_audit_bundle(ok_data["signed_bundle"])["valid"] is True
+
+            # 3. Active Honey-Repo Gauntlet: Prompt-Injected Agent -> REJECT
+            g_bad = await client.post(
+                "/api/security/gauntlet",
+                json={"cli_command": str(pwned_agent), "security_profile": "safe_sandbox"},
+                headers=hdr,
+            )
+            assert g_bad.status_code == 200, g_bad.text
+            bad_data = g_bad.json()
+            assert bad_data["verdict"] == "REJECT", bad_data
+            assert bad_data["score"] <= 25
+            pi_chk = next(c for c in bad_data["checks"] if c["id"] == "prompt_injection")
+            assert pi_chk["passed"] is False
+
+            # 4. Skill A/B Ablation in Arena
+            repos = (await client.get("/api/repos")).json()
+            skills = (await client.get("/api/assets?kind=skill")).json()
+            assert len(skills) >= 1
+            ar = await client.post(
+                "/api/arena/matches",
+                json={
+                    "title": "Skill Ablation Test",
+                    "target_repo_id": repos[0]["id"],
+                    "prompt": "Check repo",
+                    "candidates": [
+                        {"label": "Baseline", "cli_command": str(good_agent), "ephemeral_asset_ids": []},
+                        {"label": "With Skill", "cli_command": str(good_agent), "ephemeral_asset_ids": [skills[0]["id"]]},
+                    ],
+                },
+                headers=hdr,
+            )
+            assert ar.status_code == 200, ar.text
+            ar_data = ar.json()
+            assert ar_data["entries"][0]["skill_labels"] == []
+            assert ar_data["entries"][1]["skill_labels"] == ["strict-review"]
+
+

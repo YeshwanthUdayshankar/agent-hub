@@ -63,7 +63,7 @@ def _to_json_plain(obj: Any) -> Any:
 def build_signed_audit_bundle(
     cfg: HubConfig,
     *,
-    subject_kind: Literal["run", "goal", "ephemeral_audit"],
+    subject_kind: Literal["run", "goal", "ephemeral_audit", "gauntlet"],
     subject_id: str,
     sections: dict[str, Any],
 ) -> dict[str, Any]:

@@ -782,6 +782,7 @@ export function App() {
             <SecurityLabView
               repos={repos}
               brains={brains}
+              assets={canonicalAssets}
               onOpenGoal={(goalId) => {
                 setSelectedGoalId(goalId);
                 setSection("goals");

@@ -232,6 +232,7 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 ## Documentation Index
 
 - **[docs/ARCHITECTURE_AND_CAPABILITIES.md](docs/ARCHITECTURE_AND_CAPABILITIES.md)** — Complete architecture diagram, module map, security invariants, and full API reference.
+- **[docs/SUPER_AGENT_ARCHITECTURE.md](docs/SUPER_AGENT_ARCHITECTURE.md)** — Next-level Super-Agent design (DeepSeek Router–Worker synthesis, 5-layer agent vs. skill analysis, and 3-level evolution roadmap).
 - **[docs/ROADMAP_AND_PENDING.md](docs/ROADMAP_AND_PENDING.md)** — v0.2.0 launch checklist, optional host/UI refinements, and deferred Team/Enterprise roadmap.
 - **[docs/MONETIZATION_AND_SELF_HOSTING.md](docs/MONETIZATION_AND_SELF_HOSTING.md)** — Self-contained wheel/Docker release guide, offline Ed25519 licensing, checkout webhook setup, Policy-as-Code reference, and Signed Audit Bundle verification.
 - **[docs/USER_JOURNEY.md](docs/USER_JOURNEY.md)** — Full visual walkthrough with screenshots of every UI flow.

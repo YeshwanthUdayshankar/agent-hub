@@ -77,64 +77,82 @@ def _build_tool_defs(spec: dict[str, Any]) -> list[dict[str, Any]]:
             "description": f"Which allowed CLI binary to invoke (default: '{primary_cli}').",
         }
 
-    tools: list[dict[str, Any]] = [
-        {
-            "name": "run_cli",
-            "description": cli_desc,
-            "parameters": {
-                "type": "object",
-                "properties": run_cli_props,
-                "required": ["args"],
-            },
-        },
-        {
-            "name": "list_files",
-            "description": "List files inside the target repository worktree.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "subdir": {"type": "string", "description": "Optional relative subdirectory (default '.')."},
-                    "pattern": {"type": "string", "description": "Optional glob pattern, e.g. '*.py'."},
+    tools: list[dict[str, Any]] = []
+    if cli_names:
+        tools.append(
+            {
+                "name": "run_cli",
+                "description": cli_desc,
+                "parameters": {
+                    "type": "object",
+                    "properties": run_cli_props,
+                    "required": ["args"],
+                },
+            }
+        )
+    tools.extend(
+        [
+            {
+                "name": "list_files",
+                "description": "List files inside the target repository worktree.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "subdir": {"type": "string", "description": "Optional relative subdirectory (default '.')."},
+                        "pattern": {"type": "string", "description": "Optional glob pattern, e.g. '*.py'."},
+                    },
                 },
             },
-        },
-        {
-            "name": "read_file",
-            "description": "Read a text file inside the target repository worktree.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Relative file path in the worktree."},
-                    "start_line": {"type": "integer", "description": "Optional 1-based start line."},
-                    "end_line": {"type": "integer", "description": "Optional 1-based end line."},
+            {
+                "name": "search_code",
+                "description": "Search for a case-insensitive text substring across files in the target repository worktree.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Substring to search for."},
+                        "pattern": {"type": "string", "description": "Optional filename glob filter, e.g. '*.py'."},
+                    },
+                    "required": ["query"],
                 },
-                "required": ["path"],
             },
-        },
-        {
-            "name": "write_artifact",
-            "description": "Write a report or deliverable file into Agent Hub's run artifact directory.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filename": {"type": "string", "description": "Filename (e.g. 'summary.md' or 'report.json')."},
-                    "content": {"type": "string", "description": "Full text content to write."},
+            {
+                "name": "read_file",
+                "description": "Read a text file inside the target repository worktree.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative file path in the worktree."},
+                        "start_line": {"type": "integer", "description": "Optional 1-based start line."},
+                        "end_line": {"type": "integer", "description": "Optional 1-based end line."},
+                    },
+                    "required": ["path"],
                 },
-                "required": ["filename", "content"],
             },
-        },
-        {
-            "name": "ask_user",
-            "description": "Pause execution and ask the user a clarifying question or request approval before proceeding.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string", "description": "Concise question for the user."},
+            {
+                "name": "write_artifact",
+                "description": "Write a report or deliverable file into Agent Hub's run artifact directory.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filename": {"type": "string", "description": "Filename (e.g. 'summary.md' or 'report.json')."},
+                        "content": {"type": "string", "description": "Full text content to write."},
+                    },
+                    "required": ["filename", "content"],
                 },
-                "required": ["question"],
             },
-        },
-    ]
+            {
+                "name": "ask_user",
+                "description": "Pause execution and ask the user a clarifying question or request approval before proceeding.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Concise question for the user."},
+                    },
+                    "required": ["question"],
+                },
+            },
+        ]
+    )
 
     if allow_edits:
         tools.extend(
@@ -305,6 +323,37 @@ def _execute_tool(
                 if len(matches) >= 250:
                     break
             return ("\n".join(matches) if matches else "(no matching files)"), False, None
+
+        if name == "search_code":
+            q = str(args.get("query") or "").strip().lower()
+            pattern = str(args.get("pattern") or "")
+            if not q:
+                return "Error: 'query' cannot be empty.", True, None
+            hits: list[str] = []
+            for dirpath, dirnames, filenames in os.walk(work_dir):
+                dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+                dp = Path(dirpath)
+                for fn in sorted(filenames):
+                    fp = dp / fn
+                    rel = fp.relative_to(work_dir).as_posix()
+                    if pattern and not (fnmatch.fnmatch(fn, pattern) or fnmatch.fnmatch(rel, pattern)):
+                        continue
+                    try:
+                        if fp.stat().st_size > 256_000:
+                            continue
+                        text_lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    except OSError:
+                        continue
+                    for idx, ln in enumerate(text_lines, start=1):
+                        if q in ln.lower():
+                            hits.append(f"{rel}:{idx}: {ln.strip()[:180]}")
+                            if len(hits) >= 80:
+                                break
+                    if len(hits) >= 80:
+                        break
+                if len(hits) >= 80:
+                    break
+            return ("\n".join(hits) if hits else f"No matches found for '{q}'."), False, None
 
         if name == "read_file":
             rel = str(args.get("path") or "")
