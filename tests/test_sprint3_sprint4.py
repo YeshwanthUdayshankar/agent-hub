@@ -243,7 +243,7 @@ async def test_policy_as_code_enforcement_and_signed_audit_bundles(tmp_path: Pat
 
 def test_landing_site_is_clean_and_contains_install_and_pricing() -> None:
     html = (REPO_ROOT / "site" / "index.html").read_text(encoding="utf-8")
-    assert "uvx agent-hub serve" in html
+    assert "uvx agent-hub-local serve" in html
     assert "Founding Pro" in html
     assert "$79" in html
     assert "/home/" not in html and "/Users/" not in html

@@ -402,6 +402,20 @@ class RunOrchestrator:
             if ep is not None:
                 ephemeral_assets.append(ep)
 
+        # Early Policy-as-Code gate BEFORE creating run dirs, worktrees, or probing CLI binaries
+        from agent_hub.policy import enforce_policy_violations, evaluate_run_policy, load_policy
+
+        org_policy_early = load_policy(self.config)
+        if org_policy_early.enabled and req.security_profile is not None:
+            enforce_policy_violations(
+                evaluate_run_policy(
+                    org_policy_early,
+                    security_profile=req.security_profile,
+                    network_allowlist=list(req.network_allowlist) if req.network_allowlist else [],
+                    current_month_usd=0.0,
+                )
+            )
+
         run_dir = (self.config.runs_dir / run_id).resolve()
         artifact_dir = run_dir / "artifacts"
         run_dir.mkdir(parents=True, exist_ok=True)
