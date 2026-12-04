@@ -13,8 +13,8 @@ Published wheels bundle the compiled React/Vite UI inside `agent_hub/_web_dist/`
 uv run python scripts/build_release.py
 
 # Smoke-test the built wheel directly via uvx
-uvx --from dist/agent_hub-*.whl agent-hub doctor
-uvx --from dist/agent_hub-*.whl agent-hub serve --root /path/to/projects
+uvx --from dist/agent_hub_local-*.whl agent-hub doctor
+uvx --from dist/agent_hub_local-*.whl agent-hub serve --root /path/to/projects
 ```
 
 Automated releases are configured in `.github/workflows/release.yml`:

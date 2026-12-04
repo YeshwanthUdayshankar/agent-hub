@@ -5,7 +5,7 @@ Usage:
     python3 scripts/build_release.py [--skip-npm-install] [--keep-staged-ui]
 
 The resulting wheel in `dist/` bundles `web/dist` under `agent_hub/_web_dist/` so
-users can run `uvx agent-hub serve` or `pipx install agent-hub` without Node.js.
+users can run `uvx agent-hub-local serve` or `pipx install agent-hub-local` without Node.js.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def main() -> int:
         else:
             _run([sys.executable, "-m", "build"])
 
-        wheels = sorted(DIST_DIR.glob("agent_hub-*.whl"))
+        wheels = sorted(DIST_DIR.glob("agent_hub_local-*.whl"))
         if not wheels:
             raise RuntimeError("No wheel produced in dist/.")
         for whl in wheels:

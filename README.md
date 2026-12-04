@@ -74,10 +74,10 @@ Published wheels bundle the pre-built React UI inside `agent_hub/_web_dist/` —
 
 ```bash
 # Run directly with uvx (Python 3.12+)
-uvx agent-hub serve --root /path/to/your/projects
+uvx agent-hub-local serve --root /path/to/your/projects
 
 # Or install globally with pipx / uv tool
-uv tool install agent-hub
+uv tool install agent-hub-local
 agent-hub doctor --root /path/to/your/projects
 agent-hub serve --root /path/to/your/projects
 # Open http://127.0.0.1:8765
@@ -119,7 +119,7 @@ uv run agent-hub serve --root /path/to/your/projects
 # Open http://127.0.0.1:8765
 ```
 
-> **Building a self-contained wheel locally:** run `uv run python scripts/build_release.py` to build `web/dist`, bundle it into `dist/agent_hub-*.whl`, and verify the wheel archive.
+> **Building a self-contained wheel locally:** run `uv run python scripts/build_release.py` to build `web/dist`, bundle it into `dist/agent_hub_local-*.whl`, and verify the wheel archive.
 >
 > **Development mode (UI hot reload):** run FastAPI on `:8765` (`uv run agent-hub serve --root ...`) and `cd web && npm run dev` on `:5173`.
 

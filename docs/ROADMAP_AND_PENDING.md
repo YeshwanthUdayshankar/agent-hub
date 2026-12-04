@@ -21,14 +21,14 @@ This document tracks what is **ready to ship today (v0.2.0)** versus what remain
 
 These are operational/publishing tasks to move from local readiness to public adoption and Indie Pro cash flow:
 
-- [ ] **PyPI Trusted Publishing & First Public Wheel:** Configure PyPI Trusted Publisher (or `PYPI_API_TOKEN`) on GitHub Actions and push tag `v0.2.0` via `.github/workflows/release.yml` so `uvx agent-hub serve` resolves publicly.
+- [ ] **PyPI Trusted Publishing & First Public Wheel:** Configure PyPI Trusted Publisher (`agent-hub-local`) on GitHub Actions and push tag `v0.2.0` via `.github/workflows/release.yml` so `uvx agent-hub-local serve` resolves publicly.
 - [ ] **GHCR Docker Image Publish:** Verify automated multi-stage image push to `ghcr.io` on the `v0.2.0` release tag.
 - [x] **Production Ed25519 License Keypair:** Generated production RFC 8032 Ed25519 signing keypair, embedded the public key in `src/agent_hub/licensing.py`, and verified offline activation in the live UI.
 - [ ] **Deploy Static Launch Site (`$0/mo`):** Publish `site/index.html` to Cloudflare Pages with custom domain and live Polar.sh / Dodo Payments checkout URLs.
 - [ ] **Deploy Checkout License Webhook:** Host `scripts/license_webhook_server.py` (Cloudflare Worker / Fly.io / Railway) connected to Polar.sh / Dodo Payments HMAC webhooks + transactional email delivery of `AHPRO-...` keys.
 - [ ] **Launch Demo Video & Distribution:** Record a 60–90s end-to-end walkthrough (*Quarantine an untrusted agent → Synchronous Canary `SIGKILL` → A/B Arena diff → 1-Click PR with Security Scorecard*) and publish launch posts (Show HN, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, LinkedIn/X).
 - [x] **Expand Playwright E2E Coverage:** Expanded `web/e2e/ui.e2e.mjs` from 18 to **22 end-to-end flows** covering Security Lab (`Quarantine`, `Snippet Auditor`, `Skill A/B Ablation`, `Playbooks & Alerts`, `SARIF Findings`, `Security Arsenal`), **Composable Agent Bundles**, **Event Router & Pass-Through PR Subscriptions**, **Runtime MCP Rug-Pull Guard**, and the **Unified Human Attention Inbox**.
-- [x] **Local PyPI Wheel & Multi-Stage Docker Dry-Run:** Verified `scripts/build_release.py` (bundled `web/dist` wheel passes `uvx --from dist/agent_hub-*.whl agent-hub --help`), `docker build` + container runtime smoke test, and refreshed `site/index.html` with Levels 1–3 & Agent Bundles.
+- [x] **Local PyPI Wheel & Multi-Stage Docker Dry-Run:** Verified `scripts/build_release.py` (bundled `web/dist` wheel passes `uvx --from dist/agent_hub_local-*.whl agent-hub-local --help`), `docker build` + container runtime smoke test, and refreshed `site/index.html` with Levels 1–3 & Agent Bundles.
 
 ---
 

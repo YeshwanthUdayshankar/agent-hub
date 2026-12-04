@@ -45,7 +45,7 @@ jobs:
         run: uv run python scripts/build_release.py
 
       - name: Smoke-test installed wheel via uvx
-        run: uvx --from dist/agent_hub-*.whl agent-hub --help
+        run: uvx --from dist/agent_hub_local-*.whl agent-hub-local --help
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@v4

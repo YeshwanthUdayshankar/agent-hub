@@ -69,7 +69,7 @@ flowchart TB
 | **Offline Ed25519 Licensing** | `src/agent_hub/licensing.py`, `scripts/issue_license.py` | Pure-Python RFC 8032 Ed25519 offline license verifier & issuer (`AHPRO-<payload>.<sig>`, zero external crypto deps, zero phone-home). |
 | **Cost & Local-Model Savings Analytics** | `src/agent_hub/analytics.py` | Blended USD rate cards across Anthropic/OpenAI/Gemini/OpenRouter/Ollama, actual vs. estimated spend, quantified savings from local models, monthly budget progress bar, and CSV export. |
 | **1-Click Worktree → PR** | `src/agent_hub/runner/pr_creator.py`, `web/src/components/CreatePrModal.tsx` | Dry-run preview and 1-click commit/push/PR (`gh`/`glab` + compare URL fallback) embedding an auto-generated **Security & Provenance Scorecard** in the PR description. |
-| **Self-Contained Distribution** | `pyproject.toml`, `scripts/build_release.py`, `Dockerfile`, `.github/workflows/release.yml` | Bundles pre-built `web/dist` into `agent_hub/_web_dist/` inside the PyPI wheel (`uvx agent-hub serve` with zero Node.js), multi-stage Docker image, and automated CI/PyPI/GHCR releases. |
+| **Self-Contained Distribution** | `pyproject.toml`, `scripts/build_release.py`, `Dockerfile`, `.github/workflows/release.yml` | Bundles pre-built `web/dist` into `agent_hub/_web_dist/` inside the PyPI wheel (`uvx agent-hub-local serve` with zero Node.js), multi-stage Docker image, and automated CI/PyPI/GHCR releases. |
 
 ---
 
