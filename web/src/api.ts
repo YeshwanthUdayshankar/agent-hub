@@ -238,7 +238,12 @@ export const api = {
     ),
   securityCapabilities: () => request<SecurityCapabilities>("/api/security/capabilities"),
   runDetail: (id: string) =>
-    request<{ run: RunRecord; artifacts: ArtifactItem[] }>(`/api/runs/${id}`),
+    request<{
+      run: RunRecord;
+      artifacts: ArtifactItem[];
+      mandate?: import("./types").ExecutionMandate | null;
+      mandate_compliance?: import("./types").MandateComplianceReport | null;
+    }>(`/api/runs/${id}`),
   runLog: (id: string) => request<string>(`/api/runs/${id}/log`),
   runEvents: (id: string) => request<RunEvent[]>(`/api/runs/${id}/events`),
   runOsAudit: (id: string, opts?: { category?: string; include_system?: boolean }) => {
@@ -285,6 +290,7 @@ export const api = {
     sandbox_backend?: import("./types").SandboxBackendPreference;
     scrub_env?: boolean | null;
     cli_auth_passthrough?: boolean;
+    mandate?: Record<string, unknown> | null;
   }) =>
     request<RunRecord>("/api/runs", {
       method: "POST",
@@ -655,4 +661,5 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  attentionInbox: () => request<import("./types").AttentionInboxResponse>("/api/attention/inbox"),
 };

@@ -1802,12 +1802,23 @@ class GoalOrchestrator:
             f"Exploration Anchor: {intent.anchor}"
         )
 
+        step_mandate = {
+            "title": f"{campaign.title} — Step #{intent.seq}: {intent.title}"[:96],
+            "reason": f"Approved Goal Campaign {campaign.id} ({intent.anchor})",
+            "allow_edits": bool(intent.allow_edits and campaign.allow_edits),
+            "allowed_domains": list(campaign.network_allowlist),
+            "max_tokens": campaign.max_tokens_budget,
+            "max_duration_seconds": campaign.max_duration_seconds,
+            "security_profile": campaign.security_profile,
+        }
+
         # Determine RunRequest adapter/mode cleanly
         if intent.run_mode == "direct" and intent.assigned_asset_id and intent.assigned_asset_kind == "cli-engine":
             run_req = RunRequest(
                 asset_id=intent.assigned_asset_id,
                 adapter="cli-engine",
                 run_mode="direct",
+                allow_edits=bool(intent.allow_edits and campaign.allow_edits),
                 target_repo_id=use_target_repo_id,
                 target_path=use_target_path,
                 isolation_mode=use_isolation,
@@ -1815,6 +1826,7 @@ class GoalOrchestrator:
                 env_profile=campaign.env_profile,
                 security_profile=campaign.security_profile,
                 network_allowlist=list(campaign.network_allowlist),
+                mandate=step_mandate,
             )
             chosen_brain_id = "direct-cli"
         else:
@@ -1839,7 +1851,7 @@ class GoalOrchestrator:
                 model=campaign.model_override,
                 cli_command=intent.cli_command,
                 companion_clis=list(intent.companion_clis),
-                allow_edits=intent.allow_edits,
+                allow_edits=bool(intent.allow_edits and campaign.allow_edits),
                 max_steps=campaign.max_steps_per_worker,
                 target_repo_id=use_target_repo_id,
                 target_path=use_target_path,
@@ -1851,6 +1863,7 @@ class GoalOrchestrator:
                 keep_session_open=False,
                 security_profile=campaign.security_profile,
                 network_allowlist=list(campaign.network_allowlist),
+                mandate=step_mandate,
             )
 
         await self.db.update_goal_intent(

@@ -208,6 +208,7 @@ class RunRequest(BaseModel):
     sandbox_backend: SandboxBackendPreference = "auto"
     scrub_env: bool | None = None
     cli_auth_passthrough: bool = True
+    mandate: dict[str, Any] | None = None
 
 
 class SecurityCapabilities(BaseModel):

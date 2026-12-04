@@ -21,6 +21,15 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
+from agent_hub.mandate import (
+    ExecutionMandate,
+    compile_mandate,
+    load_mandate,
+    load_mandate_compliance,
+    save_mandate,
+    save_mandate_compliance,
+    verify_mandate_compliance,
+)
 from agent_hub.models import (
     ArtifactItem,
     AssetInfo,
@@ -605,9 +614,40 @@ class RunOrchestrator:
                         f"{req.sandbox_backend} installed and a Sandbox Image configured in Security Lab."
                     )
 
+        # Compile optional or read-only Immutable Execution Mandate
+        compiled_mandate: ExecutionMandate | None = None
+        if req.mandate is not None:
+            raw_m = dict(req.mandate)
+            raw_m.setdefault("security_profile", eff_sec_profile)
+            raw_m.setdefault("allow_edits", req.allow_edits)
+            compiled_mandate = compile_mandate(raw_m)
+        elif not req.allow_edits:
+            compiled_mandate = compile_mandate(
+                {
+                    "title": f"Read-Only Mandate ({plan.asset_name})",
+                    "reason": "Run configured in read-only mode (allow_edits=False)",
+                    "allow_edits": False,
+                    "security_profile": eff_sec_profile,
+                }
+            )
+
+        eff_timeout = plan.timeout_seconds
+        if compiled_mandate is not None:
+            if compiled_mandate.allowed_domains:
+                eff_allowlist = list(compiled_mandate.allowed_domains)
+            if compiled_mandate.denied_domains:
+                denied_set = {d.lower() for d in compiled_mandate.denied_domains}
+                eff_allowlist = [h for h in eff_allowlist if h.lower() not in denied_set]
+            if compiled_mandate.max_duration_seconds:
+                eff_timeout = min(eff_timeout, int(compiled_mandate.max_duration_seconds))
+            save_mandate(run_dir, compiled_mandate)
+
         # Persist security preferences in inputs so follow-up turns inherit the exact same policy
         stored_inputs = dict(plan.resolved_inputs)
         stored_inputs["security_profile"] = eff_sec_profile
+        if compiled_mandate is not None:
+            stored_inputs["mandate_id"] = compiled_mandate.mandate_id
+            stored_inputs["mandate_hash"] = compiled_mandate.mandate_hash
         if req.sandbox_backend != "auto":
             stored_inputs["sandbox_backend"] = req.sandbox_backend
         if req.network_allowlist or plan.extra_allowlist_hosts:
@@ -661,7 +701,7 @@ class RunOrchestrator:
                 env,
                 redactor,
                 log_path,
-                timeout_seconds=plan.timeout_seconds,
+                timeout_seconds=eff_timeout,
                 stream_format=plan.stream_format,
                 keep_session_open=plan.keep_session_open,
                 banner_text=self._build_startup_banner(record, plan, redactor, startup_notes),
@@ -676,6 +716,7 @@ class RunOrchestrator:
                 sandbox_backend_override=req.sandbox_backend,
                 scrub_env=req.scrub_env,
                 cli_auth_passthrough=req.cli_auth_passthrough,
+                mandate=compiled_mandate,
             )
         )
         return record
@@ -960,6 +1001,7 @@ class RunOrchestrator:
         sandbox_backend_override: str | None = None,
         scrub_env: bool | None = None,
         cli_auth_passthrough: bool = True,
+        mandate: ExecutionMandate | None = None,
     ) -> None:
         exit_code: int | None = None
         final_status = "failed"
@@ -971,6 +1013,8 @@ class RunOrchestrator:
             formatter.session_id = record.session_id
 
         run_dir = log_path.parent
+        eff_mandate = mandate or load_mandate(run_dir)
+        readonly_workspace = bool(eff_mandate is not None and not eff_mandate.allow_edits)
         artifact_dir = Path(record.artifact_dir)
         target_path = Path(record.target_path)
         wt_path = Path(record.worktree_path) if record.worktree_path else None
@@ -1053,6 +1097,7 @@ class RunOrchestrator:
                     tcp_proxy_port=proxy.listen_port if proxy else None,
                     container_image=self.config.sandbox_image,
                     sandbox_backend_override=sandbox_backend_override,
+                    readonly_workspace=readonly_workspace,
                 )
 
                 if audit_collector is not None:
@@ -1394,6 +1439,32 @@ class RunOrchestrator:
             captured_session = formatter.session_id if formatter else None
             captured_tokens = formatter.total_tokens if formatter else None
             captured_cost = formatter.total_cost_usd if formatter else None
+
+            # Verify Immutable Execution Mandate compliance against actual diff & spend
+            if eff_mandate is not None:
+                try:
+                    changed_files: list[str] = []
+                    if wt_path and wt_path.exists():
+                        wt_diff_chk = get_worktree_diff(record.id, wt_path, record.worktree_branch)
+                        changed_files = list(wt_diff_chk.files)
+                    comp = verify_mandate_compliance(
+                        eff_mandate,
+                        changed_files=changed_files,
+                        total_tokens=int(captured_tokens or 0),
+                        cost_usd=float(captured_cost or 0.0),
+                    )
+                    save_mandate_compliance(run_dir, comp)
+                    if not comp.compliant and audit_collector is not None:
+                        for viol in comp.violations:
+                            oe = audit_collector.record_security_kill(
+                                f"Mandate Violation ({viol.kind}): {viol.detail}", viol.target or "mandate"
+                            )
+                            active.publish({"type": "security_alert", "event": oe.model_dump()})
+                        aud_sum_post = audit_collector.write_summary()
+                        alerts_cnt = aud_sum_post.alerts_total
+                        blocked_cnt = aud_sum_post.blocked_total
+                except Exception:
+                    pass
 
             await self.db.update_run(
                 active.run_id,
@@ -1804,6 +1875,11 @@ class RunOrchestrator:
         run = await self.db.get_run(run_id)
         if run is None or not run.worktree_path:
             raise FileNotFoundError("Worktree not found for run")
+        run_dir = Path(run.log_path).parent if run.log_path else (self.config.runs_dir / run.id)
+        comp = load_mandate_compliance(run_dir)
+        if comp is not None and not comp.compliant:
+            bad = "; ".join(v.detail for v in comp.violations[:3])
+            raise ValueError(f"Blocked by Immutable Mandate ({comp.mandate_id}): {bad}")
         return apply_worktree_changes(Path(run.target_path), Path(run.worktree_path))
 
     async def discard_worktree(self, run_id: str) -> None:

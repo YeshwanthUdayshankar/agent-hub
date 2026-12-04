@@ -968,3 +968,66 @@ export interface GauntletNutritionLabel {
   generated_at: string;
   signed_bundle: Record<string, unknown>;
 }
+
+export interface ExecutionMandate {
+  mandate_id: string;
+  title: string;
+  reason: string;
+  allow_edits: boolean;
+  allowed_write_globs: string[];
+  denied_write_globs: string[];
+  allowed_domains: string[];
+  denied_domains: string[];
+  max_tokens: number | null;
+  max_cost_usd: number | null;
+  max_duration_seconds: number | null;
+  security_profile: SecurityProfile;
+  created_at: string;
+  mandate_hash: string;
+}
+
+export interface MandateViolation {
+  kind: string;
+  severity: string;
+  target: string;
+  detail: string;
+}
+
+export interface MandateComplianceReport {
+  mandate_id: string;
+  mandate_hash: string;
+  compliant: boolean;
+  checked_at: string;
+  violations: MandateViolation[];
+}
+
+export type AttentionItemKind =
+  | "security_alert"
+  | "goal_approval"
+  | "install_approval"
+  | "run_input"
+  | "worktree_ready";
+
+export interface AttentionInboxItem {
+  id: string;
+  kind: AttentionItemKind;
+  priority: "critical" | "high" | "medium";
+  title: string;
+  summary: string;
+  created_at: string;
+  subject_type: "goal" | "run" | "finding";
+  subject_id: string;
+  meta: Record<string, unknown>;
+}
+
+export interface AttentionInboxResponse {
+  total_decisions: number;
+  counts_by_priority: { critical: number; high: number; medium: number };
+  counts_by_kind: Record<AttentionItemKind, number>;
+  background_activity: {
+    active_runs: number;
+    active_goals: number;
+    succeeded_runs_recent: number;
+  };
+  items: AttentionInboxItem[];
+}

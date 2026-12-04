@@ -44,6 +44,32 @@ def _emit(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+def _mandate_allows_write(rel_path: str, spec: dict[str, Any]) -> tuple[bool, str]:
+    norm = rel_path.strip().lstrip("./").replace("\\", "/")
+    denied = [str(g).strip().lstrip("./") for g in (spec.get("denied_write_globs") or []) if str(g).strip()]
+    allowed = [str(g).strip().lstrip("./") for g in (spec.get("allowed_write_globs") or []) if str(g).strip()]
+
+    def _m(path_s: str, pat: str) -> bool:
+        if fnmatch.fnmatch(path_s, pat):
+            return True
+        if pat.endswith("/**"):
+            pref = pat[:-3].rstrip("/")
+            if path_s == pref or path_s.startswith(pref + "/"):
+                return True
+        if pat.startswith("**/"):
+            sub = pat[3:]
+            if fnmatch.fnmatch(path_s, sub) or fnmatch.fnmatch(Path(path_s).name, sub):
+                return True
+        return False
+
+    for dpat in denied:
+        if _m(norm, dpat):
+            return False, f"Mandate Violation: path '{norm}' matches denied_write_globs '{dpat}'."
+    if allowed and not any(_m(norm, apat) for apat in allowed):
+        return False, f"Mandate Violation: path '{norm}' is outside allowed_write_globs ({', '.join(allowed)})."
+    return True, ""
+
+
 def _safe_rel_path(work_dir: Path, raw: str) -> Path:
     candidate = (work_dir / raw).resolve() if not Path(raw).is_absolute() else Path(raw).resolve()
     try:
@@ -373,6 +399,9 @@ def _execute_tool(
             if not allow_edits:
                 return "Blocked: repository edits are disabled (read-only analysis mode).", True, None
             rel = str(args.get("path") or "")
+            ok_m, msg_m = _mandate_allows_write(rel, spec)
+            if not ok_m:
+                return msg_m, True, None
             old_text = str(args.get("old_text") or "")
             new_text = str(args.get("new_text") or "")
             target = _safe_rel_path(work_dir, rel)
@@ -389,6 +418,9 @@ def _execute_tool(
             if not allow_edits:
                 return "Blocked: repository edits are disabled (read-only analysis mode).", True, None
             rel = str(args.get("path") or "")
+            ok_m, msg_m = _mandate_allows_write(rel, spec)
+            if not ok_m:
+                return msg_m, True, None
             content = str(args.get("content") or "")
             target = _safe_rel_path(work_dir, rel)
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
+from agent_hub.attention import build_attention_inbox
 from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.config import save_config
 from agent_hub.gauntlet import run_honey_repo_gauntlet, run_live_sandbox_selftest
@@ -857,3 +858,18 @@ async def api_honey_repo_gauntlet(
         )
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Level 1: Unified Human Attention Inbox (DeepSeek Super-Agent Decision Feed)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/attention/inbox")
+async def api_attention_inbox(request: Request) -> dict[str, Any]:
+    """Return ONLY items requiring human judgment (Approvals, Ready Diffs, Awaiting Input, Security Alerts)."""
+    return await build_attention_inbox(
+        request.app.state.config,
+        request.app.state.db,
+        request.app.state.orchestrator,
+    )

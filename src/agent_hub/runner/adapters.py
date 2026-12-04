@@ -876,6 +876,11 @@ def build_cli_agent_plan(
     session_id = f"cliagent-{run_id}"
     cc = campaign_context or {}
     fallback_brains: list[dict[str, Any]] = list(cc.get("fallback_brains") or [])
+    mandate_dict = req.mandate if isinstance(req.mandate, dict) else {}
+    mandate_allow_globs = [str(g) for g in (mandate_dict.get("allowed_write_globs") or []) if str(g).strip()]
+    mandate_deny_globs = [str(g) for g in (mandate_dict.get("denied_write_globs") or []) if str(g).strip()]
+    eff_allow_edits = bool(req.allow_edits and mandate_dict.get("allow_edits", True))
+
     spec_payload: dict[str, Any] = {
         "session_id": session_id,
         "brain_id": brain.id,
@@ -886,7 +891,9 @@ def build_cli_agent_plan(
         "fallback_brains": fallback_brains,
         "work_dir": str(work_dir),
         "artifact_dir": str(artifact_dir),
-        "allow_edits": bool(req.allow_edits),
+        "allow_edits": eff_allow_edits,
+        "allowed_write_globs": mandate_allow_globs,
+        "denied_write_globs": mandate_deny_globs,
         "max_steps": int(req.max_steps),
         "primary_cli_name": primary_name,
         "allowed_clis": allowed_clis,

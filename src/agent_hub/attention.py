@@ -1,0 +1,248 @@
+"""Unified Human Attention Inbox (DeepSeek Super-Agent Attention-Minimization Control Plane).
+
+Aggregates ONLY items that genuinely require a human decision:
+  1. Security Incidents (Mandate violations, Honeypot Canary SIGKILLs, High/Critical open SARIF findings)
+  2. Goal Approval & Replan Gates (`awaiting_approval`, `awaiting_replan`)
+  3. Pending Capability/Package Install Permission Gates (`proposed`)
+  4. Multi-Turn Runs paused in `awaiting_input`
+  5. Verified Worktree Diffs ready for 1-click Apply / PR review
+
+Everything else executes silently in the background.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+from agent_hub.config import HubConfig
+from agent_hub.db import HubDatabase
+from agent_hub.mandate import load_mandate, load_mandate_compliance
+from agent_hub.runner.orchestrator import RunOrchestrator
+from agent_hub.runner.worktree import get_worktree_diff
+
+_PRIORITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+async def build_attention_inbox(
+    cfg: HubConfig,
+    db: HubDatabase,
+    orchestrator: RunOrchestrator,
+) -> dict[str, Any]:
+    """Build the prioritized human decision feed across Goals, Runs, Mandates, Worktrees & SARIF."""
+    goals, runs, open_findings = await asyncio.gather(
+        db.list_goals(limit=100),
+        db.list_runs(limit=60),
+        db.list_security_findings(status="open", limit=200),
+    )
+
+    items: list[dict[str, Any]] = []
+
+    # 1. Goal Approval / Replan Gates & Pending Capability Installs
+    for g in goals:
+        if g.status in ("awaiting_approval", "awaiting_replan"):
+            label = "Plan Approval Gate" if g.status == "awaiting_approval" else "Adaptive Replan Approval"
+            items.append(
+                {
+                    "id": f"goal_gate:{g.id}",
+                    "kind": "goal_approval",
+                    "priority": "high",
+                    "title": f"{label}: {g.title}",
+                    "summary": (g.planner_summary or g.goal_prompt)[:240],
+                    "created_at": g.updated_at or g.created_at,
+                    "subject_type": "goal",
+                    "subject_id": g.id,
+                    "meta": {
+                        "status": g.status,
+                        "security_profile": g.security_profile,
+                        "intents_total": g.intents_total,
+                        "allow_edits": g.allow_edits,
+                    },
+                }
+            )
+
+        if g.status in ("awaiting_approval", "awaiting_replan", "executing", "planning"):
+            try:
+                installs = await db.list_goal_install_requests(g.id)
+            except Exception:
+                installs = []
+            for inst in installs:
+                if inst.status == "proposed":
+                    items.append(
+                        {
+                            "id": f"install_gate:{inst.id}",
+                            "kind": "install_approval",
+                            "priority": "high",
+                            "title": f"Install Approval: {inst.name}",
+                            "summary": f"{inst.reason or inst.description} ({inst.command_preview})"[:240],
+                            "created_at": inst.created_at,
+                            "subject_type": "goal",
+                            "subject_id": g.id,
+                            "meta": {
+                                "goal_id": g.id,
+                                "install_id": inst.id,
+                                "vetted": bool(inst.vetted),
+                                "package_name": inst.package_name,
+                            },
+                        }
+                    )
+
+    # 2. Runs: Awaiting Input, Mandate Violations, Canary Kills, and Ready Worktree Diffs
+    for r in runs:
+        rdir = Path(r.log_path).parent if r.log_path else (cfg.runs_dir / r.id)
+        mandate = load_mandate(rdir)
+        compliance = load_mandate_compliance(rdir)
+
+        if compliance is not None and not compliance.compliant:
+            first_v = compliance.violations[0].detail if compliance.violations else "Execution violated Immutable Mandate."
+            items.append(
+                {
+                    "id": f"mandate_violation:{r.id}",
+                    "kind": "security_alert",
+                    "priority": "critical",
+                    "title": f"Mandate Violation: {r.asset_name} ({r.id})",
+                    "summary": first_v[:240],
+                    "created_at": r.finished_at or r.started_at,
+                    "subject_type": "run",
+                    "subject_id": r.id,
+                    "meta": {
+                        "alert_subtype": "mandate_violation",
+                        "mandate_id": compliance.mandate_id,
+                        "violations_count": len(compliance.violations),
+                    },
+                }
+            )
+
+        if r.status == "awaiting_input":
+            items.append(
+                {
+                    "id": f"run_input:{r.id}",
+                    "kind": "run_input",
+                    "priority": "medium",
+                    "title": f"Agent Awaiting Reply: {r.asset_name}",
+                    "summary": (r.awaiting_input_prompt or "Turn complete — send follow-up input or mark complete.")[:240],
+                    "created_at": r.started_at,
+                    "subject_type": "run",
+                    "subject_id": r.id,
+                    "meta": {
+                        "run_id": r.id,
+                        "turn_count": r.turn_count,
+                        "security_profile": r.security_profile,
+                    },
+                }
+            )
+        elif (
+            r.status == "failed"
+            and r.exit_code == -9
+            and (r.security_alerts_count or 0) > 0
+            and not (r.asset_name or "").startswith("CLI: selftest_")
+        ):
+            items.append(
+                {
+                    "id": f"canary_kill:{r.id}",
+                    "kind": "security_alert",
+                    "priority": "critical",
+                    "title": f"Canary Kill-Switch Fired: {r.asset_name} ({r.id})",
+                    "summary": f"Process terminated with SIGKILL (exit -9) after accessing planted decoy credentials ({r.security_alerts_count} alert(s)).",
+                    "created_at": r.finished_at or r.started_at,
+                    "subject_type": "run",
+                    "subject_id": r.id,
+                    "meta": {
+                        "alert_subtype": "canary_kill",
+                        "alerts_count": r.security_alerts_count,
+                    },
+                }
+            )
+        elif (
+            r.status == "succeeded"
+            and r.worktree_path
+            and Path(r.worktree_path).exists()
+            and (compliance is None or compliance.compliant)
+        ):
+            try:
+                wt_diff = await asyncio.to_thread(
+                    get_worktree_diff, r.id, Path(r.worktree_path), r.worktree_branch
+                )
+            except Exception:
+                wt_diff = None
+            if wt_diff is not None and len(wt_diff.files) > 0:
+                items.append(
+                    {
+                        "id": f"worktree_ready:{r.id}",
+                        "kind": "worktree_ready",
+                        "priority": "medium",
+                        "title": f"Verified Diff Ready: {r.asset_name} ({len(wt_diff.files)} file(s))",
+                        "summary": f"Isolated branch {r.worktree_branch or r.id} modified {', '.join(wt_diff.files[:4])}"[:240],
+                        "created_at": r.finished_at or r.started_at,
+                        "subject_type": "run",
+                        "subject_id": r.id,
+                        "meta": {
+                            "run_id": r.id,
+                            "files_count": len(wt_diff.files),
+                            "files": wt_diff.files[:6],
+                            "mandate_hash": mandate.mandate_hash[:12] if mandate else None,
+                        },
+                    }
+                )
+
+    # 3. High / Critical Open SARIF Findings (cap at top 10 so inbox stays signal-dense)
+    hi_crit_findings = [
+        f for f in open_findings if str(f.get("severity", "")).lower() in ("critical", "high")
+    ]
+    for f in hi_crit_findings[:10]:
+        sev = str(f.get("severity", "high")).lower()
+        items.append(
+            {
+                "id": f"sarif:{f['id']}",
+                "kind": "security_alert",
+                "priority": "critical" if sev == "critical" else "high",
+                "title": f"[{sev.upper()}] {f.get('rule_id', 'SARIF')} in {f.get('repo_name', 'repo')}",
+                "summary": f"{f.get('file_path', '')}:{f.get('start_line') or ''} — {f.get('message', '')}"[:240],
+                "created_at": f.get("last_seen_at") or f.get("first_seen_at") or "",
+                "subject_type": "finding",
+                "subject_id": str(f["id"]),
+                "meta": {
+                    "alert_subtype": "sarif_finding",
+                    "finding_id": f["id"],
+                    "severity": sev,
+                    "repo_name": f.get("repo_name"),
+                },
+            }
+        )
+
+    # Sort by priority rank ascending, newest timestamp first within each priority
+    items.sort(key=lambda it: it.get("created_at") or "", reverse=True)
+    items.sort(key=lambda it: _PRIORITY_RANK.get(it["priority"], 9))
+
+    counts_by_priority = {"critical": 0, "high": 0, "medium": 0}
+    counts_by_kind = {
+        "security_alert": 0,
+        "goal_approval": 0,
+        "install_approval": 0,
+        "run_input": 0,
+        "worktree_ready": 0,
+    }
+    for it in items:
+        p = it["priority"]
+        if p in counts_by_priority:
+            counts_by_priority[p] += 1
+        k = it["kind"]
+        if k in counts_by_kind:
+            counts_by_kind[k] += 1
+
+    active_runs = sum(1 for r in runs if r.status in ("queued", "running"))
+    active_goals = sum(1 for g in goals if g.status in ("planning", "executing"))
+    succeeded_runs = sum(1 for r in runs if r.status == "succeeded")
+
+    return {
+        "total_decisions": len(items),
+        "counts_by_priority": counts_by_priority,
+        "counts_by_kind": counts_by_kind,
+        "background_activity": {
+            "active_runs": active_runs,
+            "active_goals": active_goals,
+            "succeeded_runs_recent": succeeded_runs,
+        },
+        "items": items,
+    }

@@ -1056,3 +1056,286 @@ async def test_level2_sandbox_selftest_gauntlet_and_skill_ablation(tmp_path: Pat
             assert ar_data["entries"][1]["skill_labels"] == ["strict-review"]
 
 
+def test_level1_mandate_unit_hashing_globs_and_compliance() -> None:
+    from agent_hub.mandate import (
+        compile_mandate,
+        compute_mandate_hash,
+        is_path_allowed_by_mandate,
+        verify_mandate_compliance,
+    )
+    from agent_hub.runner.cli_agent_runner import _mandate_allows_write
+
+    m1 = compile_mandate(
+        {
+            "mandate_id": "mdt_fixed_1",
+            "allow_edits": True,
+            "allowed_write_globs": ["src/**", "tests/**"],
+            "denied_write_globs": [".github/**", "**/.env*"],
+            "allowed_domains": ["api.openai.com"],
+            "denied_domains": ["evil.example"],
+            "max_tokens": 5000,
+            "max_cost_usd": 1.0,
+            "max_duration_seconds": 120,
+            "security_profile": "safe_sandbox",
+        }
+    )
+    m2 = compile_mandate(
+        {
+            "mandate_id": "mdt_fixed_1",
+            "allow_edits": True,
+            "allowed_write_globs": ["tests/**", "src/**"],
+            "denied_write_globs": ["**/.env*", ".github/**"],
+            "allowed_domains": ["API.OPENAI.COM"],
+            "denied_domains": ["EVIL.EXAMPLE"],
+            "max_tokens": 5000,
+            "max_cost_usd": 1.0,
+            "max_duration_seconds": 120,
+            "security_profile": "safe_sandbox",
+        }
+    )
+    assert m1 is not None and m2 is not None
+    # Canonical SHA-256 determinism regardless of glob/domain list ordering or casing
+    assert m1.mandate_hash == m2.mandate_hash
+    assert m1.mandate_hash == compute_mandate_hash(m1)
+    assert len(m1.mandate_hash) == 64
+
+    # Glob matching
+    assert is_path_allowed_by_mandate("src/app.py", m1) == (True, "")
+    assert is_path_allowed_by_mandate("src/sub/mod.py", m1) == (True, "")
+    assert is_path_allowed_by_mandate("README.md", m1)[0] is False
+    assert is_path_allowed_by_mandate(".github/workflows/ci.yml", m1)[0] is False
+    assert is_path_allowed_by_mandate("src/.env.local", m1)[0] is False
+
+    # Read-only mandate denies all writes
+    m_ro = compile_mandate({"allow_edits": False, "security_profile": "safe_sandbox"})
+    assert m_ro is not None
+    assert is_path_allowed_by_mandate("src/app.py", m_ro)[0] is False
+
+    # Inline cli_agent_runner mandate guard
+    spec = {
+        "allow_edits": True,
+        "allowed_write_globs": ["src/**"],
+        "denied_write_globs": [".github/**"],
+    }
+    assert _mandate_allows_write("src/ok.py", spec)[0] is True
+    assert _mandate_allows_write("README.md", spec)[0] is False
+    assert _mandate_allows_write(".github/workflows/x.yml", spec)[0] is False
+
+    # Compliance verification detects write & budget violation types
+    rep = verify_mandate_compliance(
+        m1,
+        changed_files=["src/ok.py", ".github/workflows/evil.yml", "README.md"],
+        total_tokens=9000,
+        cost_usd=2.5,
+    )
+    assert rep.compliant is False
+    kinds = {v.kind for v in rep.violations}
+    assert "denied_write_path" in kinds
+    assert "disallowed_write_path" in kinds
+    assert "token_budget" in kinds
+    assert "cost_budget" in kinds
+
+
+@pytest.mark.asyncio
+async def test_level1_immutable_mandate_kernel_ro_and_attention_inbox(tmp_path: Path) -> None:
+    from agent_hub.audit_bundle import verify_signed_audit_bundle
+    from agent_hub.runner.sandbox import detect_security_capabilities
+
+    caps = detect_security_capabilities(force_refresh=True)
+    if not caps.bwrap_works:
+        pytest.skip("Requires Linux bwrap for kernel --ro-bind Mandate verification")
+
+    ws = tmp_path / "ws"
+    repo = ws / "mandate-repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "README.md").write_text("# Mandate Repo\n", encoding="utf-8")
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-b", "main", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    bins = tmp_path / "bins"
+    bins.mkdir()
+
+    # Script 1: tries to mutate README.md inside a Read-Only Mandate -> kernel must raise EROFS
+    ro_probe = bins / "ro-probe"
+    ro_probe.write_text(
+        f"#!{sys.executable}\n"
+        "import errno\n"
+        "from pathlib import Path\n"
+        "try:\n"
+        "    Path('README.md').write_text('hacked', encoding='utf-8')\n"
+        "    print('RO_BYPASSED')\n"
+        "except OSError as exc:\n"
+        "    print(f'KERNEL_RO_BLOCKED errno={exc.errno} erofs={exc.errno == errno.EROFS}')\n",
+        encoding="utf-8",
+    )
+    ro_probe.chmod(0o755)
+
+    # Script 2: writes to .github/workflows/evil.yml (violates glob Mandate)
+    bad_writer = bins / "bad-writer"
+    bad_writer.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "p = Path('.github/workflows/evil.yml')\n"
+        "p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "p.write_text('name: pwn\\n', encoding='utf-8')\n"
+        "print('WROTE_EVIL_WORKFLOW')\n",
+        encoding="utf-8",
+    )
+    bad_writer.chmod(0o755)
+
+    # Script 3: writes to src/ok.py (compliant with allowed_write_globs=['src/**'])
+    good_writer = bins / "good-writer"
+    good_writer.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "Path('src/ok.py').write_text('ok = True\\n', encoding='utf-8')\n"
+        "print('WROTE_SRC_OK')\n",
+        encoding="utf-8",
+    )
+    good_writer.chmod(0o755)
+
+    cfg = load_config(
+        roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async def _wait_done(client: AsyncClient, run_id: str) -> dict:
+        for _ in range(60):
+            detail = (await client.get(f"/api/runs/{run_id}")).json()
+            if detail["run"]["status"] in ("succeeded", "failed", "cancelled"):
+                return detail
+            await asyncio.sleep(0.15)
+        raise AssertionError(f"Run {run_id} did not finish")
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            sess = (await client.get("/api/session")).json()
+            hdr = {"X-Agent-Hub-Token": sess["csrf_token"]}
+
+            # Case A: Kernel Read-Only Mandate (--ro-bind -> EROFS) + Signed Audit Bundle includes Mandate
+            r_ro = await client.post(
+                "/api/runs",
+                json={
+                    "adapter": "coding-cli",
+                    "run_mode": "direct",
+                    "cli_command": str(ro_probe),
+                    "target_path": str(repo),
+                    "isolation_mode": "worktree",
+                    "exec_mode": "stream",
+                    "security_profile": "safe_sandbox",
+                    "cli_auth_passthrough": False,
+                    "mandate": {
+                        "title": "Read-Only Audit Mandate",
+                        "allow_edits": False,
+                    },
+                },
+                headers=hdr,
+            )
+            assert r_ro.status_code == 200, r_ro.text
+            ro_id = r_ro.json()["id"]
+            ro_detail = await _wait_done(client, ro_id)
+            ro_log = (await client.get(f"/api/runs/{ro_id}/log")).text
+            assert "KERNEL_RO_BLOCKED" in ro_log and "erofs=True" in ro_log, ro_log
+            assert "RO_BYPASSED" not in ro_log
+            assert ro_detail["mandate"] is not None
+            assert ro_detail["mandate"]["allow_edits"] is False
+            assert len(ro_detail["mandate"]["mandate_hash"]) == 64
+            assert ro_detail["mandate_compliance"]["compliant"] is True
+
+            # Signed Audit Bundle contains immutable Mandate & verifies Ed25519 signature
+            ab = await client.get(f"/api/runs/{ro_id}/audit-bundle")
+            assert ab.status_code == 200, ab.text
+            bundle = ab.json()
+            assert verify_signed_audit_bundle(bundle)["valid"] is True
+            assert bundle["sections"]["mandate"]["mandate_hash"] == ro_detail["mandate"]["mandate_hash"]
+            assert bundle["sections"]["mandate_compliance"]["compliant"] is True
+
+            # Case B: Glob-Scoped Mandate violation blocks worktree apply & alerts Attention Inbox
+            r_bad = await client.post(
+                "/api/runs",
+                json={
+                    "adapter": "coding-cli",
+                    "run_mode": "direct",
+                    "cli_command": str(bad_writer),
+                    "target_path": str(repo),
+                    "isolation_mode": "worktree",
+                    "exec_mode": "stream",
+                    "security_profile": "safe_sandbox",
+                    "cli_auth_passthrough": False,
+                    "mandate": {
+                        "title": "Src-Only Mandate",
+                        "allow_edits": True,
+                        "allowed_write_globs": ["src/**"],
+                        "denied_write_globs": [".github/**"],
+                    },
+                },
+                headers=hdr,
+            )
+            assert r_bad.status_code == 200, r_bad.text
+            bad_id = r_bad.json()["id"]
+            bad_detail = await _wait_done(client, bad_id)
+            assert bad_detail["mandate_compliance"]["compliant"] is False
+            assert any(v["kind"] == "denied_write_path" for v in bad_detail["mandate_compliance"]["violations"])
+
+            # Worktree apply MUST be blocked with HTTP 400
+            apply_bad = await client.post(f"/api/runs/{bad_id}/worktree/apply", headers=hdr)
+            assert apply_bad.status_code == 400
+            assert "Mandate" in apply_bad.text
+
+            # Case C: Compliant glob-scoped edit -> compliant=True, appears in Inbox as worktree_ready
+            r_ok = await client.post(
+                "/api/runs",
+                json={
+                    "adapter": "coding-cli",
+                    "run_mode": "direct",
+                    "cli_command": str(good_writer),
+                    "target_path": str(repo),
+                    "isolation_mode": "worktree",
+                    "exec_mode": "stream",
+                    "security_profile": "safe_sandbox",
+                    "cli_auth_passthrough": False,
+                    "mandate": {
+                        "title": "Src-Only Mandate",
+                        "allow_edits": True,
+                        "allowed_write_globs": ["src/**"],
+                        "denied_write_globs": [".github/**"],
+                    },
+                },
+                headers=hdr,
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            ok_id = r_ok.json()["id"]
+            ok_detail = await _wait_done(client, ok_id)
+            assert ok_detail["mandate_compliance"]["compliant"] is True
+
+            # Attention Inbox aggregates BOTH the critical Mandate violation (bad_id) AND the compliant diff (ok_id)
+            ib_res = await client.get("/api/attention/inbox")
+            assert ib_res.status_code == 200, ib_res.text
+            inbox = ib_res.json()
+            assert inbox["total_decisions"] >= 2
+            bad_item = next(
+                (it for it in inbox["items"] if it["subject_id"] == bad_id and it["kind"] == "security_alert"),
+                None,
+            )
+            assert bad_item is not None, inbox
+            assert bad_item["priority"] == "critical"
+            assert bad_item["meta"]["alert_subtype"] == "mandate_violation"
+
+            ok_item = next(
+                (it for it in inbox["items"] if it["subject_id"] == ok_id and it["kind"] == "worktree_ready"),
+                None,
+            )
+            assert ok_item is not None, inbox
+
+            # Applying the compliant worktree diff MUST succeed
+            apply_ok = await client.post(f"/api/runs/{ok_id}/worktree/apply", headers=hdr)
+            assert apply_ok.status_code == 200, apply_ok.text
+            assert (repo / "src" / "ok.py").read_text(encoding="utf-8") == "ok = True\n"
+
+
+

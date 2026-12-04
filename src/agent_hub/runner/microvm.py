@@ -286,6 +286,7 @@ def build_microvm_argv(
     uds_proxy_path: Path | None = None,
     container_image: str | None = None,
     binary_ro_dirs: list[Path] | None = None,
+    readonly_workspace: bool = False,
 ) -> tuple[list[str], list[dict[str, str]], list[str]]:
     """Build concrete wrapped `argv`, mount descriptors, and audit notes for the chosen Tier-4 MicroVM backend."""
     mounts: list[dict[str, str]] = []
@@ -337,10 +338,13 @@ def build_microvm_argv(
             oci_mounts.append({"destination": s, "type": "bind", "source": s, "options": ["rbind", mode]})
             mounts.append({"path": s, "mode": mode, "role": role})
 
-        _bind_oci(cwd, "rw", "worktree" if (worktree_path and cwd == worktree_path) else "target")
+        ws_mode = "ro" if readonly_workspace else "rw"
+        _bind_oci(cwd, ws_mode, "worktree" if (worktree_path and cwd == worktree_path) else "target")
         if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
-            _bind_oci(worktree_path, "rw", "worktree")
+            _bind_oci(worktree_path, ws_mode, "worktree")
         _bind_oci(artifact_dir, "rw", "artifact")
+        if readonly_workspace:
+            notes.append("Kernel-enforced Read-Only Mandate active inside Tier-4 MicroVM (workspace mounted RO).")
         for ro_d in extra_ro_dirs:
             _bind_oci(ro_d, "ro", "skill")
         for bin_d in binary_ro_dirs or []:

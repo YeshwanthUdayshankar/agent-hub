@@ -117,6 +117,7 @@ def build_seatbelt_profile(
     cli_auth_dirs: list[tuple[Path, str]],
     network_policy: NetworkPolicy,
     tcp_proxy_port: int | None,
+    readonly_workspace: bool = False,
 ) -> str:
     """Generate a macOS Seatbelt (SBPL) sandbox profile enforcing filesystem and network isolation.
 
@@ -142,7 +143,12 @@ def build_seatbelt_profile(
         "/private/var/tmp",
         "/private/var/folders",
     ]
-    for p in (cwd, artifact_dir, worktree_path, ephemeral_home, *(extra_rw_dirs or [])):
+    rw_candidates = (
+        (artifact_dir, ephemeral_home, *(extra_rw_dirs or []))
+        if readonly_workspace
+        else (cwd, artifact_dir, worktree_path, ephemeral_home, *(extra_rw_dirs or []))
+    )
+    for p in rw_candidates:
         if p is not None:
             resolved = str(p.resolve())
             if resolved not in rw_subpaths:
@@ -237,6 +243,7 @@ def build_container_sandbox_argv(
     child_env: dict[str, str],
     network_policy: NetworkPolicy,
     tcp_proxy_port: int | None,
+    readonly_workspace: bool = False,
 ) -> tuple[list[str], list[SandboxMount], list[str]]:
     """Construct a hardened Docker/Podman invocation for cross-platform container sandboxing."""
     cmd: list[str] = [
@@ -264,9 +271,10 @@ def build_container_sandbox_argv(
         cmd.extend(["-v", f"{rp}:{rp}:{mode}"])
         mounts.append(SandboxMount(path=rp, mode=mode, role=role))
 
-    _bind(cwd, "rw", "worktree" if (worktree_path and cwd == worktree_path) else "target")
+    ws_mode = "ro" if readonly_workspace else "rw"
+    _bind(cwd, ws_mode, "worktree" if (worktree_path and cwd == worktree_path) else "target")
     if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
-        _bind(worktree_path, "rw", "worktree")
+        _bind(worktree_path, ws_mode, "worktree")
     _bind(artifact_dir, "rw", "artifact")
     for ro_d in extra_ro_dirs:
         _bind(ro_d, "ro", "skill")
@@ -680,6 +688,7 @@ def build_sandbox_plan(
     container_image: str | None = None,
     sandbox_backend_override: str | None = None,
     capabilities_override: SecurityCapabilities | None = None,
+    readonly_workspace: bool = False,
 ) -> SandboxPlan:
     """Construct the concrete wrapped argv, mounts, env, and strace pipe FDs for a run."""
     caps = capabilities_override or detect_security_capabilities()
@@ -929,11 +938,14 @@ def build_sandbox_plan(
             mounted_paths.add(rp)
             mounts.append(SandboxMount(path=str(rp), mode=mode, role=role))
 
-        # Mount working directory, worktree (if distinct, e.g. cli-engine), and artifact directory RW
-        _add_mount(cwd, "rw", "worktree" if (worktree_path and cwd == worktree_path) else "target")
+        # Mount working directory, worktree (if distinct), and artifact directory (RO workspace if mandated!)
+        ws_mode = "ro" if readonly_workspace else "rw"
+        _add_mount(cwd, ws_mode, "worktree" if (worktree_path and cwd == worktree_path) else "target")
         if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
-            _add_mount(worktree_path, "rw", "worktree")
+            _add_mount(worktree_path, ws_mode, "worktree")
         _add_mount(artifact_dir, "rw", "artifact")
+        if readonly_workspace:
+            notes.append("Kernel-enforced Read-Only Mandate active: workspace mounted --ro-bind (writes fail with EROFS).")
 
         # If cwd is a Git worktree, mount target_repo/.git RO so `git status`/`git diff` work without exposing target_repo working files
         if worktree_path is not None and (target_path / ".git").exists():
@@ -1080,6 +1092,7 @@ def build_sandbox_plan(
             cli_auth_dirs=cli_auth_dirs,
             network_policy=eff_net,
             tcp_proxy_port=tcp_proxy_port,
+            readonly_workspace=readonly_workspace,
         )
         run_dir.mkdir(parents=True, exist_ok=True)
         profile_path = (run_dir / "sandbox.sb").resolve()
@@ -1118,6 +1131,7 @@ def build_sandbox_plan(
             uds_proxy_path=uds_proxy_path,
             container_image=eff_container_image,
             binary_ro_dirs=m_bin_dirs,
+            readonly_workspace=readonly_workspace,
         )
         for m in m_mounts:
             mounts.append(SandboxMount(path=m["path"], mode=m["mode"], role=m["role"]))
@@ -1140,6 +1154,7 @@ def build_sandbox_plan(
             child_env=child_env,
             network_policy=eff_net,
             tcp_proxy_port=tcp_proxy_port,
+            readonly_workspace=readonly_workspace,
         )
         mounts.extend(c_mounts)
         notes.extend(c_notes)

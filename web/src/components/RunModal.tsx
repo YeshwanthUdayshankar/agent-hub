@@ -117,6 +117,10 @@ export function RunModal({
   );
   const [secCaps, setSecCaps] = useState<SecurityCapabilities | null>(null);
   const [showSandboxDetails, setShowSandboxDetails] = useState(false);
+  const [mandateReadOnly, setMandateReadOnly] = useState(false);
+  const [mandateAllowedGlobs, setMandateAllowedGlobs] = useState("");
+  const [mandateDeniedGlobs, setMandateDeniedGlobs] = useState("");
+  const [mandateMaxDuration, setMandateMaxDuration] = useState("");
   const sandboxDetailsRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (showSandboxDetails) {
@@ -302,6 +306,32 @@ export function RunModal({
         ? "cli-engine"
         : "coding-cli";
 
+      const parsedAllowGlobs = mandateAllowedGlobs
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedDenyGlobs = mandateDeniedGlobs
+        .split(/[\n,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedMaxDur = mandateMaxDuration.trim() ? Number(mandateMaxDuration.trim()) : null;
+      const hasMandate =
+        mandateReadOnly ||
+        parsedAllowGlobs.length > 0 ||
+        parsedDenyGlobs.length > 0 ||
+        (parsedMaxDur !== null && !Number.isNaN(parsedMaxDur) && parsedMaxDur > 0);
+      const mandatePayload = hasMandate
+        ? {
+            title: `Scoped Mandate (${selectedAssetId || "task"})`,
+            reason: prompt.trim().slice(0, 140) || "User-configured Immutable Mandate",
+            allow_edits: !mandateReadOnly,
+            allowed_write_globs: parsedAllowGlobs,
+            denied_write_globs: parsedDenyGlobs,
+            max_duration_seconds: parsedMaxDur && parsedMaxDur > 0 ? Math.round(parsedMaxDur) : null,
+            security_profile: securityProfile,
+          }
+        : null;
+
       const run = await api.startRun({
         asset_id: isCustomCli ? null : selectedAssetId || null,
         adapter: effAdapter,
@@ -312,7 +342,7 @@ export function RunModal({
         cli_command: isCustomCli ? cliCommand.trim() : null,
         cli_base_args: isCustomCli ? parsedBaseArgs : [],
         companion_clis: isCliAsAgent ? parsedCompanions : [],
-        allow_edits: isCliAsAgent ? allowEdits : true,
+        allow_edits: mandateReadOnly ? false : isCliAsAgent ? allowEdits : true,
         max_steps: isCliAsAgent ? maxSteps : 10,
         target_repo_id: targetRepoId || null,
         prompt,
@@ -329,6 +359,7 @@ export function RunModal({
         network_allowlist: securityProfile === "safe_sandbox" ? parsedAllowlist : [],
         sandbox_backend: sandboxBackend,
         cli_auth_passthrough: cliAuthPassthrough,
+        mandate: mandatePayload,
       });
       onLaunched(run);
       onClose();
@@ -952,6 +983,54 @@ export function RunModal({
                         </span>
                       </label>
                     )}
+                    <div className="border-t border-slate-800 pt-2 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-violet-200">
+                          Immutable Execution Mandate (Kernel &amp; Glob Scope)
+                        </span>
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={mandateReadOnly}
+                            onChange={(e) => setMandateReadOnly(e.target.checked)}
+                          />
+                          <span>Read-Only Workspace (kernel --ro-bind / EROFS)</span>
+                        </label>
+                      </div>
+                      {!mandateReadOnly && (
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] text-slate-400">Allowed Write Globs</label>
+                            <input
+                              value={mandateAllowedGlobs}
+                              onChange={(e) => setMandateAllowedGlobs(e.target.value)}
+                              placeholder="src/**, tests/**"
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-200"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] text-slate-400">Denied Write Globs</label>
+                            <input
+                              value={mandateDeniedGlobs}
+                              onChange={(e) => setMandateDeniedGlobs(e.target.value)}
+                              placeholder=".github/**, *.env"
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-200"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] text-slate-400">Max Duration (sec)</label>
+                            <input
+                              type="number"
+                              min="5"
+                              value={mandateMaxDuration}
+                              onChange={(e) => setMandateMaxDuration(e.target.value)}
+                              placeholder="default"
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-200"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

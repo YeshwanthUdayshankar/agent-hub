@@ -29,6 +29,7 @@ import {
   DollarSign,
   KeyRound,
   Download,
+  Inbox,
   Shield,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
@@ -48,6 +49,7 @@ import type {
   TemplateRecord,
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
+import { AttentionInboxView } from "./components/AttentionInboxView";
 import { BootstrapModal } from "./components/BootstrapModal";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
@@ -65,6 +67,7 @@ import { groupCatalogAssets } from "./utils/assetGrouping";
 
 type Section =
   | "dashboard"
+  | "inbox"
   | "goals"
   | "security"
   | "graph"
@@ -90,6 +93,7 @@ export function App() {
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [brains, setBrains] = useState<BrainInfo[]>([]);
   const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
+  const [attentionCount, setAttentionCount] = useState<number>(0);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [costs, setCosts] = useState<CostAnalyticsResponse | null>(null);
   const [licenseKeyInput, setLicenseKeyInput] = useState("");
@@ -137,7 +141,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst, pol] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst, pol, inb] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -151,7 +155,9 @@ export function App() {
       api.license().catch(() => null),
       api.costAnalytics().catch(() => null),
       api.policy().catch(() => null),
+      api.attentionInbox().catch(() => null),
     ]);
+    if (inb) setAttentionCount(inb.total_decisions);
     setHealth(h);
     setRepos(r);
     setAssets(a);
@@ -181,6 +187,7 @@ export function App() {
       const parts = h.split("/").filter(Boolean);
       const valid: Section[] = [
         "dashboard",
+        "inbox",
         "goals",
         "security",
         "graph",
@@ -196,6 +203,7 @@ export function App() {
       ];
       const aliases: Record<string, Section> = {
         overview: "dashboard",
+        attention: "inbox",
         agents: "subagents",
       };
       const rawSec = parts[0] ? aliases[parts[0]] || parts[0] : "";
@@ -242,12 +250,14 @@ export function App() {
         if (msgStatus.startsWith("goal:")) {
           void api.goals().then(setGoals).catch(() => {});
           void api.health().then(setHealth).catch(() => {});
+          void api.attentionInbox().then((ib) => setAttentionCount(ib.total_decisions)).catch(() => {});
           if (msgStatus === "goal:worker" || msgStatus === "goal:fact" || msgStatus === "goal:complete") {
             void api.runs().then(setRuns).catch(() => {});
           }
         } else if (msgType === "run_updated" && msgStatus !== "catalog_updated") {
           void api.runs().then(setRuns).catch(() => {});
           void api.health().then(setHealth).catch(() => {});
+          void api.attentionInbox().then((ib) => setAttentionCount(ib.total_decisions)).catch(() => {});
         } else if (msgType === "catalog_updated" || msgStatus === "catalog_updated") {
           void Promise.all([api.repos(), api.assets(), api.links()])
             .then(([r, a, lnk]) => {
@@ -441,6 +451,7 @@ export function App() {
 
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
+    { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
     { id: "security", label: "Security Lab", icon: Shield },
     { id: "graph", label: "Relationship Map", icon: Network },
@@ -498,7 +509,9 @@ export function App() {
                 {item.count !== undefined && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                      item.id === "runs" && awaitingInputCount > 0
+                      item.id === "inbox" && (item.count || 0) > 0
+                        ? "bg-amber-500/25 text-amber-200 font-semibold"
+                        : item.id === "runs" && awaitingInputCount > 0
                         ? "bg-violet-500/25 text-violet-200"
                         : item.id === "runs" && activeRunsCount > 0
                         ? "bg-emerald-500/20 text-emerald-300"
@@ -778,6 +791,19 @@ export function App() {
                 </div>
               </div>
             </div>
+          ) : section === "inbox" ? (
+            <AttentionInboxView
+              onOpenGoal={(goalId) => {
+                setSelectedGoalId(goalId);
+                setSection("goals");
+              }}
+              onOpenRun={(runId) => {
+                setSelectedRunId(runId);
+                setSection("runs");
+              }}
+              onOpenSecurity={() => setSection("security")}
+              onChanged={() => void refreshAll()}
+            />
           ) : section === "security" ? (
             <SecurityLabView
               repos={repos}

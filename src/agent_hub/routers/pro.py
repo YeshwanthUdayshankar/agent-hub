@@ -235,17 +235,28 @@ async def api_run_audit_bundle(
         d = get_worktree_diff(run.id, Path(run.worktree_path), run.worktree_branch)
         diff_data = {"branch": d.branch, "has_changes": d.has_changes, "files": d.files}
 
+    from agent_hub.mandate import load_mandate, load_mandate_compliance
+
+    rdir = Path(run.log_path).parent if run.log_path else (request.app.state.config.runs_dir / run.id)
+    mandate_rec = load_mandate(rdir)
+    mandate_comp = load_mandate_compliance(rdir)
+    sections_map: dict[str, Any] = {
+        "run": run.model_dump(),
+        "os_audit": os_audit,
+        "data_shared": data_shared,
+        "artifacts": artifacts,
+        "worktree_diff": diff_data,
+    }
+    if mandate_rec is not None:
+        sections_map["mandate"] = mandate_rec.model_dump()
+    if mandate_comp is not None:
+        sections_map["mandate_compliance"] = mandate_comp.model_dump()
+
     bundle = build_signed_audit_bundle(
         request.app.state.config,
         subject_kind="run",
         subject_id=run.id,
-        sections={
-            "run": run.model_dump(),
-            "os_audit": os_audit,
-            "data_shared": data_shared,
-            "artifacts": artifacts,
-            "worktree_diff": diff_data,
-        },
+        sections=sections_map,
     )
     if download:
         return PlainTextResponse(

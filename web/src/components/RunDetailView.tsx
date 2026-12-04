@@ -260,6 +260,8 @@ function ToolEventCard({ ev }: { ev: RunEvent }) {
 
 export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: Props) {
   const [run, setRun] = useState<RunRecord | null>(null);
+  const [mandate, setMandate] = useState<import("../types").ExecutionMandate | null>(null);
+  const [mandateCompliance, setMandateCompliance] = useState<import("../types").MandateComplianceReport | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [selectedArtifact, setSelectedArtifact] = useState<string | null>(null);
   const [artifactContent, setArtifactContent] = useState<string>("");
@@ -317,6 +319,8 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
     try {
       const detail = await api.runDetail(runId);
       setRun(detail.run);
+      setMandate(detail.mandate || null);
+      setMandateCompliance(detail.mandate_compliance || null);
       setArtifacts(detail.artifacts);
       setReplyAutoApprove((prev) => prev || Boolean(detail.run.inputs?.auto_approve));
       if (detail.run.isolation_mode === "worktree" && detail.run.worktree_path) {
@@ -792,6 +796,65 @@ export function RunDetailView({ runId, langfuseReachable, onBack, onUpdated }: P
               Mark Session Done
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Immutable Execution Mandate & Compliance Banner */}
+      {mandate && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs ${
+            mandateCompliance && !mandateCompliance.compliant
+              ? "border-rose-600/60 bg-rose-950/35 text-rose-100"
+              : "border-violet-700/40 bg-violet-950/20 text-violet-100"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">
+                {mandateCompliance && !mandateCompliance.compliant
+                  ? "✕ IMMUTABLE MANDATE VIOLATION"
+                  : "✓ Immutable Mandate Enforced"}
+              </span>
+              <span className="rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                {mandate.mandate_id} · sha256:{mandate.mandate_hash.slice(0, 12)}
+              </span>
+              {!mandate.allow_edits && (
+                <span className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-200">
+                  Kernel Read-Only (--ro-bind)
+                </span>
+              )}
+              {mandate.allowed_write_globs.length > 0 && (
+                <span className="font-mono text-[10px] text-slate-300">
+                  allow: {mandate.allowed_write_globs.join(", ")}
+                </span>
+              )}
+              {mandate.denied_write_globs.length > 0 && (
+                <span className="font-mono text-[10px] text-amber-200">
+                  deny: {mandate.denied_write_globs.join(", ")}
+                </span>
+              )}
+            </div>
+            {mandateCompliance && (
+              <span
+                className={`font-mono text-[10px] font-semibold ${
+                  mandateCompliance.compliant ? "text-emerald-300" : "text-rose-200"
+                }`}
+              >
+                {mandateCompliance.compliant
+                  ? "Compliant ✓"
+                  : `${mandateCompliance.violations.length} violation(s) — Apply Blocked`}
+              </span>
+            )}
+          </div>
+          {mandateCompliance && !mandateCompliance.compliant && (
+            <div className="mt-1.5 space-y-1 font-mono text-[10px] text-rose-200">
+              {mandateCompliance.violations.map((v, idx) => (
+                <div key={idx}>
+                  [{v.kind}] {v.detail}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

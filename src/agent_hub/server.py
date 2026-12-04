@@ -473,11 +473,21 @@ def create_app(config: HubConfig) -> FastAPI:
 
     @app.get("/api/runs/{run_id}")
     async def get_run_detail(run_id: str):
+        from agent_hub.mandate import load_mandate, load_mandate_compliance
+
         run = await db.get_run(run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         artifacts = orchestrator.list_artifacts(run)
-        return {"run": run, "artifacts": artifacts}
+        rdir = Path(run.log_path).parent if run.log_path else (config.runs_dir / run.id)
+        mandate = load_mandate(rdir)
+        compliance = load_mandate_compliance(rdir)
+        return {
+            "run": run,
+            "artifacts": artifacts,
+            "mandate": mandate.model_dump() if mandate else None,
+            "mandate_compliance": compliance.model_dump() if compliance else None,
+        }
 
     @app.get("/api/runs/{run_id}/log")
     async def get_run_log(run_id: str, download: bool = Query(default=False)):
