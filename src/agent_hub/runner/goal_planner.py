@@ -428,10 +428,14 @@ def _parse_planned_intents(
             asset_id_str = None
         cli_cmd = str(item.get("cli_command") or "").strip() or None
         raw_mode = str(item.get("run_mode") or "agent").strip().lower()
+        # Query/argument-driven CLI tools (e.g. web-search-agent, httpie-client) merely print
+        # --help usage and exit 0 when invoked with zero args in `direct` mode — force `agent` mode.
+        agent_only_engines = {"engine_web-search-agent", "engine_httpie-client"}
         run_mode = (
             "direct"
             if raw_mode == "direct"
             and asset_id_str
+            and asset_id_str not in agent_only_engines
             and (asset_id_str.startswith("mcp:") or assets_by_id[asset_id_str].kind == "cli-engine")
             else "agent"
         )

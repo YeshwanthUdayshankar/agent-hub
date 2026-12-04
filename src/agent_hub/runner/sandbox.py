@@ -938,11 +938,14 @@ def build_sandbox_plan(
             mounted_paths.add(rp)
             mounts.append(SandboxMount(path=str(rp), mode=mode, role=role))
 
-        # Mount working directory, worktree (if distinct), and artifact directory (RO workspace if mandated!)
+        # Mount working directory, worktree (if distinct), target_path (when CLI engine runs from its own workdir),
+        # and artifact directory (RO workspace if mandated!)
         ws_mode = "ro" if readonly_workspace else "rw"
         _add_mount(cwd, ws_mode, "worktree" if (worktree_path and cwd == worktree_path) else "target")
         if worktree_path is not None and worktree_path.resolve() != cwd.resolve():
             _add_mount(worktree_path, ws_mode, "worktree")
+        elif worktree_path is None and target_path.resolve() != cwd.resolve():
+            _add_mount(target_path, ws_mode, "target")
         _add_mount(artifact_dir, "rw", "artifact")
         if readonly_workspace:
             notes.append("Kernel-enforced Read-Only Mandate active: workspace mounted --ro-bind (writes fail with EROFS).")
@@ -1116,6 +1119,13 @@ def build_sandbox_plan(
         m_bin_dirs = _resolve_binary_mount_dirs(argv)
         if worktree_path is not None and (target_path / ".git").exists():
             m_bin_dirs.append((target_path / ".git").resolve())
+        m_extra_ro = list(extra_ro_dirs)
+        m_extra_rw = list(extra_rw_dirs or [])
+        if worktree_path is None and target_path.resolve() != cwd.resolve():
+            if readonly_workspace:
+                m_extra_ro.append(target_path)
+            else:
+                m_extra_rw.append(target_path)
         m_argv, m_mounts, m_notes = build_microvm_argv(
             backend=caps.microvm_backend,
             argv=list(argv),
@@ -1123,8 +1133,8 @@ def build_sandbox_plan(
             worktree_path=worktree_path,
             artifact_dir=artifact_dir,
             run_dir=run_dir,
-            extra_ro_dirs=extra_ro_dirs,
-            extra_rw_dirs=extra_rw_dirs,
+            extra_ro_dirs=m_extra_ro,
+            extra_rw_dirs=m_extra_rw,
             child_env=child_env,
             network_policy=eff_net,
             tcp_proxy_port=tcp_proxy_port,
@@ -1142,6 +1152,13 @@ def build_sandbox_plan(
         eff_rt = pref if pref in ("docker", "podman") else (caps.container_runtime or "docker")
         if eff_net in ("allowlist", "monitored") and tcp_proxy_port is not None:
             uses_tcp_proxy = True
+        c_extra_ro = list(extra_ro_dirs)
+        c_extra_rw = list(extra_rw_dirs or [])
+        if worktree_path is None and target_path.resolve() != cwd.resolve():
+            if readonly_workspace:
+                c_extra_ro.append(target_path)
+            else:
+                c_extra_rw.append(target_path)
         c_argv, c_mounts, c_notes = build_container_sandbox_argv(
             runtime=eff_rt,
             image=eff_container_image,
@@ -1149,8 +1166,8 @@ def build_sandbox_plan(
             cwd=cwd,
             worktree_path=worktree_path,
             artifact_dir=artifact_dir,
-            extra_ro_dirs=extra_ro_dirs,
-            extra_rw_dirs=extra_rw_dirs,
+            extra_ro_dirs=c_extra_ro,
+            extra_rw_dirs=c_extra_rw,
             child_env=child_env,
             network_policy=eff_net,
             tcp_proxy_port=tcp_proxy_port,

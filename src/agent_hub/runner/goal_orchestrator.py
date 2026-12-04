@@ -32,6 +32,7 @@ from agent_hub.models import (
     WorkspaceKnowledgeRecord,
 )
 from agent_hub.runner.capability_installer import (
+    CAPABILITY_BY_ID,
     install_capability_request,
     is_vetted_install_request,
     sanitize_network_hosts,
@@ -1806,11 +1807,55 @@ class GoalOrchestrator:
             f"Exploration Anchor: {intent.anchor}"
         )
 
+        # Merge vetted declared network hosts for approved built-in capabilities (e.g. web-search-agent)
+        # unless the campaign explicitly enforces airgapped zero-network isolation.
+        step_network_allowlist = list(campaign.network_allowlist)
+        if campaign.security_profile != "airgapped" and intent.assigned_asset_id:
+            cap_slug = intent.assigned_asset_id.removeprefix("engine_")
+            cap_spec = CAPABILITY_BY_ID.get(cap_slug)
+            if cap_spec and cap_spec.network_hosts:
+                for host in cap_spec.network_hosts:
+                    if host not in step_network_allowlist:
+                        step_network_allowlist.append(host)
+
+        # When a non-empty allowlist is applied to an agent-mode worker, keep the worker's
+        # own LLM brain API host (e.g. 127.0.0.1:11434 for Ollama) inside the mandate allowlist
+        # so the agent can reach its inference backend while outbound traffic stays strictly scoped.
+        is_direct_cli = bool(
+            intent.run_mode == "direct"
+            and intent.assigned_asset_id
+            and intent.assigned_asset_kind == "cli-engine"
+        )
+        if (
+            step_network_allowlist
+            and not is_direct_cli
+            and primary_brain is not None
+            and campaign.security_profile != "airgapped"
+        ):
+            from urllib.parse import urlparse
+
+            brain_hosts: list[str] = []
+            if primary_brain.api_host:
+                brain_hosts.append(primary_brain.api_host)
+            if primary_brain.base_url:
+                parsed_u = urlparse(primary_brain.base_url)
+                if parsed_u.hostname:
+                    brain_hosts.append(parsed_u.hostname)
+                    if parsed_u.port:
+                        brain_hosts.append(f"{parsed_u.hostname}:{parsed_u.port}")
+            if primary_brain.kind == "coding-cli":
+                from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST
+
+                brain_hosts.extend(DEFAULT_LLM_ALLOWLIST)
+            for bh in brain_hosts:
+                if bh and bh not in step_network_allowlist:
+                    step_network_allowlist.append(bh)
+
         step_mandate = {
             "title": f"{campaign.title} — Step #{intent.seq}: {intent.title}"[:96],
             "reason": f"Approved Goal Campaign {campaign.id} ({intent.anchor})",
             "allow_edits": bool(intent.allow_edits and campaign.allow_edits),
-            "allowed_domains": list(campaign.network_allowlist),
+            "allowed_domains": list(step_network_allowlist),
             "max_tokens": campaign.max_tokens_budget,
             "max_duration_seconds": campaign.max_duration_seconds,
             "security_profile": campaign.security_profile,
@@ -1829,7 +1874,7 @@ class GoalOrchestrator:
                 exec_mode="stream",
                 env_profile=campaign.env_profile,
                 security_profile=campaign.security_profile,
-                network_allowlist=list(campaign.network_allowlist),
+                network_allowlist=list(step_network_allowlist),
                 mandate=step_mandate,
             )
             chosen_brain_id = "direct-cli"
@@ -1866,7 +1911,7 @@ class GoalOrchestrator:
                 auto_approve=True,
                 keep_session_open=False,
                 security_profile=campaign.security_profile,
-                network_allowlist=list(campaign.network_allowlist),
+                network_allowlist=list(step_network_allowlist),
                 mandate=step_mandate,
             )
 

@@ -1666,6 +1666,82 @@ async def test_composable_agent_bundle_persists_brain_skills_and_mandate(tmp_pat
             assert upd.json()["mandate"]["allowed_write_globs"] == ["src/**"]
 
 
+def test_sandbox_mounts_distinct_target_path_when_cli_engine_runs_from_own_workdir(tmp_path: Path) -> None:
+    """When a CLI engine runs from its own workdir (cwd != target_path) without a worktree,
+    bwrap must bind-mount target_path (RO if readonly_workspace=True) so the engine can scan it.
+    When worktree_path is set, target_path working files must remain unmounted (isolated)."""
+    from agent_hub.models import SecurityCapabilities
+    from agent_hub.runner.sandbox import build_sandbox_plan
+
+    engine_dir = tmp_path / "engine-repo"
+    target_dir = tmp_path / "scanned-repo"
+    wt_dir = tmp_path / "worktree-repo"
+    art_dir = tmp_path / "artifacts"
+    run_dir = tmp_path / "run"
+    for d in (engine_dir, target_dir, wt_dir, art_dir, run_dir):
+        d.mkdir(parents=True)
+
+    fake_caps = SecurityCapabilities(
+        platform="linux",
+        bwrap_installed=True,
+        bwrap_works=True,
+        bwrap_path="/usr/bin/bwrap",
+    )
+
+    # 1. Direct read-only CLI engine (cwd != target_path, worktree_path=None) -> mounts target_dir RO!
+    plan_ro = build_sandbox_plan(
+        argv=["/bin/true", str(target_dir)],
+        cwd=engine_dir,
+        target_path=target_dir,
+        worktree_path=None,
+        artifact_dir=art_dir,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=["127.0.0.1"],
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli=None,
+        adapter="cli-engine",
+        exec_mode="stream",
+        capabilities_override=fake_caps,
+        readonly_workspace=True,
+    )
+    mounted = {m.path: m.mode for m in plan_ro.mounts}
+    assert mounted.get(str(engine_dir.resolve())) == "ro"
+    assert mounted.get(str(target_dir.resolve())) == "ro"
+
+    # 2. Isolated worktree mode -> mounts worktree, MUST NOT mount host target_dir working files!
+    plan_wt = build_sandbox_plan(
+        argv=["/bin/true", str(wt_dir)],
+        cwd=wt_dir,
+        target_path=target_dir,
+        worktree_path=wt_dir,
+        artifact_dir=art_dir,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=["127.0.0.1"],
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli=None,
+        adapter="cli-engine",
+        exec_mode="stream",
+        capabilities_override=fake_caps,
+        readonly_workspace=False,
+    )
+    mounted_wt = {m.path: m.mode for m in plan_wt.mounts}
+    assert mounted_wt.get(str(wt_dir.resolve())) == "rw"
+    assert str(target_dir.resolve()) not in mounted_wt
+
+
+
 
 
 

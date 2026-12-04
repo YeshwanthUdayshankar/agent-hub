@@ -364,6 +364,53 @@ async def test_goal_counts_include_cascade_skipped_intents(tmp_path: Path) -> No
         await db.close()
 
 
+def test_query_driven_cli_engines_forced_to_agent_mode() -> None:
+    """Query/argument-driven engines (web-search-agent, httpie-client) must run in agent mode even if planner emits direct."""
+    from agent_hub.models import AssetInfo
+    from agent_hub.runner.goal_planner import _parse_planned_intents
+
+    now = utc_now_iso()
+    assets = {
+        "engine_web-search-agent": AssetInfo(
+            id="engine_web-search-agent",
+            kind="cli-engine",
+            name="Web Search Agent",
+            path="/tmp/web-search-agent.yaml",
+            last_scanned_at=now,
+        ),
+        "engine_repo-linter": AssetInfo(
+            id="engine_repo-linter",
+            kind="cli-engine",
+            name="Repo Linter",
+            path="/tmp/repo-linter.yaml",
+            last_scanned_at=now,
+        ),
+    }
+    specs = _parse_planned_intents(
+        [
+            {
+                "id": "step_1",
+                "title": "Search web",
+                "objective": "Search docs",
+                "assigned_asset_id": "engine_web-search-agent",
+                "run_mode": "direct",
+            },
+            {
+                "id": "step_2",
+                "title": "Lint repo",
+                "objective": "Run repo-linter",
+                "assigned_asset_id": "engine_repo-linter",
+                "run_mode": "direct",
+            },
+        ],
+        allowed_repo_ids=set(),
+        assets_by_id=assets,
+        allow_edits_global=False,
+    )
+    assert specs[0].run_mode == "agent"
+    assert specs[1].run_mode == "direct"
+
+
 @pytest.mark.asyncio
 async def test_versioned_migrations_mcp_consumer_producer_budgets_knowledge_and_auto_resume(
     tmp_path: Path,
