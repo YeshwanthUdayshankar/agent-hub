@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <title>Agent Hub — Local-First, Sandboxed AI Agent Control Plane</title>
   <meta
     name="description"
@@ -185,6 +186,7 @@
       </a>
       <div class="nav-links">
         <a href="#features">Features</a>
+        <a href="#demos">Demos</a>
         <a href="#security">Zero-Trust Sandbox</a>
         <a href="#compare">Compare</a>
         <a href="#pricing">Pricing</a>
@@ -216,6 +218,7 @@
 
       <div class="hero-actions">
         <a class="btn btn-primary" href="#pricing">Lock Founding Member Pro — $79/yr</a>
+        <a class="btn" href="demos/index.html">Explore 6 Live Use Case Demos &rarr;</a>
         <a class="btn" href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">
           Star &amp; Self-Host Free (MIT)
         </a>
@@ -290,6 +293,38 @@
             or open a GitHub/GitLab Pull Request in 1 click with an auto-generated Security &amp; Provenance Scorecard.
           </p>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="demos">
+    <div class="container">
+      <div class="sec-head">
+        <h2>Interactive Use Case Demos You Can Run Today</h2>
+        <p>Every walkthrough is built from a verified local run—with copy-paste prompts, Visual Intent DAGs, sandbox logs, and API commands.</p>
+      </div>
+      <div class="grid-3">
+        <a href="demos/security-audit.html" class="card" style="display:block; transition:border-color 0.15s;">
+          <span class="card-tag tag-emerald">Demo 01 · Security Audit</span>
+          <h3>Parallel Read-Only Security &amp; Secret Audit</h3>
+          <p>Fan out Repo Linter, MCP Auditor, and VulnBox concurrently under kernel <code>--ro-bind</code> with smart <code>exit=1</code> findings verification.</p>
+          <div style="margin-top:14px; font-size:13px; font-weight:600; color:var(--sky);">Follow Walkthrough &rarr;</div>
+        </a>
+        <a href="demos/isolated-worktree-edit.html" class="card" style="display:block; transition:border-color 0.15s;">
+          <span class="card-tag tag-violet">Demo 03 · Safe Code Edits</span>
+          <h3>Isolated Git Worktree Edit &amp; Chained Verify</h3>
+          <p>Let an agent write docs or patches in a campaign worktree, chain automated lint/test verification, then Apply/PR or Discard—with 0 host mutations.</p>
+          <div style="margin-top:14px; font-size:13px; font-weight:600; color:var(--sky);">Follow Walkthrough &rarr;</div>
+        </a>
+        <a href="demos/airgapped-compliance.html" class="card" style="display:block; transition:border-color 0.15s;">
+          <span class="card-tag tag-amber">Demo 04 · Air-Gapped</span>
+          <h3>Air-Gapped Zero-Network Infra Audit</h3>
+          <p>Audit regulated Kubernetes/SPIRE repos completely offline with <code>--unshare-net</code>, 21-syscall cBPF seccomp, and Honeypot Canaries.</p>
+          <div style="margin-top:14px; font-size:13px; font-weight:600; color:var(--sky);">Follow Walkthrough &rarr;</div>
+        </a>
+      </div>
+      <div style="text-align:center; margin-top:26px;">
+        <a class="btn btn-primary" href="demos/index.html">Browse All 6 Verified Use Case Demos &rarr;</a>
       </div>
     </div>
   </section>
@@ -492,6 +527,7 @@ blocked_domains:
     <div class="container footer-inner">
       <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
       <div style="display:flex; gap:18px;">
+        <a href="demos/index.html">Demos</a>
         <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
         <a href="https://github.com/YeshwanthUdayshankar/agent-hub/blob/main/docs/ARCHITECTURE_AND_CAPABILITIES.md" target="_blank" rel="noreferrer">Docs</a>
         <a href="#pricing">Pricing</a>

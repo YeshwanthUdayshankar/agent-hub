@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Use Case Demos — Agent Hub</title>
+  <meta name="description" content="Follow 6 real, end-to-end verified Agent Hub Goal Orchestrator demos: parallel security audits, multi-repo comparisons, isolated worktree edits, air-gapped compliance, multi-phase continuation, and scoped web research." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub (MIT)</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero centered">
+    <div class="container">
+      <div class="pill">6 End-to-End Verified Playbooks · Copy &amp; Run Locally in 60 Seconds</div>
+      <h1>See <span>Agent Hub</span> in Action Across Real Engineering Workflows</h1>
+      <p class="lead">
+        Every walkthrough below is built from a real, verified Goal Orchestrator run—complete with the exact
+        prompt, Strategist Intent DAG, kernel sandbox telemetry, Knowledge Graph facts, and copy-pasteable
+        commands you can follow on your own repositories.
+      </p>
+
+      <div class="code-card" style="max-width: 680px; margin: 24px auto 0; text-align:left;">
+        <div class="code-head">
+          <strong>Prerequisite — Start Agent Hub locally (0 cloud accounts required)</strong>
+          <button class="copy-btn" type="button" data-copy-target="quickstart-cmd">Copy</button>
+        </div>
+        <pre><code id="quickstart-cmd">uvx agent-hub-local serve --root ~/projects
+# Open http://127.0.0.1:8765/#/goals to run any demo below</code></pre>
+      </div>
+
+      <div class="filter-bar" role="tablist" aria-label="Filter demos by category">
+        <button class="filter-pill active" type="button" data-filter="all">All 6 Use Cases</button>
+        <button class="filter-pill" type="button" data-filter="security">Security &amp; Audits</button>
+        <button class="filter-pill" type="button" data-filter="edits">Safe Code Edits</button>
+        <button class="filter-pill" type="button" data-filter="compliance">Compliance &amp; Air-Gap</button>
+        <button class="filter-pill" type="button" data-filter="orchestration">Multi-Phase &amp; Research</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="grid-3">
+      <!-- Demo 1 -->
+      <a href="security-audit.html" class="demo-card" data-categories="security">
+        <div>
+          <span class="tag tag-emerald">Use Case 01 · Security Audit</span>
+          <h3>Parallel Read-Only Security &amp; Secret Audit</h3>
+          <p>
+            Fan out Repo Linter, MCP &amp; Skill Security Auditor, and VulnBox concurrently against one repository
+            under a kernel <code>--ro-bind</code> Read-Only Mandate. Findings exiting with code <code>1</code>
+            are verified cleanly without cascade-skipping sibling scanners.
+          </p>
+          <div class="demo-card-meta">
+            <span>3 Parallel Steps</span>
+            <span>safe_sandbox</span>
+            <span>allow_edits: false</span>
+            <span>0 Host Mutations</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+
+      <!-- Demo 2 -->
+      <a href="multi-repo-comparison.html" class="demo-card" data-categories="security orchestration">
+        <div>
+          <span class="tag tag-sky">Use Case 02 · Multi-Repo</span>
+          <h3>Cross-Repo Comparative Security Audit</h3>
+          <p>
+            Target two repositories in a single Goal campaign. Agent Hub runs independent read-only audits on
+            each repo concurrently, anchors Knowledge Graph facts per repository, and synthesizes a unified
+            side-by-side security posture matrix.
+          </p>
+          <div class="demo-card-meta">
+            <span>2 Target Repos</span>
+            <span>SARIF + OpenVEX</span>
+            <span>9 Facts Distilled</span>
+            <span>Executive Table</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+
+      <!-- Demo 3 -->
+      <a href="isolated-worktree-edit.html" class="demo-card" data-categories="edits">
+        <div>
+          <span class="tag tag-violet">Use Case 03 · Safe Code Edits</span>
+          <h3>Isolated Git Worktree Edit &amp; Chained Verification</h3>
+          <p>
+            Let an AI worker draft <code>SECURITY.md</code> or <code>CONTRIBUTING.md</code> inside an isolated
+            campaign Git worktree, automatically chain a deterministic linter check on that worktree, inspect
+            the diff, and Apply/PR or Discard—while your working tree stays 100% untouched.
+          </p>
+          <div class="demo-card-meta">
+            <span>Chained DAG (1 &rarr; 2)</span>
+            <span>allow_edits: true</span>
+            <span>Isolated Worktree</span>
+            <span>1-Click Apply/Discard</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+
+      <!-- Demo 4 -->
+      <a href="airgapped-compliance.html" class="demo-card" data-categories="compliance security">
+        <div>
+          <span class="tag tag-amber">Use Case 04 · Air-Gapped</span>
+          <h3>Air-Gapped Zero-Network Infrastructure Audit</h3>
+          <p>
+            Audit sensitive Kubernetes/SPIRE infrastructure repos with <code>security_profile: airgapped</code>:
+            hard <code>--unshare-net</code> zero-network namespace, 21-syscall cBPF seccomp filter, read-only
+            mounts, and synchronous Honeypot Canary tripwires.
+          </p>
+          <div class="demo-card-meta">
+            <span>network: none</span>
+            <span>cBPF seccomp</span>
+            <span>3 Canary Traps</span>
+            <span>0.3s Total Runtime</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+
+      <!-- Demo 5 -->
+      <a href="multi-phase-selective.html" class="demo-card" data-categories="orchestration compliance">
+        <div>
+          <span class="tag tag-violet">Use Case 05 · Human Control</span>
+          <h3>Multi-Phase Continuation, Selective Approval &amp; Checkpoints</h3>
+          <p>
+            Uncheck unwanted steps before approval using selective <code>intent_ids</code>, continue a finished
+            Phase 1 audit into Phase 2 without repeating prior work, export <code>plan.md</code>, and save
+            immutable JSON checkpoints for audit provenance.
+          </p>
+          <div class="demo-card-meta">
+            <span>Phase 1 &rarr; Phase 2</span>
+            <span>Selective Approval</span>
+            <span>plan.md + Checkpoint</span>
+            <span>Zero Duplication</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+
+      <!-- Demo 6 -->
+      <a href="scoped-web-research.html" class="demo-card" data-categories="orchestration security">
+        <div>
+          <span class="tag tag-rose">Use Case 06 · Scoped Network</span>
+          <h3>Scoped Web Research &amp; Custom Domain Allowlist Review</h3>
+          <p>
+            Combine local LLM inference with a strict UDS egress proxy: allow vetted search domains or
+            <code>api.github.com</code>, hard-block non-allowlisted URL fetches with <code>403 Forbidden</code>,
+            and auto-tag external facts <code>trust="untrusted"</code> against prompt injection.
+          </p>
+          <div class="demo-card-meta">
+            <span>UDS Allowlist Proxy</span>
+            <span>403 Egress Block</span>
+            <span>trust=untrusted</span>
+            <span>Local Ollama Safe</span>
+          </div>
+        </div>
+        <div class="demo-card-footer">
+          <span>Follow Step-by-Step Walkthrough</span>
+          <span>&rarr;</span>
+        </div>
+      </a>
+    </div>
+
+    <section class="bordered">
+      <h2 class="sec-title">Which Pattern Should You Start With?</h2>
+      <p class="sec-sub">Quick decision matrix mapping common engineering goals to the right Agent Hub security profile and orchestration mode.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Customer Goal</th>
+              <th>Recommended Profile</th>
+              <th><code>allow_edits</code></th>
+              <th>DAG Shape</th>
+              <th>Walkthrough</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Audit a repo for secrets, CVEs &amp; MCP risks</td>
+              <td><code>safe_sandbox</code></td>
+              <td><code>false</code> (kernel <code>--ro-bind</code>)</td>
+              <td>Parallel (<code>deps: []</code>)</td>
+              <td><a href="security-audit.html" style="color:var(--sky);font-weight:600;">Demo 01 &rarr;</a></td>
+            </tr>
+            <tr>
+              <td>Compare security hygiene across multiple services</td>
+              <td><code>safe_sandbox</code></td>
+              <td><code>false</code></td>
+              <td>Multi-repo parallel fan-out</td>
+              <td><a href="multi-repo-comparison.html" style="color:var(--sky);font-weight:600;">Demo 02 &rarr;</a></td>
+            </tr>
+            <tr>
+              <td>Generate docs, patches, or tests with auto-verification</td>
+              <td><code>safe_sandbox</code></td>
+              <td><code>true</code> (isolated Git worktree)</td>
+              <td>Chained (<code>edit &rarr; verify</code>)</td>
+              <td><a href="isolated-worktree-edit.html" style="color:var(--sky);font-weight:600;">Demo 03 &rarr;</a></td>
+            </tr>
+            <tr>
+              <td>Inspect regulated infra / secrets-adjacent repos offline</td>
+              <td><code>airgapped</code></td>
+              <td><code>false</code></td>
+              <td>Parallel zero-network</td>
+              <td><a href="airgapped-compliance.html" style="color:var(--sky);font-weight:600;">Demo 04 &rarr;</a></td>
+            </tr>
+            <tr>
+              <td>Run iterative multi-day campaigns with human sign-off</td>
+              <td><code>safe_sandbox</code></td>
+              <td><code>false</code> or <code>true</code></td>
+              <td>Phase 1 &rarr; Phase 2 <code>/continue</code></td>
+              <td><a href="multi-phase-selective.html" style="color:var(--sky);font-weight:600;">Demo 05 &rarr;</a></td>
+            </tr>
+            <tr>
+              <td>Web research or API-assisted review with zero exfiltration</td>
+              <td><code>safe_sandbox</code> + allowlist</td>
+              <td><code>false</code></td>
+              <td>Agent worker + <code>trust=untrusted</code></td>
+              <td><a href="scoped-web-research.html" style="color:var(--sky);font-weight:600;">Demo 06 &rarr;</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>

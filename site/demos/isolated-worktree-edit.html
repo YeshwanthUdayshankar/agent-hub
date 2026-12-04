@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demo 03: Isolated Git Worktree Edit &amp; Chained Verification — Agent Hub</title>
+  <meta name="description" content="Step-by-step walkthrough: let an AI agent create or patch files inside an isolated Git worktree, chain automated verification, and Apply or Discard with zero risk to your working tree." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">&larr; All Demos</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero">
+    <div class="container">
+      <div class="breadcrumb">
+        <a href="../index.html">Home</a> <span>/</span>
+        <a href="index.html">Use Case Demos</a> <span>/</span>
+        <span>03 · Isolated Worktree Edit &amp; Verification</span>
+      </div>
+      <span class="tag tag-violet">Use Case 03 · Safe Autonomous Code &amp; Doc Changes</span>
+      <h1>Isolated Git Worktree Edit &amp; Chained Verification</h1>
+      <p class="lead">
+        Want an agent to write documentation, fix a lint issue, or add unit tests—without ever risking your
+        dirty local checkout? Agent Hub spins up an isolated campaign Git worktree, chains an automated
+        verifier step against that worktree, and lets you review diffs before clicking <strong>Apply / Open PR</strong> or <strong>Discard</strong>.
+      </p>
+      <div class="meta-strip">
+        <div class="meta-chip"><strong>Profile:</strong> <code>safe_sandbox</code></div>
+        <div class="meta-chip"><strong>Isolation:</strong> Shared Campaign Git Worktree</div>
+        <div class="meta-chip"><strong>DAG:</strong> Chained (<code>Step #1 edit &rarr; Step #2 verify</code>)</div>
+        <div class="meta-chip"><strong>Host Repo After Run:</strong> <code>git status</code> = 0 modified files</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="sec-title">Visual Intent DAG (Chained Edit &rarr; Verify Loop)</h2>
+      <p class="sec-sub">
+        Unlike parallel read-only scans, Step #2 explicitly declares <code>depends_on: ["step_1"]</code> so the
+        linter runs against the freshly edited isolated worktree immediately after Step #1 completes.
+      </p>
+      <div class="dag-box">
+        <div class="dag-row" style="max-width: 760px; margin: 0 auto;">
+          <div class="dag-node verified">
+            <div class="dag-node-top">
+              <span class="tag tag-violet">Step #1 · Agent Edit</span>
+              <span class="tag tag-emerald">Verified</span>
+            </div>
+            <h4>Create <code>SECURITY.md</code> / <code>CONTRIBUTING.md</code></h4>
+            <p>Agent worker inspects repo conventions and writes a concise policy doc strictly inside the campaign worktree.</p>
+            <div class="dag-kv">
+              <code>allow_edits: true</code>
+              <code>deps: []</code>
+              <code>1 diff file</code>
+            </div>
+          </div>
+
+          <div class="dag-node verified">
+            <div class="dag-node-top">
+              <span class="tag tag-sky">Step #2 · Direct Verifier</span>
+              <span class="tag tag-emerald">Verified (0 Errors)</span>
+            </div>
+            <h4>Verify Zero New Errors with Repo Linter</h4>
+            <p>Runs deterministically against the same isolated worktree (with <code>allow_edits: false</code>) to verify clean hygiene.</p>
+            <div class="dag-kv">
+              <code>allow_edits: false</code>
+              <code>deps: [step_1]</code>
+              <code>exit=0</code>
+            </div>
+          </div>
+        </div>
+        <div class="dag-connector">&darr; Human Review Gate: Unified Diff in Campaign Worktree &darr;</div>
+        <div class="dag-node" style="max-width: 600px; margin: 0 auto; text-align:center; border-color: rgba(167,139,250,0.5);">
+          <h4>Inspect Diff &rarr; 1-Click <code>Apply to Repo</code>, <code>Open PR</code>, or <code>Discard Worktree</code></h4>
+          <p style="margin-bottom:0;">Your original repository working directory is never mounted writable during the run.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Interactive Walkthrough Replay</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="prompt">1. Goal Prompt &amp; API</button>
+        <button class="tab-btn" type="button" data-tab="verifier">2. Verifier &amp; Worktree Diff</button>
+        <button class="tab-btn" type="button" data-tab="apply">3. Apply, PR, or Clean Discard</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="prompt">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Goal Prompt (Enable <code>allow_edits: true</code>)</strong>
+            <button class="copy-btn" type="button" data-copy-target="d3-prompt">Copy Prompt</button>
+          </div>
+          <pre><code id="d3-prompt">In the repository, create a concise SECURITY.md file documenting supported versions, how to report security issues, and how the project handles read-only scanning safely, then run repo-linter to confirm zero new errors.</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <strong>REST API Call</strong>
+            <button class="copy-btn" type="button" data-copy-target="d3-curl">Copy curl</button>
+          </div>
+          <pre><code id="d3-curl">curl -s -X POST http://127.0.0.1:8765/api/goals \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"goal_prompt\": \"Create a concise CONTRIBUTING.md documenting how to run tests and submit PRs, then verify with repo-linter for zero new errors.\",
+    \"target_repo_ids\": [\"$REPO_ID\"],
+    \"allow_edits\": true,
+    \"security_profile\": \"safe_sandbox\",
+    \"max_parallel_workers\": 2
+  }"</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="verifier">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Verified Campaign Output &amp; Host Cleanliness Proof</strong>
+            <span class="tag tag-emerald">2/2 Verified · 7 Facts</span>
+          </div>
+          <pre><code><span class="log-ok">#1 [completed] ver=verified | Create CONTRIBUTING.md Documentation</span>
+   ver_notes: Passed 1 acceptance check(s); 3 fact(s), 1 diff file(s), 0 artifact(s).
+
+<span class="log-ok">#2 [completed] ver=verified | Verify Zero New Errors with Repo Linter</span>
+   summary:   [repo-linter] Summary: 0 error(s), 0 warning(s)
+   ver_notes: Passed 1 acceptance check(s); 4 fact(s), 1 diff file(s), 2 artifact(s).
+
+<span class="log-info">WORKTREE_DIFF: repo=my-repo | has_changes=True | files=['CONTRIBUTING.md']</span>
+<span class="log-ok">$ git -C ~/projects/my-repo status --short</span>
+<span class="log-ok">(CLEAN — 0 modified or untracked files in host working tree!)</span></code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="apply">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Apply Cleanly or Discard the Isolated Worktree</strong>
+            <button class="copy-btn" type="button" data-copy-target="d3-actions">Copy Commands</button>
+          </div>
+          <pre><code id="d3-actions"># Option A: Apply verified worktree diff into your repo
+curl -s -X POST http://127.0.0.1:8765/api/goals/$GOAL_ID/worktree/apply \
+  -H "X-Agent-Hub-Token: $TOKEN" -H "Content-Type: application/json" -d '{}'
+
+# Option B: Discard worktree cleanly with zero trace left behind
+curl -s -X POST http://127.0.0.1:8765/api/goals/$GOAL_ID/worktree/discard \
+  -H "X-Agent-Hub-Token: $TOKEN" -H "Content-Type: application/json" -d '{}'
+# -&gt; {"discarded": true}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered">
+      <div class="proof-grid">
+        <div class="proof-item">
+          <strong>Host Tree Never Mounted</strong>
+          <span>In worktree mode, <code>bwrap</code> mounts only the isolated worktree + <code>.git</code> read-only—never your host working files.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Deterministic Diff Verification</strong>
+          <span>Acceptance criteria expecting file edits fail automatically if <code>diff_files</code> is empty.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Zero-Risk Rollback</strong>
+          <span>Click <strong>Discard</strong> to delete the branch &amp; worktree instantly with zero leftover files.</span>
+        </div>
+      </div>
+
+      <div class="demo-pager">
+        <a class="btn" href="multi-repo-comparison.html">&larr; Prev: 02 · Multi-Repo Audit</a>
+        <a class="btn btn-primary" href="airgapped-compliance.html">Next: 04 · Air-Gapped Compliance &rarr;</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="index.html">Demos</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>

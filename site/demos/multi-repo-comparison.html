@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demo 02: Multi-Repo Comparative Security Audit — Agent Hub</title>
+  <meta name="description" content="Step-by-step walkthrough: fan out read-only audits across multiple repositories in parallel and synthesize a side-by-side security posture matrix." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">&larr; All Demos</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero">
+    <div class="container">
+      <div class="breadcrumb">
+        <a href="../index.html">Home</a> <span>/</span>
+        <a href="index.html">Use Case Demos</a> <span>/</span>
+        <span>02 · Multi-Repo Comparative Audit</span>
+      </div>
+      <span class="tag tag-sky">Use Case 02 · Multi-Repository Orchestration</span>
+      <h1>Multi-Repo Comparative Security &amp; Hygiene Audit</h1>
+      <p class="lead">
+        Compare security posture across two or more services in one campaign. Agent Hub isolates each
+        worker to its own target repository, tracks facts under per-repo Knowledge Graph anchors, and
+        produces a single side-by-side comparison table backed by SARIF 2.1.0 &amp; OpenVEX artifacts.
+      </p>
+      <div class="meta-strip">
+        <div class="meta-chip"><strong>Target Repos:</strong> 2 repositories simultaneously</div>
+        <div class="meta-chip"><strong>Profile:</strong> <code>safe_sandbox</code> · Read-Only</div>
+        <div class="meta-chip"><strong>Artifacts:</strong> 7 total (JSON, MD, SARIF 2.1.0, OpenVEX)</div>
+        <div class="meta-chip"><strong>Verified Outcome:</strong> 2/2 Completed · 9 Facts Distilled</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="sec-title">Visual Intent DAG (Cross-Repo Fan-Out)</h2>
+      <p class="sec-sub">
+        Each sandboxed worker receives a mount strictly scoped to its assigned repository—never the entire workspace directory.
+      </p>
+      <div class="dag-box">
+        <div class="dag-row">
+          <div class="dag-node finding">
+            <div class="dag-node-top">
+              <span class="tag tag-amber">Step #1 · Repo A (Verified)</span>
+              <span class="tag tag-slate">direct</span>
+            </div>
+            <h4>Control Plane Repo — Lint &amp; Secrets</h4>
+            <p>Runs <code>repo-linter</code> inside <code>bwrap --ro-bind</code> mounted strictly to Repo A.</p>
+            <div class="dag-kv">
+              <code>anchor: repo:control-plane</code>
+              <code>deps: []</code>
+              <code>2 artifacts</code>
+            </div>
+          </div>
+
+          <div class="dag-node verified">
+            <div class="dag-node-top">
+              <span class="tag tag-emerald">Step #2 · Repo B (Verified)</span>
+              <span class="tag tag-slate">direct</span>
+            </div>
+            <h4>Scanner Service Repo — SAST &amp; CVE Reachability</h4>
+            <p>Runs <code>vulnbox scan</code> building a 549-node call graph and exporting SARIF 2.1.0 + OpenVEX v0.2.0.</p>
+            <div class="dag-kv">
+              <code>anchor: repo:scanner-svc</code>
+              <code>deps: []</code>
+              <code>5 artifacts</code>
+            </div>
+          </div>
+        </div>
+        <div class="dag-connector">&darr; Per-Repo Knowledge Graph Anchors Aggregated &darr;</div>
+        <div class="dag-node verified" style="max-width: 580px; margin: 0 auto; text-align:center;">
+          <h4>Side-by-Side Comparative Security Report</h4>
+          <p style="margin-bottom:0;">Cross-references 9 verified facts across both repos into a single Markdown scorecard.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Interactive Walkthrough Replay</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="prompt">1. Goal Prompt &amp; API</button>
+        <button class="tab-btn" type="button" data-tab="logs">2. Sandbox Mount Isolation</button>
+        <button class="tab-btn" type="button" data-tab="report">3. Side-by-Side Comparison Output</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="prompt">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Goal Prompt (Select 2+ Repos in Web UI)</strong>
+            <button class="copy-btn" type="button" data-copy-target="d2-prompt">Copy Prompt</button>
+          </div>
+          <pre><code id="d2-prompt">Compare the security posture and repo hygiene of both service-a and service-b repositories in read-only mode. Run independent read-only lint/security audits on each repo and synthesize a comparative summary.</code></pre>
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <strong>REST API Call with Multiple <code>target_repo_ids</code></strong>
+            <button class="copy-btn" type="button" data-copy-target="d2-curl">Copy curl</button>
+          </div>
+          <pre><code id="d2-curl">curl -s -X POST http://127.0.0.1:8765/api/goals \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "goal_prompt": "Compare the security posture and repo hygiene of both repositories in read-only mode and synthesize a comparative summary.",
+    "target_repo_ids": ["repo_service_a", "repo_service_b"],
+    "allow_edits": false,
+    "security_profile": "safe_sandbox",
+    "max_parallel_workers": 3
+  }'</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="logs">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Cross-Workdir CLI Engine Sandbox Mount Proof (Step #2 — VulnBox)</strong>
+            <span class="tag tag-emerald">5 Artifacts · 0 Findings</span>
+          </div>
+          <pre><code><span class="log-info">[agent-hub] Working dir: ~/projects/vulnbox</span>
+<span class="log-info">[agent-hub] Target path: ~/projects/service-b</span>
+<span class="log-ok">[agent-hub] Sandbox: Kernel-enforced Read-Only Mandate active: cwd &amp; target_path mounted --ro-bind.</span>
+<span class="log-info">[agent-hub] Sandbox: Linux cBPF seccomp filter active (21 high-risk syscalls blocked).</span>
+<span class="log-ok">Scan complete: 0 findings found.</span>
+Call graph:      549 nodes, 1156 edges (runtime_resolved=0, unresolved=0)
+Markdown report: artifacts/vulnbox/report.md
+SARIF 2.1.0:     artifacts/vulnbox/findings.sarif.json
+OpenVEX v0.2.0:  artifacts/vulnbox/openvex.json
+<span class="log-ok">[verifier] Passed 1 acceptance check(s); 6 fact(s), 0 diff file(s), 5 artifact(s).</span></code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="report">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Synthesized Comparative Report Excerpt</strong>
+            <span class="tag tag-emerald">status: succeeded (2/2)</span>
+          </div>
+          <pre><code># Comparative Security Posture &amp; Repo Hygiene Summary
+
+**Scope:** Read-only assessment (`allow_edits: false`, `safe_sandbox`) across two repositories.
+
+| Dimension        | Service A (`repo-linter`)         | Service B (`vulnbox scan`)         |
+|------------------|-----------------------------------|------------------------------------|
+| Execution Status | Completed (Verified w/ Findings)  | Completed (Verified Clean)         |
+| Findings         | 2 decoy key headers (false pos.)  | 0 exploitable CVE/SAST findings    |
+| Call Graph       | Static file &amp; secret sweep        | 549 nodes · 1,156 edges analyzed   |
+| Artifacts        | `lint-report.json`, `.md`         | `report.md`, `findings.sarif.json`, `openvex.json` |
+| Host Mutations   | 0 files modified                  | 0 files modified                   |</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered">
+      <div class="proof-grid">
+        <div class="proof-item">
+          <strong>Cross-Repo Isolation</strong>
+          <span>Worker #1 never sees Repo B's filesystem; Worker #2 never sees Repo A's filesystem.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Distinct Engine vs Target Mounts</strong>
+          <span>CLI engines running from their own <code>workdir</code> get read-only bind access to only the assigned <code>target_path</code>.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Deduplicated Anchors</strong>
+          <span>Facts are grouped by <code>repo:&lt;name&gt;</code> anchors so multi-repo reports stay structured and traceable.</span>
+        </div>
+      </div>
+
+      <div class="demo-pager">
+        <a class="btn" href="security-audit.html">&larr; Prev: 01 · Security Audit</a>
+        <a class="btn btn-primary" href="isolated-worktree-edit.html">Next: 03 · Isolated Worktree Edit &rarr;</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="index.html">Demos</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>

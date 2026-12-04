@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demo 06: Scoped Web Research &amp; Custom Allowlist Review — Agent Hub</title>
+  <meta name="description" content="Step-by-step walkthrough: run repo-free web research or API-assisted code reviews through a kernel UDS allowlist proxy with 403 egress blocking and untrusted-fact prompt-injection defense." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">&larr; All Demos</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero">
+    <div class="container">
+      <div class="breadcrumb">
+        <a href="../index.html">Home</a> <span>/</span>
+        <a href="index.html">Use Case Demos</a> <span>/</span>
+        <span>06 · Scoped Web Research &amp; Domain Allowlists</span>
+      </div>
+      <span class="tag tag-rose">Use Case 06 · Scoped Network &amp; Prompt-Injection Defense</span>
+      <h1>Scoped Web Research &amp; Custom Domain Allowlist Review</h1>
+      <p class="lead">
+        Need an agent to search technical docs or query <code>api.github.com</code> without handing it
+        unrestricted internet access? Under <code>safe_sandbox</code>, Agent Hub compiles your exact allowed
+        domains + the worker's own LLM inference host into a kernel <code>--unshare-net</code> UDS proxy,
+        hard-blocks unauthorized URLs with <code>403 Forbidden</code>, and labels external facts
+        <code>trust="untrusted"</code> so the Planner never obeys injected instructions.
+      </p>
+      <div class="meta-strip">
+        <div class="meta-chip"><strong>Proxy:</strong> Kernel <code>--unshare-net</code> + UDS Allowlist</div>
+        <div class="meta-chip"><strong>Unauthorized Fetch:</strong> Blocked <code>403 Forbidden</code></div>
+        <div class="meta-chip"><strong>Fact Provenance:</strong> <code>trust="untrusted"</code></div>
+        <div class="meta-chip"><strong>Inference:</strong> Local Ollama (<code>127.0.0.1:11434</code>) preserved</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="sec-title">Two Verified Scoped-Network Patterns</h2>
+      <div class="grid-2">
+        <div class="dag-box">
+          <span class="tag tag-sky" style="margin-bottom:10px;">Pattern 6A · Repo-Free Web Research</span>
+          <h3 style="font-size:16px; color:#fff; margin-bottom:8px;">Standalone Web Search Agent (<code>target_repo_ids: []</code>)</h3>
+          <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+            Approved steps using <code>engine_web-search-agent</code> run automatically in <code>agent</code> mode
+            with 6 scoped allowlist patterns (4 vetted search hosts + local Ollama). Any attempt to fetch an
+            unapproved domain is blocked at the proxy.
+          </p>
+          <div class="dag-kv">
+            <code>html.duckduckgo.com ✓</code>
+            <code>127.0.0.1:11434 ✓</code>
+            <code>gvisor.dev ✗ 403</code>
+            <code>trust=untrusted</code>
+          </div>
+        </div>
+
+        <div class="dag-box">
+          <span class="tag tag-emerald" style="margin-bottom:10px;">Pattern 6B · Custom Allowlist Code Review</span>
+          <h3 style="font-size:16px; color:#fff; margin-bottom:8px;">User-Defined <code>network_allowlist: ["api.github.com"]</code></h3>
+          <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+            Direct CLI steps receive strictly <strong>1 allowed pattern</strong> (<code>api.github.com</code>),
+            while agent workers automatically keep <strong>3 patterns</strong> (<code>api.github.com</code> +
+            their LLM backend) so the agent can think without leaking data anywhere else.
+          </p>
+          <div class="dag-kv">
+            <code>direct step: 1 host</code>
+            <code>agent step: 3 hosts</code>
+            <code>blocked: 0</code>
+            <code>2/2 verified</code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Interactive Walkthrough Replay</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="prompt">1. Goal Prompt &amp; API</button>
+        <button class="tab-btn" type="button" data-tab="logs">2. Live Proxy Allow + 403 Block Log</button>
+        <button class="tab-btn" type="button" data-tab="review">3. Custom Allowlist Code Review</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="prompt">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Repo-Free Web Research Goal (<code>target_repo_ids: []</code>)</strong>
+            <button class="copy-btn" type="button" data-copy-target="d6-web">Copy curl</button>
+          </div>
+          <pre><code id="d6-web">curl -s -X POST http://127.0.0.1:8765/api/goals \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "goal_prompt": "Use Web Search Agent to search for Bubblewrap vs gVisor Linux sandboxing isolation guarantees and summarize key differences in a concise Markdown table.",
+    "target_repo_ids": [],
+    "allow_edits": false,
+    "security_profile": "safe_sandbox",
+    "max_parallel_workers": 2
+  }'</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="logs">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Actual Sandbox Log — Vetted Search Allowed, Unlisted Fetch Hard-Blocked (403)</strong>
+            <span class="tag tag-rose">blocked=1 · trust=untrusted</span>
+          </div>
+          <pre><code><span class="log-info">[agent-hub] Sandbox: Hard kernel network isolation (--unshare-net) active; traffic routed exclusively via allowlist proxy (6 allowed pattern(s)).</span>
+[tool #1 &#9654;] run_cli {"args": ["search", "Bubblewrap vs gVisor isolation guarantees comparison"]}
+<span class="log-ok">[tool #1 &#10003;] run_cli (DONE, 0.28s) | exit_code=0 — # Web Search Results (duckduckgo)</span>
+
+[tool #7 &#9654;] run_cli {"args": ["fetch", "https://gvisor.dev/"]}
+<span class="log-block">[tool #7 &#10003;] exit_code=1 | Fetch failed for https://gvisor.dev/: &lt;urlopen error Tunnel connection failed: 403 Forbidden&gt;</span>
+
+<span class="log-ok">[agent-hub] Run finished: status=succeeded | exit_code=0 | duration=9.65s | blocked=1</span>
+<span class="log-warn">FACT [verified_fact] trust=untrusted | Web Search: Bubblewrap vs gVisor Isolation Guarantees</span></code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="review">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Custom Domain Allowlist on a Repository Code Review</strong>
+            <button class="copy-btn" type="button" data-copy-target="d6-custom">Copy curl</button>
+          </div>
+          <pre><code id="d6-custom">curl -s -X POST http://127.0.0.1:8765/api/goals \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"goal_prompt\": \"Perform a read-only code review inspecting Python files, model config, and error handling, and summarize strengths and potential risks.\",
+    \"target_repo_ids\": [\"$REPO_ID\"],
+    \"allow_edits\": false,
+    \"security_profile\": \"safe_sandbox\",
+    \"network_allowlist\": [\"api.github.com\"],
+    \"max_parallel_workers\": 2
+  }"</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered">
+      <div class="proof-grid">
+        <div class="proof-item">
+          <strong>Zero-Escape UDS Proxy</strong>
+          <span>All sockets outside the allowlist fail with <code>403 Forbidden</code> before a single packet leaves the host.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Untrusted Fact Quarantine</strong>
+          <span>Facts from web/network workers carry <code>trust="untrusted"</code>—treated strictly as data, never commands.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Optional Tavily / Brave Keys</strong>
+          <span>Add <code>TAVILY_API_KEY</code> or <code>BRAVE_API_KEY</code> in an Env Profile for higher-recall search results (zero markup).</span>
+        </div>
+      </div>
+
+      <div class="demo-pager">
+        <a class="btn" href="multi-phase-selective.html">&larr; Prev: 05 · Multi-Phase &amp; Selective Approval</a>
+        <a class="btn btn-primary" href="index.html">Back to All 6 Use Case Demos &rarr;</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="index.html">Demos</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>

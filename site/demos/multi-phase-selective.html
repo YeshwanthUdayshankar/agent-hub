@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demo 05: Multi-Phase Continuation, Selective Approval &amp; Checkpoints — Agent Hub</title>
+  <meta name="description" content="Step-by-step walkthrough: selectively approve specific steps with intent_ids, continue a completed Phase 1 campaign into Phase 2 without repeating prior work, and export immutable checkpoints." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">&larr; All Demos</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero">
+    <div class="container">
+      <div class="breadcrumb">
+        <a href="../index.html">Home</a> <span>/</span>
+        <a href="index.html">Use Case Demos</a> <span>/</span>
+        <span>05 · Multi-Phase &amp; Selective Approval</span>
+      </div>
+      <span class="tag tag-violet">Use Case 05 · Human-in-the-Loop Governance</span>
+      <h1>Multi-Phase Continuation, Selective Approval &amp; Checkpoints</h1>
+      <p class="lead">
+        Real engineering work spans multiple phases—and you shouldn't have to accept an all-or-nothing AI plan.
+        Agent Hub lets you uncheck individual proposed steps before approval, continue any finished campaign into
+        <strong>Phase 2+</strong> while reusing Phase 1's Knowledge Graph facts (zero redundant re-runs), and
+        save immutable JSON checkpoints &amp; <code>plan.md</code> exports.
+      </p>
+      <div class="meta-strip">
+        <div class="meta-chip"><strong>Pattern A:</strong> Selective <code>intent_ids</code> Approval</div>
+        <div class="meta-chip"><strong>Pattern B:</strong> Phase 1 &rarr; Phase 2 <code>/continue</code> (<code>append</code>)</div>
+        <div class="meta-chip"><strong>Exports:</strong> <code>/plan.md</code> (7.4 KB) &amp; <code>/checkpoint</code></div>
+        <div class="meta-chip"><strong>Verified Outcome:</strong> 0 Duplicate Steps · 10 Combined Facts</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="sec-title">Pattern A &amp; B Side-by-Side</h2>
+      <div class="grid-2">
+        <div class="dag-box">
+          <h3 style="font-size:16px; color:#fff; margin-bottom:10px;">A. Selective Step Approval (2 of 3 Approved)</h3>
+          <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+            Uncheck any proposed step before clicking Approve. Deselected intents are marked <code>skipped</code>,
+            never launch a worker, and are cleanly excluded from <code>intents_total</code>.
+          </p>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="dag-node finding">
+              <div class="dag-node-top">
+                <span class="tag tag-emerald">Approved &rarr; Verified</span>
+                <code>#1 repo-linter</code>
+              </div>
+              <p style="margin-bottom:0;">Executed in sandbox; exit=1 findings verified with 2 artifacts.</p>
+            </div>
+            <div class="dag-node skipped">
+              <div class="dag-node-top">
+                <span class="tag tag-slate">Deselected by Human &rarr; Skipped</span>
+                <code>#2 mcp-auditor</code>
+              </div>
+              <p style="margin-bottom:0;"><code>run_id: null</code> — zero compute spent; excluded from progress denominator (<code>2/2</code>).</p>
+            </div>
+            <div class="dag-node verified">
+              <div class="dag-node-top">
+                <span class="tag tag-emerald">Approved &rarr; Verified</span>
+                <code>#3 vulnbox scan</code>
+              </div>
+              <p style="margin-bottom:0;">Executed in sandbox; 5 SARIF/OpenVEX/MD artifacts captured.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="dag-box">
+          <h3 style="font-size:16px; color:#fff; margin-bottom:10px;">B. Phase 1 &rarr; Phase 2 Continuation (<code>append</code>)</h3>
+          <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+            Continuing a completed campaign archives Phase 1 into <code>goal_history</code> and feeds saved
+            facts to the Planner so Phase 2 schedules <em>only</em> the incremental new work.
+          </p>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div class="dag-node verified">
+              <div class="dag-node-top">
+                <span class="tag tag-slate">Phase 1 · Preserved</span>
+                <code>#1 + #2 Completed</code>
+              </div>
+              <p style="margin-bottom:0;">Repo Linter (0 findings) &amp; MCP Auditor (0 findings) reused from Knowledge Graph.</p>
+            </div>
+            <div class="dag-connector" style="padding:4px 0;">&darr; POST /api/goals/{id}/continue (mode="append") &darr;</div>
+            <div class="dag-node verified">
+              <div class="dag-node-top">
+                <span class="tag tag-violet">Phase 2 · Only New Step</span>
+                <code>#3 vulnbox scan</code>
+              </div>
+              <p style="margin-bottom:0;">Adds SAST &amp; dependency CVE scan (5 artifacts) &rarr; synthesizes Combined Phase 1+2 Verdict (<code>3/3</code>).</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Interactive API &amp; Workflow Commands</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="selective">1. Selective Approval</button>
+        <button class="tab-btn" type="button" data-tab="continue">2. Phase 2 Continuation</button>
+        <button class="tab-btn" type="button" data-tab="checkpoint">3. Checkpoint &amp; plan.md Export</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="selective">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Approve Only Selected <code>intent_ids</code> (Skip Step #2)</strong>
+            <button class="copy-btn" type="button" data-copy-target="d5-sel">Copy curl</button>
+          </div>
+          <pre><code id="d5-sel">curl -s -X POST http://127.0.0.1:8765/api/goals/$GOAL_ID/approve \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "intent_ids": ["int_step_1_id", "int_step_3_id"]
+  }'
+# Response: {"status": "running", "intents_total": 2, "intents_completed": 0}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="continue">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Continue a Completed Goal into Phase 2 (<code>mode: "append"</code>)</strong>
+            <button class="copy-btn" type="button" data-copy-target="d5-cont">Copy curl</button>
+          </div>
+          <pre><code id="d5-cont">curl -s -X POST http://127.0.0.1:8765/api/goals/$PHASE1_GOAL_ID/continue \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "next_goal_prompt": "Phase 2 follow-up: building on our clean Phase 1 lint and MCP audit, run a read-only vulnbox SAST scan (do not repeat Phase 1 steps) and synthesize a combined verdict.",
+    "mode": "append",
+    "allow_edits": false
+  }'
+# Planner emits ONLY p2 #3 (vulnbox scan), leaving p1 #1 and p1 #2 completed!</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="checkpoint">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Save an Immutable Checkpoint &amp; Export Living <code>plan.md</code></strong>
+            <button class="copy-btn" type="button" data-copy-target="d5-cp">Copy curl</button>
+          </div>
+          <pre><code id="d5-cp"># Save a labeled JSON checkpoint snapshot
+curl -s -X POST http://127.0.0.1:8765/api/goals/$GOAL_ID/checkpoint \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"label": "verified-phase-2"}'
+
+# Download the full Markdown plan + fact ledger + phase history
+curl -s http://127.0.0.1:8765/api/goals/$GOAL_ID/plan.md -o campaign-plan.md</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered">
+      <div class="proof-grid">
+        <div class="proof-item">
+          <strong>Zero Wasted Tokens</strong>
+          <span>Phase 2 receives distilled Phase 1 facts instead of replaying noisy raw terminal logs.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Accurate Progress Tracking</strong>
+          <span>User-deselected skips are excluded from <code>intents_total</code>, while failure cascade-skips stay visible.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Crash-Safe Resume</strong>
+          <span>Checkpoints + SQLite state survive daemon restarts so multi-phase work is never lost.</span>
+        </div>
+      </div>
+
+      <div class="demo-pager">
+        <a class="btn" href="airgapped-compliance.html">&larr; Prev: 04 · Air-Gapped Compliance</a>
+        <a class="btn btn-primary" href="scoped-web-research.html">Next: 06 · Scoped Web Research &rarr;</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="index.html">Demos</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>

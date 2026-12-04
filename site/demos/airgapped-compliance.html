@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demo 04: Air-Gapped Zero-Network Infrastructure Audit — Agent Hub</title>
+  <meta name="description" content="Step-by-step walkthrough: audit sensitive Kubernetes or infrastructure repositories with kernel --unshare-net zero-network isolation, cBPF seccomp, and Honeypot Canaries." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a href="../index.html" class="brand">
+        <span class="brand-badge">AH</span>
+        <span>Agent Hub</span>
+      </a>
+      <div class="nav-links">
+        <a href="../index.html#features">Features</a>
+        <a href="../index.html#security">Zero-Trust Sandbox</a>
+        <a href="index.html" class="active">Use Case Demos</a>
+        <a href="../index.html#pricing">Pricing</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">&larr; All Demos</a>
+        <a class="btn btn-primary" href="../index.html#pricing">Get Founding Pro</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="demo-hero">
+    <div class="container">
+      <div class="breadcrumb">
+        <a href="../index.html">Home</a> <span>/</span>
+        <a href="index.html">Use Case Demos</a> <span>/</span>
+        <span>04 · Air-Gapped Compliance Audit</span>
+      </div>
+      <span class="tag tag-amber">Use Case 04 · Regulated &amp; High-Security Infra</span>
+      <h1>Air-Gapped Zero-Network Infrastructure Audit</h1>
+      <p class="lead">
+        Auditing Kubernetes manifests, SPIRE/SPIFFE identity configs, or secrets-adjacent repositories?
+        Set <code>security_profile: "airgapped"</code> so the Linux kernel strips the network namespace
+        completely (<code>--unshare-net</code>, zero proxy, zero sockets), enforces 21-syscall cBPF
+        <code>seccomp</code>, and plants synchronous Honeypot Canaries that <code>SIGKILL</code> any credential reader.
+      </p>
+      <div class="meta-strip">
+        <div class="meta-chip"><strong>Profile:</strong> <code>airgapped</code></div>
+        <div class="meta-chip"><strong>Network:</strong> <code>none</code> (Kernel <code>--unshare-net</code>)</div>
+        <div class="meta-chip"><strong>Runtime:</strong> ~0.33s total across 2 parallel scanners</div>
+        <div class="meta-chip"><strong>Verified Outcome:</strong> 2/2 Completed · 4 Facts · 0 Outbound Bytes</div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section>
+      <h2 class="sec-title">Defense-in-Depth Stack Active on Every Worker</h2>
+      <p class="sec-sub">Even if a scanned repo contains malicious scripts or hidden prompt injections, four independent kernel controls prevent data exfiltration.</p>
+      <div class="dag-box">
+        <div class="dag-row">
+          <div class="dag-node verified">
+            <div class="dag-node-top">
+              <span class="tag tag-amber">Step #1 · Air-Gapped</span>
+              <span class="tag tag-emerald">0.11s</span>
+            </div>
+            <h4>Repo Linter Scan (Secrets &amp; Config Hygiene)</h4>
+            <p>Runs completely offline inside <code>bwrap --unshare-net --ro-bind</code>; exports JSON &amp; Markdown reports.</p>
+            <div class="dag-kv">
+              <code>network=none</code>
+              <code>deps: []</code>
+              <code>0 findings</code>
+            </div>
+          </div>
+
+          <div class="dag-node verified">
+            <div class="dag-node-top">
+              <span class="tag tag-amber">Step #2 · Air-Gapped</span>
+              <span class="tag tag-emerald">0.22s</span>
+            </div>
+            <h4>MCP &amp; Skill Security Audit</h4>
+            <p>Inspects scripts, manifests, and skill definitions for pipe-to-shell, exfiltration URLs, and hidden instructions.</p>
+            <div class="dag-kv">
+              <code>network=none</code>
+              <code>deps: []</code>
+              <code>1 critical caught</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Interactive Walkthrough Replay</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="prompt">1. Goal Prompt &amp; API</button>
+        <button class="tab-btn" type="button" data-tab="logs">2. Air-Gapped Sandbox Log</button>
+        <button class="tab-btn" type="button" data-tab="policy">3. Enforce via Policy-as-Code</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="prompt">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>REST API Call with <code>security_profile: "airgapped"</code></strong>
+            <button class="copy-btn" type="button" data-copy-target="d4-curl">Copy curl</button>
+          </div>
+          <pre><code id="d4-curl">curl -s -X POST http://127.0.0.1:8765/api/goals \
+  -H "X-Agent-Hub-Token: $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"goal_prompt\": \"Run an airgapped, zero-network read-only security and hygiene audit on our infrastructure repository using repo-linter and MCP &amp; Skill Security Auditor.\",
+    \"target_repo_ids\": [\"$INFRA_REPO_ID\"],
+    \"allow_edits\": false,
+    \"security_profile\": \"airgapped\",
+    \"max_parallel_workers\": 2
+  }"</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="logs">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Verified Kernel Telemetry (Zero Network + cBPF Seccomp + Canaries)</strong>
+            <span class="tag tag-emerald">0.11s · network=none</span>
+          </div>
+          <pre><code><span class="log-warn">[agent-hub] Security: profile=airgapped | backend=bwrap | network=none | env=15 exposed / 39 withheld</span>
+<span class="log-info">[agent-hub] Sandbox: Honeypot Canary tripwires planted (3 decoy credentials in sandbox HOME; synchronous FIFO+inotify zero-byte block).</span>
+<span class="log-ok">[agent-hub] Sandbox: Kernel-enforced Read-Only Mandate active: workspace mounted --ro-bind (writes fail with EROFS).</span>
+<span class="log-info">[agent-hub] Sandbox: Linux cBPF seccomp filter active (21 high-risk syscalls blocked with EPERM: io_uring, bpf, mount, kexec, module load).</span>
+<span class="log-ok">[agent-hub] Sandbox: Kernel network disabled (--unshare-net): zero outbound network access.</span>
+[repo-linter] Summary: 0 finding(s) — 0 error(s), 0 warning(s), 0 info(s)
+<span class="log-ok">[agent-hub] Run finished: status=succeeded | exit_code=0 | duration=0.11s</span></code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="policy">
+        <div class="code-card">
+          <div class="code-head">
+            <strong>Optional: Pair with <code>~/.config/agent-hub/policy.yaml</code> + Ed25519 Signed Audit Bundle</strong>
+            <button class="copy-btn" type="button" data-copy-target="d4-policy">Copy Policy</button>
+          </div>
+          <pre><code id="d4-policy"># ~/.config/agent-hub/policy.yaml
+forbid_unrestricted: true
+require_sandbox_for_goals: true
+forbid_unvetted_installs: true
+require_human_approval_for_adaptive: true</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="bordered">
+      <div class="proof-grid">
+        <div class="proof-item">
+          <strong>Zero Network Namespace</strong>
+          <span><code>--unshare-net</code> with no proxy bridge—even raw TCP/UDP/DNS syscalls fail with <code>ENETUNREACH</code>.</span>
+        </div>
+        <div class="proof-item">
+          <strong>39 Host Secrets Withheld</strong>
+          <span>Environment redactor strips cloud/API/SSH variables before <code>execve</code>.</span>
+        </div>
+        <div class="proof-item">
+          <strong>Optional Tier-4 gVisor KVM</strong>
+          <span>Switch <code>sandbox_backend: "microvm"</code> for a dedicated user-space Linux guest kernel.</span>
+        </div>
+      </div>
+
+      <div class="demo-pager">
+        <a class="btn" href="isolated-worktree-edit.html">&larr; Prev: 03 · Isolated Worktree Edit</a>
+        <a class="btn btn-primary" href="multi-phase-selective.html">Next: 05 · Multi-Phase &amp; Selective Approval &rarr;</a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Agent Hub</strong> · Local-first AI Agent Control Plane (MIT Open Core)</div>
+      <div style="display:flex; gap:18px;">
+        <a href="../index.html">Home</a>
+        <a href="index.html">Demos</a>
+        <a href="https://github.com/YeshwanthUdayshankar/agent-hub" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="demo.js"></script>
+</body>
+</html>
