@@ -28,7 +28,7 @@ LicenseTier = Literal["community", "pro", "founding_pro", "team", "enterprise"]
 # Default public key (32-byte Ed25519 public key, hex-encoded).
 # Override via AGENT_HUB_LICENSE_PUBKEY env var for self-issued / rotated keys.
 DEFAULT_LICENSE_PUBKEY_HEX = (
-    "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    "97e66cad3ea8c97c0126736204112cd1ac2b38f0aa1069ca1cbf5e2005112714"
 )
 
 TIER_FEATURES: dict[LicenseTier, list[str]] = {

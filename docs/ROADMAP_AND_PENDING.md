@@ -23,7 +23,7 @@ These are operational/publishing tasks to move from local readiness to public ad
 
 - [ ] **PyPI Trusted Publishing & First Public Wheel:** Configure PyPI Trusted Publisher (or `PYPI_API_TOKEN`) on GitHub Actions and push tag `v0.2.0` via `.github/workflows/release.yml` so `uvx agent-hub serve` resolves publicly.
 - [ ] **GHCR Docker Image Publish:** Verify automated multi-stage image push to `ghcr.io` on the `v0.2.0` release tag.
-- [ ] **Production Ed25519 License Keypair:** Generate production signing keypair (`scripts/issue_license.py`), embed the public key in `src/agent_hub/licensing.py`, and store the private seed securely in checkout webhook hosting secrets.
+- [x] **Production Ed25519 License Keypair:** Generated production RFC 8032 Ed25519 signing keypair, embedded the public key in `src/agent_hub/licensing.py`, and verified offline activation in the live UI.
 - [ ] **Deploy Static Launch Site (`$0/mo`):** Publish `site/index.html` to Cloudflare Pages with custom domain and live Polar.sh / Dodo Payments checkout URLs.
 - [ ] **Deploy Checkout License Webhook:** Host `scripts/license_webhook_server.py` (Cloudflare Worker / Fly.io / Railway) connected to Polar.sh / Dodo Payments HMAC webhooks + transactional email delivery of `AHPRO-...` keys.
 - [ ] **Launch Demo Video & Distribution:** Record a 60–90s end-to-end walkthrough (*Quarantine an untrusted agent → Synchronous Canary `SIGKILL` → A/B Arena diff → 1-Click PR with Security Scorecard*) and publish launch posts (Show HN, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, LinkedIn/X).
