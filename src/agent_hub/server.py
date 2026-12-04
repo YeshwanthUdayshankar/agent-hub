@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from agent_hub import __version__
 from agent_hub.config import HubConfig, save_config, suggest_workspace_dirs
 from agent_hub.db import HubDatabase
+from agent_hub.event_router import EventRouterService
 from agent_hub.linker import (
     SecurityError,
     attach_asset,
@@ -48,6 +49,7 @@ from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.mcp import router as mcp_router
 from agent_hub.routers.pro import router as pro_router
 from agent_hub.routers.security_lab import router as security_lab_router
+from agent_hub.routers.super_agent import router as super_agent_router
 from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable
@@ -98,6 +100,7 @@ def create_app(config: HubConfig) -> FastAPI:
     orchestrator = RunOrchestrator(config, db, on_run_event=broadcast_event)
     goal_orchestrator = GoalOrchestrator(config, db, orchestrator)
     scheduler = ScheduleRunner(db, orchestrator)
+    event_router = EventRouterService(config)
 
     async def do_scan() -> dict[str, int]:
         async with scan_lock:
@@ -126,9 +129,41 @@ def create_app(config: HubConfig) -> FastAPI:
         await do_scan()
         await restart_watcher()
         scheduler.start()
+
+        router_task: asyncio.Task[None] | None = None
+        if config.watch_filesystem:
+            async def _router_watch_loop() -> None:
+                try:
+                    await event_router.scan_local_watchers(
+                        db=db,
+                        orchestrator=orchestrator,
+                        goal_orchestrator=goal_orchestrator,
+                        broadcast_event=broadcast_event,
+                    )
+                    while True:
+                        await asyncio.sleep(45)
+                        await event_router.scan_local_watchers(
+                            db=db,
+                            orchestrator=orchestrator,
+                            goal_orchestrator=goal_orchestrator,
+                            broadcast_event=broadcast_event,
+                        )
+                except asyncio.CancelledError:
+                    return
+                except Exception:
+                    return
+
+            router_task = asyncio.create_task(_router_watch_loop())
+
         try:
             yield
         finally:
+            if router_task is not None:
+                router_task.cancel()
+                try:
+                    await router_task
+                except Exception:
+                    pass
             await broadcast_event(None)
             await scheduler.stop()
             if watcher_ref["instance"] is not None:
@@ -147,6 +182,8 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.orchestrator = orchestrator
     app.state.goal_orchestrator = goal_orchestrator
     app.state.scheduler = scheduler
+    app.state.event_router = event_router
+    app.state.broadcast_event = broadcast_event
     app.state.csrf_token = csrf_token
     app.state.do_scan = do_scan
 
@@ -155,6 +192,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.include_router(mcp_router)
     app.include_router(pro_router)
     app.include_router(security_lab_router)
+    app.include_router(super_agent_router)
 
     @app.middleware("http")
     async def local_security_middleware(request: Request, call_next):

@@ -30,6 +30,7 @@ import {
   KeyRound,
   Download,
   Inbox,
+  Radio,
   Shield,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
@@ -55,6 +56,7 @@ import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
 import { SecurityLabView } from "./components/SecurityLabView";
+import { SuperAgentRouterView } from "./components/SuperAgentRouterView";
 const RelationshipMap = lazy(() =>
   import("./components/RelationshipMap").then((m) => ({ default: m.RelationshipMap }))
 );
@@ -69,6 +71,7 @@ type Section =
   | "dashboard"
   | "inbox"
   | "goals"
+  | "router"
   | "security"
   | "graph"
   | "repos"
@@ -83,6 +86,7 @@ type Section =
 
 export function App() {
   const [section, setSection] = useState<Section>("dashboard");
+  const [routerTab, setRouterTab] = useState<"router" | "subscriptions" | "mcp_guard">("router");
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [repos, setRepos] = useState<RepoInfo[]>([]);
   const [assets, setAssets] = useState<AssetInfo[]>([]);
@@ -189,6 +193,7 @@ export function App() {
         "dashboard",
         "inbox",
         "goals",
+        "router",
         "security",
         "graph",
         "repos",
@@ -205,8 +210,12 @@ export function App() {
         overview: "dashboard",
         attention: "inbox",
         agents: "subagents",
+        "mcp-guard": "router",
+        subscriptions: "router",
       };
       const rawSec = parts[0] ? aliases[parts[0]] || parts[0] : "";
+      if (parts[0] === "mcp-guard") setRouterTab("mcp_guard");
+      else if (parts[0] === "subscriptions") setRouterTab("subscriptions");
       if (rawSec && valid.includes(rawSec as Section)) {
         const sec = rawSec as Section;
         setSection(sec);
@@ -453,6 +462,7 @@ export function App() {
     { id: "dashboard", label: "Overview", icon: Boxes },
     { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
+    { id: "router", label: "Event Router", icon: Radio },
     { id: "security", label: "Security Lab", icon: Shield },
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
@@ -802,7 +812,27 @@ export function App() {
                 setSection("runs");
               }}
               onOpenSecurity={() => setSection("security")}
+              onOpenRouter={(tab) => {
+                if (tab) setRouterTab(tab);
+                setSection("router");
+              }}
               onChanged={() => void refreshAll()}
+            />
+          ) : section === "router" ? (
+            <SuperAgentRouterView
+              repos={repos}
+              runs={runs}
+              goals={goals}
+              initialTab={routerTab}
+              onOpenGoal={(goalId) => {
+                setSelectedGoalId(goalId);
+                setSection("goals");
+              }}
+              onOpenRun={(runId) => {
+                setSelectedRunId(runId);
+                setSection("runs");
+              }}
+              onRefreshGlobal={() => void refreshAll()}
             />
           ) : section === "security" ? (
             <SecurityLabView

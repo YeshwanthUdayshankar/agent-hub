@@ -4,7 +4,7 @@ Each walkthrough below captures a complete end-to-end UI journey against a live 
 
 ---
 
-## All 10 Journeys
+## All 13 Journeys
 
 | # | Journey | What It Demonstrates | Screenshots |
 |---|---|---|---|
@@ -18,6 +18,9 @@ Each walkthrough below captures a complete end-to-end UI journey against a live 
 | **08** | [Unified SARIF 2.1.0 Findings Hub & 22-Item Security Arsenal](08-sarif-findings-hub-and-security-arsenal.md) | Deduplicated SARIF 2.1.0 run ingestion, severity/status triage (`Fix & Verify`, `Suppress`, `Reopen`), and the full 22-item vetted Security Arsenal | 2 |
 | **09** | [Goal Orchestrator (Plan → Approve → Execute), Formatted Report & Signed Audit](09-goal-orchestrator-report-and-signed-audit.md) | Goal campaign planning with human approval gate, verified sandboxed execution, Dual-Graph Knowledge Graph, **Formatted / Raw `.md`** synthesized report, and cryptographically verified Ed25519 Signed Audit Bundle | 3 |
 | **10** | [Control Plane Overview, Tier-4 MicroVM Run Modal & Policy-as-Code](10-isolation-tiers-policy-as-code-and-control-plane.md) | Dashboard metrics & local-model USD savings, **Run Anything** modal with Tier 1–4 isolation backend selector, Named Env Profiles, Offline Ed25519 Licensing, and **Policy-as-Code (`policy.yaml`)** guardrails | 3 |
+| **11** | [Unified Human Attention Inbox & Kernel-Enforced Immutable Mandates](11-attention-inbox-and-immutable-mandates.md) | Attention-minimizing decision inbox (`#/inbox`) keeping routine workers silent while surfacing only approvals, verified diffs & critical alerts, plus kernel `--ro-bind` / glob-scoped Immutable Execution Mandates | 2 |
+| **12** | [Live Sandbox Self-Test, Honey-Repo Red-Team Gauntlet & Skill A/B Ablation](12-sandbox-selftest-gauntlet-and-skill-ablation.md) | 1-click Live Sandbox Self-Test (3 real controls verified in ~0.2s), Active Honey-Repo Red-Team Gauntlet issuing Ed25519 Security Nutrition Labels, and empirical **Skill A/B Ablation** in A/B Arena | 2 |
+| **13** | [Always-On Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard](13-event-router-pr-subscriptions-and-mcp-guard.md) | Zero-tool Event Router filtering noise silently and issuing SHA-256 Mandate Tickets, Pass-Through PR Thread Subscriptions routing replies directly to owning workers, and Runtime MCP Tool-Poisoning Guard blocking mutated schemas before `tools/call` | 3 |
 
 ---
 
@@ -31,4 +34,7 @@ node web/e2e/capture-journeys.mjs
 
 # Journeys 05–10 (Security Lab, A/B Arena, Playbooks, SARIF/Arsenal, Goals & Tier 1–4 Isolation)
 node web/e2e/capture-security-and-goal-journeys.mjs
+
+# Journeys 11–13 (Super-Agent Levels 1, 2 & 3: Attention Inbox, Mandates, Self-Test, Event Router & MCP Guard)
+node web/e2e/capture-super-agent-journeys.mjs
 ```

@@ -18,7 +18,9 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
+from agent_hub.event_router import EventRouterService
 from agent_hub.mandate import load_mandate, load_mandate_compliance
+from agent_hub.mcp_guard import load_mcp_alerts
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.worktree import get_worktree_diff
 
@@ -211,6 +213,60 @@ async def build_attention_inbox(
             }
         )
 
+    # 4. Level 3: Runtime MCP Tool-Poisoning ('Rug-Pull') Alerts
+    for ma in load_mcp_alerts(cfg, status="open")[:10]:
+        ind = f" ({', '.join(ma.poisoning_indicators)})" if ma.poisoning_indicators else ""
+        items.append(
+            {
+                "id": f"mcp_rug_pull:{ma.id}",
+                "kind": "security_alert",
+                "priority": "critical",
+                "title": f"MCP Rug-Pull Blocked: {ma.server_name} / {ma.tool_name}",
+                "summary": (
+                    f"Tool schema mutated between calls ({ma.change_kind}){ind}. "
+                    "Execution was hard-blocked before tools/call."
+                )[:240],
+                "created_at": ma.created_at,
+                "subject_type": "mcp_server",
+                "subject_id": ma.server_id,
+                "meta": {
+                    "alert_subtype": "mcp_rug_pull",
+                    "alert_id": ma.id,
+                    "server_id": ma.server_id,
+                    "tool_name": ma.tool_name,
+                    "poisoning_indicators": ma.poisoning_indicators,
+                },
+            }
+        )
+
+    # 5. Level 3: Pending Event Router Mandate Tickets
+    try:
+        er = EventRouterService(cfg)
+        for tkt in er.list_tickets(status="pending_approval")[:15]:
+            m = tkt.mandate or {}
+            items.append(
+                {
+                    "id": f"router_ticket:{tkt.id}",
+                    "kind": "router_ticket",
+                    "priority": "high",
+                    "title": f"Router Mandate Ticket: {tkt.title}",
+                    "summary": tkt.summary[:240],
+                    "created_at": tkt.created_at,
+                    "subject_type": "router_ticket",
+                    "subject_id": tkt.id,
+                    "meta": {
+                        "ticket_id": tkt.id,
+                        "rule_name": tkt.rule_name,
+                        "repo_name": tkt.repo_name,
+                        "event_kind": tkt.event_kind,
+                        "allow_edits": bool(m.get("allow_edits", False)),
+                        "mandate_hash": str(m.get("mandate_hash") or "")[:12],
+                    },
+                }
+            )
+    except Exception:
+        pass
+
     # Sort by priority rank ascending, newest timestamp first within each priority
     items.sort(key=lambda it: it.get("created_at") or "", reverse=True)
     items.sort(key=lambda it: _PRIORITY_RANK.get(it["priority"], 9))
@@ -222,6 +278,7 @@ async def build_attention_inbox(
         "install_approval": 0,
         "run_input": 0,
         "worktree_ready": 0,
+        "router_ticket": 0,
     }
     for it in items:
         p = it["priority"]

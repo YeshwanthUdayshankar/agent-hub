@@ -21,6 +21,7 @@ interface Props {
   onOpenGoal: (goalId: string) => void;
   onOpenRun: (runId: string) => void;
   onOpenSecurity: () => void;
+  onOpenRouter?: (tab?: "router" | "subscriptions" | "mcp_guard") => void;
   onChanged: () => void;
 }
 
@@ -35,10 +36,11 @@ function kindLabel(k: AttentionItemKind): string {
   if (k === "goal_approval") return "Goal Approval";
   if (k === "install_approval") return "Install Gate";
   if (k === "run_input") return "Awaiting Reply";
+  if (k === "router_ticket") return "Mandate Ticket";
   return "Verified Diff";
 }
 
-export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onChanged }: Props) {
+export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOpenRouter, onChanged }: Props) {
   const [data, setData] = useState<AttentionInboxResponse | null>(null);
   const [filter, setFilter] = useState<"all" | AttentionItemKind>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -138,6 +140,7 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onCh
           [
             ["all", `All Decisions (${data?.total_decisions ?? 0})`],
             ["security_alert", `Security Alerts (${data?.counts_by_kind.security_alert ?? 0})`],
+            ["router_ticket", `Mandate Tickets (${data?.counts_by_kind.router_ticket ?? 0})`],
             ["goal_approval", `Goal Approvals (${data?.counts_by_kind.goal_approval ?? 0})`],
             ["install_approval", `Install Gates (${data?.counts_by_kind.install_approval ?? 0})`],
             ["run_input", `Awaiting Reply (${data?.counts_by_kind.run_input ?? 0})`],
@@ -338,17 +341,77 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onCh
                     </>
                   )}
 
-                  {it.kind === "security_alert" && alertSubtype !== "sarif_finding" && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        it.subject_type === "run" ? onOpenRun(it.subject_id) : onOpenSecurity()
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
-                    >
-                      Inspect Incident <ExternalLink className="h-3 w-3" />
-                    </button>
+                  {it.kind === "router_ticket" && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(it.id, async () => {
+                            const res = await api.dispatchRouterTicket(it.subject_id);
+                            if (res.goal?.id) onOpenGoal(res.goal.id);
+                            return `Dispatched scoped Goal from Mandate Ticket ${it.subject_id}.`;
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                      >
+                        {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
+                        Dispatch Worker
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(it.id, async () => {
+                            await api.dismissRouterTicket(it.subject_id);
+                            return `Dismissed Mandate Ticket ${it.subject_id}.`;
+                          })
+                        }
+                        className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-45"
+                      >
+                        Dismiss
+                      </button>
+                    </>
                   )}
+
+                  {it.kind === "security_alert" && alertSubtype === "mcp_rug_pull" && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(it.id, async () => {
+                            await api.disableMcpServer(it.subject_id);
+                            return `Disabled MCP server ${it.subject_id}.`;
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-45"
+                      >
+                        Disable Server
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => (onOpenRouter ? onOpenRouter("mcp_guard") : onOpenSecurity())}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800"
+                      >
+                        Inspect Schema Diff <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+
+                  {it.kind === "security_alert" &&
+                    alertSubtype !== "sarif_finding" &&
+                    alertSubtype !== "mcp_rug_pull" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          it.subject_type === "run" ? onOpenRun(it.subject_id) : onOpenSecurity()
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                      >
+                        Inspect Incident <ExternalLink className="h-3 w-3" />
+                      </button>
+                    )}
                 </div>
               </div>
             );

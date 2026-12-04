@@ -662,4 +662,112 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   attentionInbox: () => request<import("./types").AttentionInboxResponse>("/api/attention/inbox"),
+  routerStatus: () => request<import("./types").EventRouterSummary>("/api/router"),
+  createRouterRule: (payload: {
+    name: string;
+    event_kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure" | "any";
+    repo_name?: string | null;
+    branch_pattern?: string;
+    ignore_patterns?: string[];
+    min_severity?: "critical" | "high" | "medium" | "low";
+    action_mode?: "create_ticket" | "silent_log";
+    prompt_template?: string;
+    mandate_allow_edits?: boolean;
+    mandate_allowed_write_globs?: string[];
+    mandate_denied_write_globs?: string[];
+    security_profile?: "safe_sandbox" | "airgapped" | "monitored";
+    max_duration_seconds?: number;
+  }) =>
+    request<import("./types").RouterRule>("/api/router/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  toggleRouterRule: (ruleId: string, enabled: boolean) =>
+    request<import("./types").RouterRule>(`/api/router/rules/${ruleId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteRouterRule: (ruleId: string) =>
+    request<{ deleted: string }>(`/api/router/rules/${ruleId}`, { method: "DELETE" }),
+  ingestRouterEvent: (payload: {
+    kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure";
+    repo_name: string;
+    branch?: string;
+    thread_ref?: string;
+    author?: string;
+    title: string;
+    body?: string;
+    severity?: "critical" | "high" | "medium" | "low" | "info";
+  }) =>
+    request<{
+      event: import("./types").RouterEventRecord;
+      ticket: import("./types").MandateTicketRecord | null;
+      pass_through: {
+        subscription: import("./types").ThreadSubscriptionRecord;
+        delivery_mode: string;
+        detail: string;
+      } | null;
+    }>("/api/router/events", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  scanRouterWatchers: () =>
+    request<{
+      initialized_baseline: boolean;
+      repos_watched: number;
+      new_events_count: number;
+      new_events: import("./types").RouterEventRecord[];
+    }>("/api/router/scan", { method: "POST" }),
+  dispatchRouterTicket: (ticketId: string) =>
+    request<{ ticket: import("./types").MandateTicketRecord; goal?: import("./types").GoalCampaignRecord }>(
+      `/api/router/tickets/${ticketId}/dispatch`,
+      { method: "POST" }
+    ),
+  dismissRouterTicket: (ticketId: string) =>
+    request<import("./types").MandateTicketRecord>(`/api/router/tickets/${ticketId}/dismiss`, {
+      method: "POST",
+    }),
+  createSubscription: (payload: {
+    repo_name: string;
+    thread_ref: string;
+    branch?: string;
+    pr_url?: string | null;
+    owner_kind: "run" | "goal";
+    owner_id: string;
+    mandate_hash?: string | null;
+  }) =>
+    request<import("./types").ThreadSubscriptionRecord>("/api/router/subscriptions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deliverSubscription: (
+    subId: string,
+    payload: { event_kind?: string; author?: string; title: string; body?: string }
+  ) =>
+    request<{
+      subscription: import("./types").ThreadSubscriptionRecord;
+      delivery_mode: string;
+      detail: string;
+    }>(`/api/router/subscriptions/${subId}/deliver`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteSubscription: (subId: string) =>
+    request<{ deleted: string }>(`/api/router/subscriptions/${subId}`, { method: "DELETE" }),
+  mcpGuardStatus: () => request<import("./types").McpGuardStatus>("/api/security/mcp-guard"),
+  mcpGuardSelftest: () =>
+    request<import("./types").McpGuardSelftestResult>("/api/security/mcp-guard/selftest", {
+      method: "POST",
+    }),
+  repinMcpServer: (serverId: string) =>
+    request<{ server: Record<string, unknown>; pin: Record<string, unknown> }>(
+      `/api/mcp-servers/${serverId}/repin`,
+      { method: "POST" }
+    ),
+  disableMcpServer: (serverId: string) =>
+    request<Record<string, unknown>>(`/api/mcp-servers/${serverId}/disable`, { method: "POST" }),
+  resolveMcpAlert: (alertId: string) =>
+    request<import("./types").McpRugPullAlert>(`/api/security/mcp-guard/alerts/${alertId}/resolve`, {
+      method: "POST",
+    }),
 };

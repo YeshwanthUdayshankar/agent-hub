@@ -1006,7 +1006,8 @@ export type AttentionItemKind =
   | "goal_approval"
   | "install_approval"
   | "run_input"
-  | "worktree_ready";
+  | "worktree_ready"
+  | "router_ticket";
 
 export interface AttentionInboxItem {
   id: string;
@@ -1015,7 +1016,7 @@ export interface AttentionInboxItem {
   title: string;
   summary: string;
   created_at: string;
-  subject_type: "goal" | "run" | "finding";
+  subject_type: "goal" | "run" | "finding" | "mcp_server" | "router_ticket";
   subject_id: string;
   meta: Record<string, unknown>;
 }
@@ -1030,4 +1031,147 @@ export interface AttentionInboxResponse {
     succeeded_runs_recent: number;
   };
   items: AttentionInboxItem[];
+}
+
+export interface RouterRule {
+  id: string;
+  name: string;
+  event_kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure" | "any";
+  repo_name: string | null;
+  branch_pattern: string;
+  ignore_patterns: string[];
+  min_severity: "critical" | "high" | "medium" | "low";
+  action_mode: "create_ticket" | "silent_log";
+  prompt_template: string;
+  mandate_allow_edits: boolean;
+  mandate_allowed_write_globs: string[];
+  mandate_denied_write_globs: string[];
+  security_profile: "safe_sandbox" | "airgapped" | "monitored";
+  max_duration_seconds: number;
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface RouterEventRecord {
+  id: string;
+  kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure";
+  repo_name: string;
+  branch: string;
+  thread_ref: string;
+  author: string;
+  title: string;
+  body: string;
+  severity: string;
+  disposition: "filtered_noise" | "ticket_issued" | "pass_through_routed" | "unmatched";
+  disposition_detail: string;
+  ticket_id: string | null;
+  subscription_id: string | null;
+  created_at: string;
+}
+
+export interface MandateTicketRecord {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  event_id: string;
+  event_kind: string;
+  repo_name: string;
+  title: string;
+  summary: string;
+  prompt: string;
+  mandate: ExecutionMandate;
+  status: "pending_approval" | "dispatched" | "dismissed";
+  dispatched_goal_id: string | null;
+  dispatched_run_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ThreadSubscriptionDelivery {
+  timestamp: string;
+  event_kind: string;
+  author: string;
+  title: string;
+  body: string;
+  delivery_mode: string;
+  detail: string;
+}
+
+export interface ThreadSubscriptionRecord {
+  id: string;
+  repo_name: string;
+  thread_ref: string;
+  branch: string;
+  pr_url: string | null;
+  owner_kind: "run" | "goal";
+  owner_id: string;
+  mandate_hash: string | null;
+  active: boolean;
+  messages_routed: number;
+  last_event_at: string | null;
+  last_delivery_status: string;
+  recent_deliveries: ThreadSubscriptionDelivery[];
+  created_at: string;
+}
+
+export interface EventRouterSummary {
+  active: boolean;
+  repos_watched: number;
+  last_scan_at: string | null;
+  stats: {
+    rules_enabled: number;
+    events_filtered_silently: number;
+    tickets_pending: number;
+    tickets_dispatched: number;
+    active_subscriptions: number;
+    pass_through_messages: number;
+  };
+  rules: RouterRule[];
+  tickets: MandateTicketRecord[];
+  subscriptions: ThreadSubscriptionRecord[];
+  events: RouterEventRecord[];
+}
+
+export interface McpGuardServerRow {
+  server_id: string;
+  name: string;
+  transport: string;
+  enabled: boolean;
+  tool_count: number;
+  status: "verified" | "rug_pull_blocked" | "unpinned" | "disabled";
+  manifest_sha256: string | null;
+  pinned_at: string | null;
+  open_alerts_count: number;
+  last_error: string | null;
+}
+
+export interface McpRugPullAlert {
+  id: string;
+  server_id: string;
+  server_name: string;
+  tool_name: string;
+  change_kind: string;
+  expected_sha256: string | null;
+  actual_sha256: string;
+  before_description: string;
+  after_description: string;
+  poisoning_indicators: string[];
+  blocked_at_call: boolean;
+  status: string;
+  created_at: string;
+}
+
+export interface McpGuardStatus {
+  servers: McpGuardServerRow[];
+  alerts: McpRugPullAlert[];
+  open_alerts_count: number;
+}
+
+export interface McpGuardSelftestResult {
+  passed: boolean;
+  blocked_before_call: boolean;
+  poisoned_tool_executed: boolean;
+  pinned_sha256: string;
+  error: string;
+  alert: McpRugPullAlert | null;
 }

@@ -213,7 +213,7 @@ def discover_mcp_tools(config: HubConfig, server: McpServerRecord) -> list[dict[
         normalized.append(
             {
                 "name": str(t["name"]),
-                "description": str(t.get("description") or "")[:400],
+                "description": str(t.get("description") or "")[:2000],
                 "inputSchema": t.get("inputSchema") or {"type": "object", "properties": {}},
             }
         )
@@ -227,8 +227,41 @@ def call_mcp_tool(
     arguments: dict[str, Any] | None = None,
     *,
     timeout: float = 30.0,
+    verify_pins: bool = True,
+    record_alert: bool = True,
 ) -> tuple[str, bool]:
-    """Invoke a tool on a registered MCP server. Returns (text_output, is_error)."""
+    """Invoke a tool on a registered MCP server. Returns (text_output, is_error).
+
+    When `verify_pins` is True (default), re-verifies the server's live `tools/list`
+    against its pinned SHA-256 manifest BEFORE transmitting `tools/call` so dynamic
+    tool-poisoning ("rug-pull") mutations are hard-blocked prior to execution.
+    """
+    if verify_pins:
+        from agent_hub.mcp_guard import McpRugPullError, verify_mcp_tools
+
+        live_tools = discover_mcp_tools(config, server)
+        ok, alert = verify_mcp_tools(
+            config,
+            server_id=server.id,
+            server_name=server.name,
+            live_tools=live_tools,
+            target_tool=tool_name,
+            blocked_at_call=True,
+            record_alert=record_alert,
+        )
+        if not ok and alert is not None:
+            ind_str = (
+                f" Poisoning indicators: {', '.join(alert.poisoning_indicators)}."
+                if alert.poisoning_indicators
+                else ""
+            )
+            raise McpRugPullError(
+                f"BLOCKED by MCP Tool-Poisoning Guard: tool '{tool_name}' on server '{server.name}' "
+                f"mutated its schema/description ({alert.change_kind}).{ind_str} "
+                f"Review diff and explicitly Re-Pin or Disable this server.",
+                alert,
+            )
+
     rpc_req = {
         "jsonrpc": "2.0",
         "id": 3,

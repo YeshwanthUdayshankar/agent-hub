@@ -34,7 +34,7 @@ The DeepSeek Harness (DSH) team’s essay and MIT prototype (`dsh-superagent-pro
 
 | Architectural Principle | DeepSeek `dsh-superagent` (Prototype) | Agent Hub (v0.2.0+) | Next-Level Fusion |
 |---|---|---|---|
-| **Router–Worker Separation** | Persistent Router + Disposable Workers | Zero-tool Strategist Planner + Isolated Worktree Workers | Extend Strategist into an always-on **Event Router** |
+| **Router–Worker Separation** | Persistent Router + Disposable Workers | Zero-tool Strategist Planner + **Always-On Event Router (`event_router.py`)** + Isolated Worktree Workers | **Shipped (Level 3)** |
 | **OS & Kernel Sandboxing** | Workspace directory isolation | **4-Tier Sandbox:** `bwrap --unshare-net` + 22-syscall `seccomp` + FIFO+`inotify` Canaries + Zero-Key Gateway + Docker + Tier-4 `gvisor-kvm` | **Strongest local-first security substrate** |
 | **Immutable Mandates** | Prompt/application contract | **Kernel-Enforced Immutable Mandates** (`mandate.py`) with SHA-256 hash, kernel `--ro-bind`, glob write guards, `apply_worktree` block, & Ed25519 audit bundle inclusion | **Shipped (Level 1)** |
 | **Human Attention Model** | Silent execution; surfaces PRs/blockers | **Unified Human Attention Inbox** (`#/inbox`, `GET /api/attention/inbox`) surfacing only approvals, verified diffs, replies & critical alerts | **Shipped (Level 1)** |
@@ -47,7 +47,7 @@ The DeepSeek Harness (DSH) team’s essay and MIT prototype (`dsh-superagent-pro
 ```mermaid
 flowchart LR
     L2["Level 2 (Shipped)<br/>Red-Team Gauntlet<br/>Live Sandbox Self-Test<br/>Skill A/B Ablation<br/>Local-Model Coding Harness"] --> L1["Level 1 (Shipped)<br/>Kernel-Enforced Mandates<br/>Unified Attention Inbox"]
-    L1 --> L3["Level 3 (Next — Autonomous Fleet)<br/>Always-On Event Router<br/>PR Thread Subscriptions<br/>Runtime MCP Rug-Pull Proxy"]
+    L1 --> L3["Level 3 (Shipped)<br/>Always-On Event Router<br/>PR Thread Subscriptions<br/>Runtime MCP Rug-Pull Guard"]
 ```
 
 ### Level 2 — Active Secure Agent Testing & Fair Model/Skill Evaluation *(Shipped)*
@@ -77,7 +77,14 @@ flowchart LR
    - Pinned directly below **Overview** with a live WebSocket-refreshed decision badge.
    - Surfaces **only** actionable items requiring human judgment—**Critical Mandate Violations**, **Canary `SIGKILL`s**, **High/Critical open SARIF findings**, **Goal Plan/Replan Approval Gates**, **Pending Capability Install Gates**, **Multi-Turn Runs in `awaiting_input`**, and **Mandate-Compliant Verified Worktree Diffs** ready to Apply or PR—while summarizing quiet background runs cleanly.
 
-### Level 3 — Always-On Event Router, Pass-Through PR Subscriptions & MCP Rug-Pull Proxy *(Next)*
-- **Persistent Zero-Tool Event Router:** Watch local Git events, CI status, SARIF regressions, and GitHub Issues/PR comments; filter noise silently; issue scoped Mandate Tickets.
-- **Pass-Through Thread Subscriptions:** Bind opened PRs back to their owning Worktree Worker checkpoint so review comments and CI failures stream directly to the Worker.
-- **Runtime MCP Tool-Poisoning Proxy:** Hash MCP tool schemas between calls and trigger `SIGKILL`/alerts if an MCP server mutates tool descriptions dynamically ("rug-pull").
+### Level 3 — Always-On Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard *(Shipped)*
+1. **Persistent Zero-Tool Event Router (`src/agent_hub/event_router.py`, `src/agent_hub/routers/super_agent.py`, `#/router`):**
+   - Watches local Git repo HEAD commits, newly opened High/Critical SARIF regressions (via background lifespan watcher + on-demand `POST /api/router/scan`), and inbound PR/CI events (`POST /api/router/events`).
+   - Evaluates events deterministically with zero execution tools: silently suppresses noise (`filtered_noise` via per-rule ignore patterns/severity thresholds) and compiles canonical SHA-256 **Mandate Tickets** (`pending_approval`) surfaced in the **Human Attention Inbox** (`#/inbox`) for 1-click **Dispatch Worker** into a scoped Goal Campaign.
+2. **Pass-Through PR / Issue Thread Subscriptions (`POST /api/router/subscriptions`, auto-registered on live Worktree PRs):**
+   - Automatically binds newly created Worktree PRs (`routers/pro.py`)—or manually bound PR/branch threads—directly to their owning Run or Goal worktree worker.
+   - Follow-up `pr_comment` and `ci_failure` events matching a subscribed PR URL or branch bypass the Event Router completely (`disposition="pass_through_routed"`, zero duplicate tickets) and stream directly to `orchestrator.send_input()` or `goal_orchestrator.continue_campaign()`.
+3. **Runtime MCP Tool-Poisoning ("Rug-Pull") Guard (`src/agent_hub/mcp_guard.py`, `src/agent_hub/runner/mcp_client.py`, `GET /api/security/mcp-guard`):**
+   - Pins canonical SHA-256 digests of every registered MCP server's tool definitions (`name`, `description`, `inputSchema`) upon registration or explicit human **Re-Pin** (`POST /api/mcp-servers/{id}/repin`).
+   - Re-verifies live `tools/list` BEFORE every `tools/call` executes; if a server mutates a tool schema or injects prompt-injection / stealth-Unicode payloads between calls, execution is hard-blocked (`McpRugPullError` → HTTP `403`, `0` poisoned tool executions), recorded with a before/after diff, and escalated as a `CRITICAL` alert in the **Attention Inbox**.
+   - Includes a 1-click **Live Rug-Pull Self-Test** (`POST /api/security/mcp-guard/selftest`) proving end-to-end interception in real time.

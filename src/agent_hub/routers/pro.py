@@ -129,7 +129,7 @@ async def api_create_run_pr(request: Request, run_id: str, req: CreatePrRequest)
         source_label=f"Run `{run.id}` ({run.asset_name})",
     )
     try:
-        return await asyncio.to_thread(
+        pr_res = await asyncio.to_thread(
             create_or_preview_worktree_pr,
             run_or_goal_id=run.id,
             repo_name=repo_name,
@@ -140,6 +140,26 @@ async def api_create_run_pr(request: Request, run_id: str, req: CreatePrRequest)
             default_body_md=default_body,
             req=req,
         )
+        if not req.dry_run and (pr_res.pr_url or pr_res.pushed):
+            er = getattr(request.app.state, "event_router", None)
+            if er is not None:
+                from agent_hub.event_router import ThreadSubscriptionCreateRequest
+                from agent_hub.mandate import load_mandate
+
+                rdir = Path(run.log_path).parent if run.log_path else (request.app.state.config.runs_dir / run.id)
+                m = load_mandate(rdir)
+                er.register_subscription(
+                    ThreadSubscriptionCreateRequest(
+                        repo_name=repo_name,
+                        thread_ref=pr_res.pr_url or pr_res.compare_url or run.worktree_branch,
+                        branch=run.worktree_branch,
+                        pr_url=pr_res.pr_url,
+                        owner_kind="run",
+                        owner_id=run.id,
+                        mandate_hash=m.mandate_hash if m else None,
+                    )
+                )
+        return pr_res
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -183,7 +203,7 @@ async def api_create_goal_pr(
         source_label=f"Goal `{campaign.id}` (Phase {campaign.phase})",
     )
     try:
-        return await asyncio.to_thread(
+        pr_res = await asyncio.to_thread(
             create_or_preview_worktree_pr,
             run_or_goal_id=campaign.id,
             repo_name=repo_name,
@@ -194,6 +214,22 @@ async def api_create_goal_pr(
             default_body_md=default_body,
             req=req,
         )
+        if not req.dry_run and (pr_res.pr_url or pr_res.pushed):
+            er = getattr(request.app.state, "event_router", None)
+            if er is not None:
+                from agent_hub.event_router import ThreadSubscriptionCreateRequest
+
+                er.register_subscription(
+                    ThreadSubscriptionCreateRequest(
+                        repo_name=repo_name,
+                        thread_ref=pr_res.pr_url or pr_res.compare_url or branch,
+                        branch=branch,
+                        pr_url=pr_res.pr_url,
+                        owner_kind="goal",
+                        owner_id=campaign.id,
+                    )
+                )
+        return pr_res
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
