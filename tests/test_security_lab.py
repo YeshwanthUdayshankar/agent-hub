@@ -1337,6 +1337,21 @@ async def test_level1_immutable_mandate_kernel_ro_and_attention_inbox(tmp_path: 
             assert apply_ok.status_code == 200, apply_ok.text
             assert (repo / "src" / "ok.py").read_text(encoding="utf-8") == "ok = True\n"
 
+            # Acknowledge reviewed incident -> disappears from Attention Inbox cleanly
+            from agent_hub.attention import _clean_prompt_excerpt
+
+            assert _clean_prompt_excerpt("ub/runs/run_abc/artifacts).\n\nNo specific task provided.").startswith(
+                "No specific task provided."
+            )
+            ack = await client.post(
+                "/api/attention/acknowledge",
+                json={"item_id": bad_item["id"]},
+                headers=hdr,
+            )
+            assert ack.status_code == 200, ack.text
+            inbox_after = (await client.get("/api/attention/inbox")).json()
+            assert not any(it["id"] == bad_item["id"] for it in inbox_after["items"])
+
 
 @pytest.mark.asyncio
 async def test_level3_mcp_rug_pull_guard_blocks_before_call_and_surfaces_in_inbox(tmp_path: Path) -> None:

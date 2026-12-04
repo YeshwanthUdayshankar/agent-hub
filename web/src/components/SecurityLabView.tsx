@@ -248,11 +248,6 @@ export function SecurityLabView({ repos, brains, assets = [], onOpenGoal, onOpen
     try {
       const r = await api.runSandboxSelftest("auto");
       setSelftestRes(r);
-      setMsg(
-        r.passed
-          ? `Live Sandbox Self-Test PASSED (${r.checks.length}/${r.checks.length} controls verified in ${r.duration_seconds}s on ${r.backend_used}).`
-          : `Live Sandbox Self-Test completed with failures — inspect scorecard below.`
-      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -463,7 +458,7 @@ export function SecurityLabView({ repos, brains, assets = [], onOpenGoal, onOpen
                 <ShieldCheck className={`h-4 w-4 ${selftestRes.passed ? "text-emerald-400" : "text-rose-400"}`} />
                 Live Sandbox Self-Test:{" "}
                 <span className={selftestRes.passed ? "text-emerald-300" : "text-rose-300"}>
-                  {selftestRes.passed ? "ALL CONTROLS VERIFIED ✓" : "ISSUES DETECTED"}
+                  {selftestRes.passed ? "PASSED — ALL CONTROLS VERIFIED ✓" : "ISSUES DETECTED"}
                 </span>
                 <span className="font-mono text-[10px] text-slate-400">
                   ({selftestRes.backend_used} · {selftestRes.duration_seconds}s)
@@ -1186,7 +1181,8 @@ export function SecurityLabView({ repos, brains, assets = [], onOpenGoal, onOpen
               />
             </div>
 
-            {arenaSecProfile === "safe_sandbox" && (candABrain === "cli:agy" || candBBrain === "cli:agy") && (
+            {arenaSecProfile === "safe_sandbox" &&
+              (candABrain === "cli:agy" || (arenaMode === "agents" && candBBrain === "cli:agy")) && (
               <div className="rounded-lg border border-amber-700/50 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
                 <strong>Tip:</strong> <code className="font-mono">cli:agy</code> uses your host OS keyring for OAuth, which{" "}
                 <code className="font-mono">Safe Sandbox</code> isolates. Switch <strong>Profile</strong> to{" "}

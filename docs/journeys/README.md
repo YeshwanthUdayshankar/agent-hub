@@ -2,6 +2,8 @@
 
 Each walkthrough below captures a complete end-to-end UI journey against a live local Agent Hub instance—showing **exact inputs**, **full-page screenshots**, and **real generated outputs** (diffs, SARIF 2.1.0 findings, provenance ledgers, Markdown reports, and Ed25519 signed audit bundles).
 
+> See also the **[UI Journeys Audit Report](UI_JOURNEY_AUDIT_REPORT.md)** documenting all live performance, UX, and visual findings caught across all 15 routes and how each was fixed and re-verified.
+
 ---
 
 ## All 13 Journeys

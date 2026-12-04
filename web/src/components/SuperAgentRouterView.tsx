@@ -76,8 +76,14 @@ export function SuperAgentRouterView({
   const [subOwnerKind, setSubOwnerKind] = useState<"goal" | "run">("goal");
   const [subOwnerId, setSubOwnerId] = useState("");
 
-  // MCP Guard self-test result
+  // MCP Guard self-test & inline Register MCP Server form
   const [selftest, setSelftest] = useState<McpGuardSelftestResult | null>(null);
+  const [showAddMcp, setShowAddMcp] = useState(false);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
+  const [mcpCmd, setMcpCmd] = useState("");
+  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpDesc, setMcpDesc] = useState("");
 
   useEffect(() => {
     setTab(initialTab);
@@ -379,8 +385,55 @@ export function SuperAgentRouterView({
           {/* Simulate / Ingest Event Drawer */}
           {showIngest && (
             <div className="rounded-xl border border-violet-500/30 bg-slate-900/90 p-4 space-y-3">
-              <div className="text-xs font-semibold text-violet-200">
-                Simulate / Ingest Inbound Event (Tests Noise Filter, Mandate Tickets &amp; Pass-Through Routing)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-violet-200">
+                  Simulate / Ingest Inbound Event (Tests Noise Filter, Mandate Tickets &amp; Pass-Through Routing)
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500">Presets:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEvtKind("git_commit");
+                      setEvtBranch("main");
+                      setEvtThreadRef("");
+                      setEvtSeverity("low");
+                      setEvtTitle("docs: polish changelog [skip ci]");
+                      setEvtBody("Minor documentation update — should be filtered silently.");
+                    }}
+                    className="px-2 py-0.5 rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    Noise ([skip ci])
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEvtKind("git_commit");
+                      setEvtBranch("main");
+                      setEvtThreadRef("");
+                      setEvtSeverity("high");
+                      setEvtTitle("feat: harden JWT signature verification middleware");
+                      setEvtBody("Updated HMAC verification path in auth middleware.");
+                    }}
+                    className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200"
+                  >
+                    Actionable Commit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEvtKind("sarif_regression");
+                      setEvtBranch("main");
+                      setEvtThreadRef("SQLI-001");
+                      setEvtSeverity("critical");
+                      setEvtTitle("[CRITICAL] SQLI-001 in src/db/queries.py");
+                      setEvtBody("Unsanitized user parameter interpolated directly into SQL execute().");
+                    }}
+                    className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200"
+                  >
+                    Critical SARIF
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <select
@@ -670,75 +723,92 @@ export function SuperAgentRouterView({
             <p className="text-xs text-slate-400">
               Live Worktree PRs automatically register here. Follow-up review comments and CI failures matching a subscribed PR URL or branch route directly to the owning Run/Goal worker without waking the Router.
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
-              <input
-                value={subRepo}
-                onChange={(e) => setSubRepo(e.target.value)}
-                placeholder="Repo name"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-              />
-              <input
-                value={subRef}
-                onChange={(e) => setSubRef(e.target.value)}
-                placeholder="PR URL or thread ref (e.g. pr#42)"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-              />
-              <input
-                value={subBranch}
-                onChange={(e) => setSubBranch(e.target.value)}
-                placeholder="Worktree branch"
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-              />
-              <select
-                value={subOwnerKind}
-                onChange={(e) => {
-                  setSubOwnerKind(e.target.value as "goal" | "run");
-                  setSubOwnerId("");
-                }}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-              >
-                <option value="goal">Owner: Goal Campaign</option>
-                <option value="run">Owner: Run Worker</option>
-              </select>
-              <select
-                value={subOwnerId}
-                onChange={(e) => setSubOwnerId(e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-              >
-                {subOwnerKind === "goal"
-                  ? goals.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.title.slice(0, 32)} ({g.id})
-                      </option>
-                    ))
-                  : runs.slice(0, 30).map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.asset_name.slice(0, 26)} ({r.id})
-                      </option>
-                    ))}
-              </select>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Repository</label>
+                <input
+                  value={subRepo}
+                  onChange={(e) => setSubRepo(e.target.value)}
+                  placeholder="Repo name"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">PR URL or Thread Ref</label>
+                <input
+                  value={subRef}
+                  onChange={(e) => setSubRef(e.target.value)}
+                  placeholder="PR URL or thread ref (e.g. pr#42)"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Worktree Branch</label>
+                <input
+                  value={subBranch}
+                  onChange={(e) => setSubBranch(e.target.value)}
+                  placeholder="Worktree branch"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                />
+              </div>
             </div>
-            <div className="flex justify-end">
-              <button
-                disabled={!subRepo.trim() || !subRef.trim() || !subOwnerId || busyKey !== null}
-                onClick={() =>
-                  runAction("create_sub", async () => {
-                    await api.createSubscription({
-                      repo_name: subRepo.trim(),
-                      thread_ref: subRef.trim(),
-                      branch: subBranch.trim(),
-                      owner_kind: subOwnerKind,
-                      owner_id: subOwnerId,
-                    });
-                    setSubRef("");
-                    setSubBranch("");
-                    return "Pass-Through Thread Subscription registered.";
-                  })
-                }
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
-              >
-                Bind Thread Subscription
-              </button>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Owner Kind</label>
+                <select
+                  value={subOwnerKind}
+                  onChange={(e) => {
+                    setSubOwnerKind(e.target.value as "goal" | "run");
+                    setSubOwnerId("");
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  <option value="goal">Owner: Goal Campaign</option>
+                  <option value="run">Owner: Run Worker</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Owning Worker</label>
+                <select
+                  value={subOwnerId}
+                  onChange={(e) => setSubOwnerId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                >
+                  {subOwnerKind === "goal"
+                    ? goals.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.title.slice(0, 44)} ({g.id})
+                        </option>
+                      ))
+                    : runs.slice(0, 30).map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.asset_name.slice(0, 36)} ({r.id})
+                        </option>
+                      ))}
+                </select>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  disabled={!subRepo.trim() || !subRef.trim() || !subOwnerId || busyKey !== null}
+                  onClick={() =>
+                    runAction("create_sub", async () => {
+                      await api.createSubscription({
+                        repo_name: subRepo.trim(),
+                        thread_ref: subRef.trim(),
+                        branch: subBranch.trim(),
+                        owner_kind: subOwnerKind,
+                        owner_id: subOwnerId,
+                      });
+                      setSubRef("");
+                      setSubBranch("");
+                      return "Pass-Through Thread Subscription registered.";
+                    })
+                  }
+                  className="px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+                >
+                  Bind Thread Subscription
+                </button>
+              </div>
             </div>
           </div>
 
@@ -813,6 +883,28 @@ export function SuperAgentRouterView({
                       </button>
                     </div>
                   </div>
+                  {s.recent_deliveries && s.recent_deliveries.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                        Recent Pass-Through Deliveries ({s.recent_deliveries.length})
+                      </div>
+                      {s.recent_deliveries.slice(0, 4).map((d, idx) => (
+                        <div
+                          key={`${s.id}-del-${idx}`}
+                          className="rounded bg-slate-950/70 border border-slate-800/70 px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 font-mono text-[10px]">
+                              {d.delivery_mode}
+                            </span>
+                            <span className="text-slate-300 font-medium">{d.author || "reviewer"}:</span>
+                            <span className="text-white truncate">{d.title}</span>
+                          </div>
+                          <span className="text-[10px] text-slate-500">{d.detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -960,13 +1052,116 @@ export function SuperAgentRouterView({
           )}
 
           {/* Pinned MCP Servers */}
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5">
-            <h3 className="text-sm font-semibold text-white">
-              Registered MCP Servers ({mcpGuard.servers.length})
-            </h3>
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">
+                Registered MCP Servers ({mcpGuard.servers.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddMcp((v) => !v)}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Register MCP Server
+              </button>
+            </div>
+
+            {showAddMcp && (
+              <div className="rounded-lg border border-slate-700/80 bg-slate-950/80 p-3 space-y-2.5 text-xs">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">Server Name</label>
+                    <input
+                      value={mcpName}
+                      onChange={(e) => setMcpName(e.target.value)}
+                      placeholder="e.g. GitHub MCP or Local Docs MCP"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">Transport</label>
+                    <select
+                      value={mcpTransport}
+                      onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                    >
+                      <option value="stdio">stdio (bwrap read-only sandboxed)</option>
+                      <option value="http">http (JSON-RPC 2.0 endpoint)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-400">
+                      {mcpTransport === "stdio" ? "Command argv (space-separated)" : "Endpoint URL"}
+                    </label>
+                    {mcpTransport === "stdio" ? (
+                      <input
+                        value={mcpCmd}
+                        onChange={(e) => setMcpCmd(e.target.value)}
+                        placeholder="e.g. python3 /path/to/mcp_server.py"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200"
+                      />
+                    ) : (
+                      <input
+                        value={mcpUrl}
+                        onChange={(e) => setMcpUrl(e.target.value)}
+                        placeholder="http://127.0.0.1:8080/mcp"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200"
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    value={mcpDesc}
+                    onChange={(e) => setMcpDesc(e.target.value)}
+                    placeholder="Optional description..."
+                    className="flex-1 min-w-[200px] bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddMcp(false)}
+                      className="px-2.5 py-1 text-slate-400 hover:text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !mcpName.trim() ||
+                        (mcpTransport === "stdio" ? !mcpCmd.trim() : !mcpUrl.trim()) ||
+                        busyKey !== null
+                      }
+                      onClick={() =>
+                        runAction("add_mcp", async () => {
+                          const created = await api.createMcpServer({
+                            name: mcpName.trim(),
+                            transport: mcpTransport,
+                            command: mcpTransport === "stdio" ? mcpCmd.trim().split(/\s+/) : undefined,
+                            url: mcpTransport === "http" ? mcpUrl.trim() : undefined,
+                            description: mcpDesc.trim(),
+                          });
+                          setMcpName("");
+                          setMcpCmd("");
+                          setMcpUrl("");
+                          setMcpDesc("");
+                          setShowAddMcp(false);
+                          return `Registered & SHA-256 pinned MCP server '${created.name}' (${created.tools.length} tool(s)).`;
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium"
+                    >
+                      Register &amp; Pin SHA-256
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {mcpGuard.servers.length === 0 ? (
               <p className="text-xs text-slate-400">
-                No external MCP servers registered yet. Add one under Runners &amp; Config or run the Live Rug-Pull Self-Test above.
+                No external MCP servers registered yet. Click <strong>Register MCP Server</strong> above to pin an external stdio/HTTP MCP server, or run the Live Rug-Pull Self-Test.
               </p>
             ) : (
               <div className="space-y-2">

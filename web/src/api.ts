@@ -662,6 +662,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   attentionInbox: () => request<import("./types").AttentionInboxResponse>("/api/attention/inbox"),
+  acknowledgeAttention: (item_id: string) =>
+    request<{ acknowledged: string; total_acknowledged: number }>("/api/attention/acknowledge", {
+      method: "POST",
+      body: JSON.stringify({ item_id }),
+    }),
   routerStatus: () => request<import("./types").EventRouterSummary>("/api/router"),
   createRouterRule: (payload: {
     name: string;

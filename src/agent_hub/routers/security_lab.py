@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
-from agent_hub.attention import build_attention_inbox
+from agent_hub.attention import acknowledge_attention_item, build_attention_inbox
 from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.config import save_config
 from agent_hub.gauntlet import run_honey_repo_gauntlet, run_live_sandbox_selftest
@@ -865,6 +865,10 @@ async def api_honey_repo_gauntlet(
 # ---------------------------------------------------------------------------
 
 
+class AttentionAcknowledgeRequest(BaseModel):
+    item_id: str = Field(min_length=3, max_length=200)
+
+
 @router.get("/api/attention/inbox")
 async def api_attention_inbox(request: Request) -> dict[str, Any]:
     """Return ONLY items requiring human judgment (Approvals, Ready Diffs, Awaiting Input, Security Alerts)."""
@@ -873,3 +877,18 @@ async def api_attention_inbox(request: Request) -> dict[str, Any]:
         request.app.state.db,
         request.app.state.orchestrator,
     )
+
+
+@router.post("/api/attention/acknowledge")
+async def api_attention_acknowledge(
+    request: Request, req: AttentionAcknowledgeRequest
+) -> dict[str, Any]:
+    """Acknowledge/dismiss a reviewed security alert so the user can reach Inbox Zero."""
+    acked = acknowledge_attention_item(request.app.state.config, req.item_id)
+    fn = getattr(request.app.state, "broadcast_event", None)
+    if fn is not None:
+        try:
+            await fn({"type": "run_updated", "run_id": req.item_id, "status": "inbox:acknowledged"})
+        except Exception:
+            pass
+    return {"acknowledged": req.item_id, "total_acknowledged": len(acked)}

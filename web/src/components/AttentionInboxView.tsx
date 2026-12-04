@@ -402,15 +402,30 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOp
                   {it.kind === "security_alert" &&
                     alertSubtype !== "sarif_finding" &&
                     alertSubtype !== "mcp_rug_pull" && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          it.subject_type === "run" ? onOpenRun(it.subject_id) : onOpenSecurity()
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
-                      >
-                        Inspect Incident <ExternalLink className="h-3 w-3" />
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            it.subject_type === "run" ? onOpenRun(it.subject_id) : onOpenSecurity()
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                        >
+                          Inspect Incident <ExternalLink className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void runAction(it.id, async () => {
+                              await api.acknowledgeAttention(it.id);
+                              return `Acknowledged incident '${it.title}'.`;
+                            })
+                          }
+                          className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-45"
+                        >
+                          Acknowledge
+                        </button>
+                      </>
                     )}
                 </div>
               </div>

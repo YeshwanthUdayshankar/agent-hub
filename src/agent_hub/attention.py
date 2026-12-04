@@ -13,6 +13,8 @@ Everything else executes silently in the background.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +29,55 @@ from agent_hub.runner.worktree import get_worktree_diff
 _PRIORITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
+def _ack_path(cfg: HubConfig) -> Path:
+    return cfg.data_dir / "attention_ack.json"
+
+
+def load_acknowledged_ids(cfg: HubConfig) -> set[str]:
+    p = _ack_path(cfg)
+    if not p.is_file():
+        return set()
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return {str(x) for x in raw}
+    except Exception:
+        pass
+    return set()
+
+
+def acknowledge_attention_item(cfg: HubConfig, item_id: str) -> list[str]:
+    acked = load_acknowledged_ids(cfg)
+    acked.add(item_id.strip())
+    ordered = sorted(acked)[-500:]
+    p = _ack_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(ordered, indent=2), encoding="utf-8")
+    return ordered
+
+
+def _clean_prompt_excerpt(raw: str | None) -> str:
+    txt = (raw or "").strip()
+    if not txt:
+        return "Turn complete — send follow-up input or mark complete."
+    # If truncated mid-path or mid-sentence (e.g. "ub/runs/run_xxx/artifacts).\n\nNo specific task..."),
+    # advance cleanly to the next paragraph/sentence start.
+    m = re.match(r"^[a-z0-9._/\-]{2,}\)?[.:]?\s*\n+\s*(.+)$", txt, flags=re.DOTALL)
+    if m and len(m.group(1).strip()) >= 12:
+        txt = m.group(1).strip()
+    elif re.match(r"^[a-z0-9._/\-]+/[a-z0-9._/\-]+\)?\.\s+(.+)$", txt, flags=re.DOTALL):
+        txt = re.sub(r"^[a-z0-9._/\-]+/[a-z0-9._/\-]+\)?\.\s+", "", txt, count=1).strip()
+    txt = re.sub(r"\s+", " ", txt)
+    return txt[:240]
+
+
 async def build_attention_inbox(
     cfg: HubConfig,
     db: HubDatabase,
     orchestrator: RunOrchestrator,
 ) -> dict[str, Any]:
     """Build the prioritized human decision feed across Goals, Runs, Mandates, Worktrees & SARIF."""
+    acked_ids = load_acknowledged_ids(cfg)
     goals, runs, open_findings = await asyncio.gather(
         db.list_goals(limit=100),
         db.list_runs(limit=60),
@@ -91,6 +136,7 @@ async def build_attention_inbox(
                     )
 
     # 2. Runs: Awaiting Input, Mandate Violations, Canary Kills, and Ready Worktree Diffs
+    wt_candidates: list[tuple[Any, Any]] = []
     for r in runs:
         rdir = Path(r.log_path).parent if r.log_path else (cfg.runs_dir / r.id)
         mandate = load_mandate(rdir)
@@ -123,7 +169,7 @@ async def build_attention_inbox(
                     "kind": "run_input",
                     "priority": "medium",
                     "title": f"Agent Awaiting Reply: {r.asset_name}",
-                    "summary": (r.awaiting_input_prompt or "Turn complete — send follow-up input or mark complete.")[:240],
+                    "summary": _clean_prompt_excerpt(r.awaiting_input_prompt),
                     "created_at": r.started_at,
                     "subject_type": "run",
                     "subject_id": r.id,
@@ -161,13 +207,22 @@ async def build_attention_inbox(
             and r.worktree_path
             and Path(r.worktree_path).exists()
             and (compliance is None or compliance.compliant)
+            and len(wt_candidates) < 12
         ):
+            wt_candidates.append((r, mandate))
+
+    if wt_candidates:
+        async def _diff_one(run_obj: Any, m_obj: Any):
             try:
-                wt_diff = await asyncio.to_thread(
-                    get_worktree_diff, r.id, Path(r.worktree_path), r.worktree_branch
+                d = await asyncio.to_thread(
+                    get_worktree_diff, run_obj.id, Path(run_obj.worktree_path), run_obj.worktree_branch
                 )
+                return run_obj, m_obj, d
             except Exception:
-                wt_diff = None
+                return run_obj, m_obj, None
+
+        diff_results = await asyncio.gather(*(_diff_one(r, m) for r, m in wt_candidates))
+        for r, mandate, wt_diff in diff_results:
             if wt_diff is not None and len(wt_diff.files) > 0:
                 items.append(
                     {
@@ -266,6 +321,10 @@ async def build_attention_inbox(
             )
     except Exception:
         pass
+
+    # Filter out explicitly acknowledged historical incidents
+    if acked_ids:
+        items = [it for it in items if it["id"] not in acked_ids]
 
     # Sort by priority rank ascending, newest timestamp first within each priority
     items.sort(key=lambda it: it.get("created_at") or "", reverse=True)

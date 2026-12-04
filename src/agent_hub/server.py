@@ -217,11 +217,13 @@ def create_app(config: HubConfig) -> FastAPI:
 
     @app.get("/api/health", response_model=HealthStatus)
     async def get_health() -> HealthStatus:
-        runners = detect_coding_clis(config)
-        lf_ok = await check_langfuse_reachable(config.langfuse_base_url)
-        scheds = await db.list_schedules()
+        runners, lf_ok, scheds, svc = await asyncio.gather(
+            asyncio.to_thread(detect_coding_clis, config),
+            check_langfuse_reachable(config.langfuse_base_url),
+            db.list_schedules(),
+            asyncio.to_thread(get_service_status),
+        )
         active_schedules = sum(1 for s in scheds if s.enabled)
-        svc = get_service_status()
         return HealthStatus(
             status="ok",
             version=__version__,
