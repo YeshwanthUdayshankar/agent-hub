@@ -19,7 +19,7 @@ This document tracks what is **ready to ship today (v0.2.0)** versus what remain
 
 ## 2. Pending — Launch & Revenue Activation (v0.2.0 Go-Live)
 
-These are operational/publishing tasks to move from local readiness to public adoption and Indie Pro cash flow:
+See **[docs/LAUNCH_CHECKLIST.md](LAUNCH_CHECKLIST.md)** for the full step-by-step runbook to finish the remaining launch items:
 
 - [x] **PyPI Trusted Publishing & First Public Wheel:** Published `agent-hub-local==0.2.0` via OIDC Trusted Publishing on GitHub Actions (`https://pypi.org/project/agent-hub-local/` — `uvx agent-hub-local serve` live publicly).
 - [x] **GHCR Docker Image Publish:** Automated multi-stage image pushed to `ghcr.io/yeshwanthudayshankar/agent-hub:0.2.0`, `:0.2`, and `:latest` on tag `v0.2.0`.
