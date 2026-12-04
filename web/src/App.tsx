@@ -30,6 +30,7 @@ import {
   KeyRound,
   Download,
   Inbox,
+  Layers,
   Radio,
   Shield,
 } from "lucide-react";
@@ -75,14 +76,13 @@ type Section =
   | "security"
   | "graph"
   | "repos"
-  | "skills"
-  | "subagents"
-  | "engines"
-  | "instructions"
-  | "templates"
+  | "library"
+  | "bundles"
   | "schedules"
   | "runs"
   | "settings";
+
+type LibraryKindFilter = "all" | "skill" | "subagent" | "cli-engine" | "instruction";
 
 export function App() {
   const [section, setSection] = useState<Section>("dashboard");
@@ -114,7 +114,8 @@ export function App() {
   const [showRegisterCli, setShowRegisterCli] = useState(false);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
-  const [agentKindFilter, setAgentKindFilter] = useState<"all" | "subagent" | "cli-engine">("all");
+  const [libraryKindFilter, setLibraryKindFilter] = useState<LibraryKindFilter>("all");
+  const [bundleRepoOverrides, setBundleRepoOverrides] = useState<Record<string, string>>({});
   const [runStatusFilter, setRunStatusFilter] = useState<
     "all" | "active" | "awaiting_input" | "failed" | "succeeded"
   >("all");
@@ -202,11 +203,8 @@ export function App() {
         "security",
         "graph",
         "repos",
-        "skills",
-        "subagents",
-        "engines",
-        "instructions",
-        "templates",
+        "library",
+        "bundles",
         "schedules",
         "runs",
         "settings",
@@ -214,13 +212,22 @@ export function App() {
       const aliases: Record<string, Section> = {
         overview: "dashboard",
         attention: "inbox",
-        agents: "subagents",
+        skills: "library",
+        subagents: "library",
+        agents: "library",
+        engines: "library",
+        instructions: "library",
+        templates: "bundles",
         "mcp-guard": "router",
         subscriptions: "router",
       };
       const rawSec = parts[0] ? aliases[parts[0]] || parts[0] : "";
       if (parts[0] === "mcp-guard") setRouterTab("mcp_guard");
       else if (parts[0] === "subscriptions") setRouterTab("subscriptions");
+      if (parts[0] === "skills") setLibraryKindFilter("skill");
+      else if (parts[0] === "subagents" || parts[0] === "agents") setLibraryKindFilter("subagent");
+      else if (parts[0] === "engines") setLibraryKindFilter("cli-engine");
+      else if (parts[0] === "instructions") setLibraryKindFilter("instruction");
       if (rawSec && valid.includes(rawSec as Section)) {
         const sec = rawSec as Section;
         setSection(sec);
@@ -403,14 +410,7 @@ export function App() {
   }, [runs, runStatusFilter, query]);
 
   const filteredCatalogItems = useMemo(() => {
-    const kindMap: Partial<Record<Section, string>> = {
-      skills: "skill",
-      engines: "cli-engine",
-      instructions: "instruction",
-    };
-    const wantKind = kindMap[section];
-    const isAgentsTab = section === "subagents";
-    const isGroupableTab = section === "skills" || isAgentsTab;
+    const isGroupableTab = section === "library";
     const sourceGroups =
       isGroupableTab && groupDuplicates
         ? assetGroups
@@ -418,10 +418,7 @@ export function App() {
 
     return sourceGroups.filter((g) => {
       const a = g.canonical;
-      if (isAgentsTab) {
-        if (a.kind !== "subagent" && a.kind !== "cli-engine") return false;
-        if (agentKindFilter !== "all" && a.kind !== agentKindFilter) return false;
-      } else if (wantKind && a.kind !== wantKind) {
+      if (libraryKindFilter !== "all" && a.kind !== libraryKindFilter) {
         return false;
       }
       if (isGroupableTab && scopeFilter !== "all") {
@@ -439,7 +436,7 @@ export function App() {
       }
       return true;
     });
-  }, [assetGroups, assets, section, query, scopeFilter, groupDuplicates, agentKindFilter]);
+  }, [assetGroups, assets, section, query, scopeFilter, groupDuplicates, libraryKindFilter]);
 
   const selectedGroup = useMemo(() => {
     if (!selectedAssetId) return null;
@@ -471,6 +468,8 @@ export function App() {
     [repos, selectedRepoId]
   );
 
+  const totalLibraryCount = counts.skill + counts.subagent + counts["cli-engine"] + counts.instruction;
+
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
     { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
@@ -479,18 +478,14 @@ export function App() {
     { id: "security", label: "Security Lab", icon: Shield },
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
-    { id: "skills", label: "Skills", icon: Sparkles, count: counts.skill },
-    { id: "subagents", label: "Agents", icon: Bot, count: counts.subagent + counts["cli-engine"] },
-    { id: "engines", label: "CLI Engines", icon: Cpu, count: counts["cli-engine"] },
-    { id: "instructions", label: "Instructions", icon: FileText, count: counts.instruction },
-    { id: "templates", label: "Templates", icon: Bookmark, count: templates.length },
+    { id: "library", label: "Library", icon: Layers, count: totalLibraryCount },
+    { id: "bundles", label: "Agent Bundles", icon: Bookmark, count: templates.length },
     { id: "schedules", label: "Schedules", icon: Clock, count: schedules.filter((s) => s.enabled).length },
     { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
     { id: "settings", label: "Runners & Config", icon: Settings },
   ];
 
-  const isCatalogSection =
-    section === "skills" || section === "subagents" || section === "engines" || section === "instructions";
+  const isCatalogSection = section === "library";
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
@@ -640,16 +635,16 @@ export function App() {
               )}
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 {[
-                  { label: "Repositories", value: repos.length, icon: FolderGit2, color: "text-sky-400", target: "repos" as Section },
-                  { label: "Skills (SKILL.md)", value: counts.skill, icon: Sparkles, color: "text-amber-400", target: "skills" as Section },
-                  { label: "Agents", value: counts.subagent + counts["cli-engine"], icon: Bot, color: "text-violet-400", target: "subagents" as Section },
-                  { label: "CLI Engines", value: counts["cli-engine"], icon: Cpu, color: "text-emerald-400", target: "engines" as Section },
+                  { label: "Repositories", value: repos.length, icon: FolderGit2, color: "text-sky-400", onClick: () => setSection("repos") },
+                  { label: "Skills (SKILL.md)", value: counts.skill, icon: Sparkles, color: "text-amber-400", onClick: () => { setLibraryKindFilter("skill"); setSection("library"); } },
+                  { label: "Agents", value: counts.subagent + counts["cli-engine"], icon: Bot, color: "text-violet-400", onClick: () => { setLibraryKindFilter("subagent"); setSection("library"); } },
+                  { label: "CLI Engines", value: counts["cli-engine"], icon: Cpu, color: "text-emerald-400", onClick: () => { setLibraryKindFilter("cli-engine"); setSection("library"); } },
                 ].map((c) => {
                   const Icon = c.icon;
                   return (
                     <button
                       key={c.label}
-                      onClick={() => setSection(c.target)}
+                      onClick={c.onClick}
                       className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/50 p-4 text-left hover:border-slate-700 transition"
                     >
                       <div>
@@ -883,13 +878,8 @@ export function App() {
                 }}
                 onOpenAsset={(asset) => {
                   setSelectedAssetId(asset.id);
-                  const sectionMap: Record<AssetInfo["kind"], Section> = {
-                    skill: "skills",
-                    subagent: "subagents",
-                    "cli-engine": "engines",
-                    instruction: "instructions",
-                  };
-                  setSection(sectionMap[asset.kind]);
+                  setLibraryKindFilter(asset.kind);
+                  setSection("library");
                 }}
                 onRunAsset={(asset) => setRunModalCtx({ asset })}
                 onAttachAsset={(asset) => setAttachAsset(asset)}
@@ -1117,16 +1107,34 @@ export function App() {
             )
           ) : isCatalogSection ? (
             <div className="space-y-3">
-              {section === "engines" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/40 px-4 py-3">
-                  <div>
-                    <div className="text-xs font-semibold text-white">
-                      Local CLI Engines &amp; Registered CLI Tools
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Run any CLI directly (zero LLM cost) or toggle <strong>Run as Agent</strong> to wrap it with any available cloud or local model.
-                    </div>
+              {/* Unified Library Header & Category Filter Pills */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                    <Layers className="h-4 w-4 text-sky-400" />
+                    Unified Capability Library
                   </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Skills (<code className="font-mono">SKILL.md</code> SOPs), Subagents, CLI Engines, and Repo Instructions — composable inside{" "}
+                    <button
+                      type="button"
+                      onClick={() => setSection("bundles")}
+                      className="text-amber-300 hover:underline font-medium"
+                    >
+                      Agent Bundles
+                    </button>{" "}
+                    or any run.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTemplateModalCtx({})}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    New Agent Bundle
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShowRegisterCli(true)}
@@ -1136,85 +1144,72 @@ export function App() {
                     Register Local CLI
                   </button>
                 </div>
-              )}
-              {(section === "skills" || section === "subagents") && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {section === "subagents" && (
-                      <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                        {(
-                          [
-                            ["all", `All Agents (${counts.subagent + counts["cli-engine"]})`],
-                            ["subagent", `Subagents (${counts.subagent})`],
-                            ["cli-engine", `CLI Agents (${counts["cli-engine"]})`],
-                          ] as const
-                        ).map(([val, lbl]) => (
-                          <button
-                            key={val}
-                            onClick={() => setAgentKindFilter(val)}
-                            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                              agentKindFilter === val
-                                ? "bg-violet-500/20 text-violet-200"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                      {(["all", "repo", "workspace", "global"] as const).map((sc) => (
-                        <button
-                          key={sc}
-                          onClick={() => setScopeFilter(sc)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition ${
-                            scopeFilter === sc
-                              ? "bg-sky-500/20 text-sky-200"
-                              : "text-slate-400 hover:text-slate-200"
-                          }`}
-                        >
-                          {sc === "all" ? "All Scopes" : sc}
-                        </button>
-                      ))}
-                    </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                    {(
+                      [
+                        ["all", `All (${totalLibraryCount})`],
+                        ["skill", `Skills (${counts.skill})`],
+                        ["subagent", `Subagents (${counts.subagent})`],
+                        ["cli-engine", `CLI Engines (${counts["cli-engine"]})`],
+                        ["instruction", `Instructions (${counts.instruction})`],
+                      ] as const
+                    ).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        onClick={() => setLibraryKindFilter(val)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                          libraryKindFilter === val
+                            ? "bg-violet-500/20 text-violet-200"
+                            : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
                   </div>
-                  <div className="flex items-center gap-2">
-                    {section === "subagents" && (
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                    {(["all", "repo", "workspace", "global"] as const).map((sc) => (
                       <button
-                        type="button"
-                        onClick={() => setShowRegisterCli(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Register Local CLI
-                      </button>
-                    )}
-                    <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                      <button
-                        onClick={() => setGroupDuplicates(true)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                          groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                        key={sc}
+                        onClick={() => setScopeFilter(sc)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize transition ${
+                          scopeFilter === sc
+                            ? "bg-sky-500/20 text-sky-200"
+                            : "text-slate-400 hover:text-slate-200"
                         }`}
                       >
-                        Grouped (Canonical)
+                        {sc === "all" ? "All Scopes" : sc}
                       </button>
-                      <button
-                        onClick={() => setGroupDuplicates(false)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                          !groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
-                        }`}
-                      >
-                        All Instances (
-                        {section === "skills"
-                          ? assets.filter((a) => a.kind === "skill").length
-                          : assets.filter((a) => a.kind === "subagent" || a.kind === "cli-engine").length}
-                        )
-                      </button>
-                    </div>
+                    ))}
                   </div>
                 </div>
-              )}
+                <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                  <button
+                    onClick={() => setGroupDuplicates(true)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                      groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Grouped (Canonical)
+                  </button>
+                  <button
+                    onClick={() => setGroupDuplicates(false)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                      !groupDuplicates ? "bg-sky-500/20 text-sky-200" : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    All Instances (
+                    {libraryKindFilter === "all"
+                      ? assets.length
+                      : assets.filter((a) => a.kind === libraryKindFilter).length}
+                    )
+                  </button>
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
               {/* Asset List */}
@@ -1239,14 +1234,24 @@ export function App() {
                       </div>
                       <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{a.description || a.path}</p>
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        {section === "subagents" && a.kind === "cli-engine" && (
-                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
-                            CLI Agent
+                        {a.kind === "skill" && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            Skill
                           </span>
                         )}
-                        {section === "subagents" && a.kind === "subagent" && (
+                        {a.kind === "cli-engine" && (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-300">
+                            CLI Engine
+                          </span>
+                        )}
+                        {a.kind === "subagent" && (
                           <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
                             Subagent
+                          </span>
+                        )}
+                        {a.kind === "instruction" && (
+                          <span className="rounded bg-slate-700/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            Instruction
                           </span>
                         )}
                         {Boolean(a.metadata?.auto_detected) && (
@@ -1448,20 +1453,20 @@ export function App() {
               </div>
               </div>
             </div>
-          ) : section === "templates" ? (
+          ) : section === "bundles" ? (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold text-white">Run Templates</h2>
+                  <h2 className="text-base font-bold text-white">Agent Bundles (Composable Presets)</h2>
                   <p className="text-xs text-slate-400">
-                    Reusable presets combining an engine, skill, or subagent with preset parameters &amp; target repository — run anytime or bind to a cron schedule
+                    Combine an Agent Brain + 1..N Skills + Sandbox Profile + Immutable Execution Mandate into a 1-click reusable profile or cron schedule
                   </p>
                 </div>
                 <button
                   onClick={() => setTemplateModalCtx({})}
                   className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
                 >
-                  <Plus className="h-3.5 w-3.5" /> New Template
+                  <Plus className="h-3.5 w-3.5" /> New Agent Bundle
                 </button>
               </div>
 
@@ -1470,24 +1475,40 @@ export function App() {
                   const repo = repos.find((r) => r.id === t.target_repo_id);
                   const asset = assets.find((a) => a.id === t.asset_id);
                   const linkedSchedules = schedules.filter((s) => s.template_id === t.id).length;
+                  const attachedSkills = (t.ephemeral_asset_ids || [])
+                    .map((id) => assets.find((a) => a.id === id))
+                    .filter((x): x is AssetInfo => Boolean(x));
                   const paramEntries = Object.entries(t.inputs || {}).filter(
                     ([, v]) => v !== "" && v !== null && v !== undefined
                   );
+                  const selectedOverrideRepo = bundleRepoOverrides[t.id] ?? t.target_repo_id ?? repos[0]?.id ?? "";
+                  const mandateBadge = t.mandate
+                    ? t.mandate.allow_edits === false
+                      ? "Kernel RO (--ro-bind)"
+                      : t.mandate.allowed_write_globs && t.mandate.allowed_write_globs.length > 0
+                      ? `Writes: ${t.mandate.allowed_write_globs.join(", ")}`
+                      : "Scoped Mandate"
+                    : null;
                   return (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
+                      className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/50 px-4 py-3.5"
                     >
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <Bookmark className="h-3.5 w-3.5 text-amber-400" />
                           <span className="text-sm font-semibold text-white">{t.name}</span>
-                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-                            {t.adapter}
+                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                            {t.brain_id || (t.runner_cli ? `cli:${t.runner_cli}` : t.adapter)}
                           </span>
-                          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-violet-300">
-                            {t.isolation_mode || "default"}
+                          <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
+                            {t.security_profile || "safe_sandbox"}
                           </span>
+                          {mandateBadge && (
+                            <span className="rounded bg-violet-500/15 border border-violet-500/30 px-2 py-0.5 font-mono text-[10px] text-violet-200">
+                              {mandateBadge}
+                            </span>
+                          )}
                           {linkedSchedules > 0 && (
                             <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
                               {linkedSchedules} schedule{linkedSchedules > 1 ? "s" : ""}
@@ -1495,10 +1516,29 @@ export function App() {
                           )}
                         </div>
                         {t.description && <p className="text-xs text-slate-400">{t.description}</p>}
-                        <div className="text-xs text-slate-400">
-                          Action: <strong className="text-slate-200">{asset?.name || t.adapter}</strong> ·
-                          Repo: <strong className="text-slate-200">{repo?.name || t.target_path || "—"}</strong>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          {asset && (
+                            <span>
+                              Engine/Asset: <strong className="text-slate-200">{asset.name}</strong> ·
+                            </span>
+                          )}
+                          <span>
+                            Default Repo: <strong className="text-slate-200">{repo?.name || t.target_path || "Any"}</strong>
+                          </span>
                         </div>
+                        {attachedSkills.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <span className="text-[10px] text-slate-500">Composed Skills:</span>
+                            {attachedSkills.map((sk) => (
+                              <span
+                                key={sk.id}
+                                className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-200"
+                              >
+                                {sk.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {paramEntries.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 pt-0.5">
                             {paramEntries.map(([k, v]) => (
@@ -1513,17 +1553,35 @@ export function App() {
                         )}
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+                        {repos.length > 0 && (
+                          <select
+                            aria-label={`Target repo for ${t.name}`}
+                            value={selectedOverrideRepo}
+                            onChange={(e) =>
+                              setBundleRepoOverrides((prev) => ({ ...prev, [t.id]: e.target.value }))
+                            }
+                            className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                          >
+                            {repos.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <button
                           onClick={async () => {
-                            const run = await api.runTemplate(t.id);
+                            const run = await api.runTemplate(t.id, {
+                              target_repo_id: selectedOverrideRepo || undefined,
+                            });
                             await refreshAll();
                             setSection("runs");
                             setSelectedRunId(run.id);
                           }}
                           className="flex items-center gap-1 rounded-lg bg-emerald-600/90 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
                         >
-                          <Play className="h-3 w-3" /> Run Now
+                          <Play className="h-3 w-3" /> Run Bundle
                         </button>
                         <button
                           onClick={() => setScheduleModalCtx({ template: t })}
@@ -1534,7 +1592,7 @@ export function App() {
                         <button
                           onClick={() => setTemplateModalCtx({ editing: t })}
                           className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
-                          title="Edit template"
+                          title="Edit bundle"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -1544,7 +1602,7 @@ export function App() {
                             await refreshAll();
                           }}
                           className="rounded-lg border border-rose-900/70 p-1.5 text-rose-400 hover:bg-rose-950"
-                          title="Delete template"
+                          title="Delete bundle"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1554,7 +1612,7 @@ export function App() {
                 })}
                 {templates.length === 0 && (
                   <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center text-xs text-slate-500">
-                    No templates saved yet. Click <strong>New Template</strong> here—or use <strong>Save as Template</strong> inside <strong>Run Anything</strong>.
+                    No Agent Bundles saved yet. Click <strong>New Agent Bundle</strong> above (with 1-click starter presets)—or use <strong>Save as Template</strong> inside <strong>Run Anything</strong>.
                   </div>
                 )}
               </div>
@@ -2180,7 +2238,8 @@ export function App() {
             setShowRegisterCli(false);
             void refreshAll();
             if (asset) {
-              setSection("engines");
+              setLibraryKindFilter(asset.kind);
+              setSection("library");
               setSelectedAssetId(asset.id);
             }
           }}
@@ -2217,6 +2276,7 @@ export function App() {
           repos={repos}
           assets={canonicalAssets}
           runners={health?.runners || []}
+          brains={brains}
           envProfiles={envProfiles}
           onClose={() => setTemplateModalCtx(null)}
           onSaved={() => void refreshAll()}

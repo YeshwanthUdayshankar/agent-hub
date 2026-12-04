@@ -398,8 +398,9 @@ class TemplateCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = ""
     asset_id: str | None = None
-    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    adapter: Literal["cli-engine", "coding-cli", "cli-agent"] = "coding-cli"
     runner_cli: str | None = None
+    brain_id: str | None = None
     target_repo_id: str | None = None
     target_path: str | None = None
     prompt: str = ""
@@ -410,14 +411,18 @@ class TemplateCreateRequest(BaseModel):
     env_profile: str | None = None
     load_target_dotenv: bool = False
     auto_approve: bool = False
+    security_profile: SecurityProfile = "safe_sandbox"
+    sandbox_backend: SandboxBackendPreference = "auto"
+    mandate: dict[str, Any] | None = None
 
 
 class TemplateUpdateRequest(BaseModel):
     name: str | None = None
     description: str | None = None
     asset_id: str | None = None
-    adapter: Literal["cli-engine", "coding-cli"] | None = None
+    adapter: Literal["cli-engine", "coding-cli", "cli-agent"] | None = None
     runner_cli: str | None = None
+    brain_id: str | None = None
     target_repo_id: str | None = None
     target_path: str | None = None
     prompt: str | None = None
@@ -428,6 +433,9 @@ class TemplateUpdateRequest(BaseModel):
     env_profile: str | None = None
     load_target_dotenv: bool | None = None
     auto_approve: bool | None = None
+    security_profile: SecurityProfile | None = None
+    sandbox_backend: SandboxBackendPreference | None = None
+    mandate: dict[str, Any] | None = None
 
 
 class TemplateRecord(BaseModel):
@@ -435,8 +443,9 @@ class TemplateRecord(BaseModel):
     name: str
     description: str = ""
     asset_id: str | None = None
-    adapter: Literal["cli-engine", "coding-cli"] = "coding-cli"
+    adapter: Literal["cli-engine", "coding-cli", "cli-agent"] = "coding-cli"
     runner_cli: str | None = None
+    brain_id: str | None = None
     target_repo_id: str | None = None
     target_path: str | None = None
     prompt: str = ""
@@ -447,6 +456,9 @@ class TemplateRecord(BaseModel):
     env_profile: str | None = None
     load_target_dotenv: bool = False
     auto_approve: bool = False
+    security_profile: SecurityProfile = "safe_sandbox"
+    sandbox_backend: SandboxBackendPreference = "auto"
+    mandate: dict[str, Any] | None = None
     created_at: str
     updated_at: str
 
@@ -454,6 +466,7 @@ class TemplateRecord(BaseModel):
 class TemplateRunRequest(BaseModel):
     target_repo_id: str | None = None
     target_path: str | None = None
+    prompt_override: str | None = None
     inputs_override: dict[str, Any] = Field(default_factory=dict)
     exec_mode: ExecMode | None = None
 

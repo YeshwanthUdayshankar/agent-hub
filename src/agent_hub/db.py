@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS templates (
   asset_id TEXT,
   adapter TEXT NOT NULL,
   runner_cli TEXT,
+  brain_id TEXT,
   target_repo_id TEXT,
   target_path TEXT,
   prompt TEXT NOT NULL DEFAULT '',
@@ -146,6 +147,9 @@ CREATE TABLE IF NOT EXISTS templates (
   env_profile TEXT,
   load_target_dotenv INTEGER NOT NULL DEFAULT 0,
   auto_approve INTEGER NOT NULL DEFAULT 0,
+  security_profile TEXT NOT NULL DEFAULT 'safe_sandbox',
+  sandbox_backend TEXT NOT NULL DEFAULT 'auto',
+  mandate_json TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -421,6 +425,16 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
             ("goal_intents", "verification_notes", "TEXT NOT NULL DEFAULT ''"),
             ("goal_intents", "claimed_at", "TEXT"),
             ("goal_intents", "lease_expires_at", "TEXT"),
+        ],
+    ),
+    (
+        4,
+        "template_agent_bundles_brain_sandbox_mandate",
+        [
+            ("templates", "brain_id", "TEXT"),
+            ("templates", "security_profile", "TEXT NOT NULL DEFAULT 'safe_sandbox'"),
+            ("templates", "sandbox_backend", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("templates", "mandate_json", "TEXT"),
         ],
     ),
 ]
@@ -1027,6 +1041,14 @@ class HubDatabase:
         await self.conn.commit()
 
     def _row_to_template(self, r: aiosqlite.Row) -> TemplateRecord:
+        keys = set(r.keys())
+        raw_mandate = r["mandate_json"] if "mandate_json" in keys else None
+        mandate_obj = None
+        if raw_mandate:
+            try:
+                mandate_obj = json.loads(raw_mandate)
+            except Exception:
+                mandate_obj = None
         return TemplateRecord(
             id=r["id"],
             name=r["name"],
@@ -1034,6 +1056,7 @@ class HubDatabase:
             asset_id=r["asset_id"],
             adapter=r["adapter"],
             runner_cli=r["runner_cli"],
+            brain_id=r["brain_id"] if "brain_id" in keys else None,
             target_repo_id=r["target_repo_id"],
             target_path=r["target_path"],
             prompt=r["prompt"],
@@ -1044,6 +1067,9 @@ class HubDatabase:
             env_profile=r["env_profile"],
             load_target_dotenv=bool(r["load_target_dotenv"]),
             auto_approve=bool(r["auto_approve"]),
+            security_profile=(r["security_profile"] if "security_profile" in keys and r["security_profile"] else "safe_sandbox"),
+            sandbox_backend=(r["sandbox_backend"] if "sandbox_backend" in keys and r["sandbox_backend"] else "auto"),
+            mandate=mandate_obj,
             created_at=r["created_at"],
             updated_at=r["updated_at"],
         )
@@ -1052,11 +1078,12 @@ class HubDatabase:
         await self.conn.execute(
             """
             INSERT INTO templates (
-              id, name, description, asset_id, adapter, runner_cli,
+              id, name, description, asset_id, adapter, runner_cli, brain_id,
               target_repo_id, target_path, prompt, inputs_json, ephemeral_asset_ids_json,
               isolation_mode, exec_mode, env_profile, load_target_dotenv, auto_approve,
+              security_profile, sandbox_backend, mandate_json,
               created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 tpl.id,
@@ -1065,6 +1092,7 @@ class HubDatabase:
                 tpl.asset_id,
                 tpl.adapter,
                 tpl.runner_cli,
+                tpl.brain_id,
                 tpl.target_repo_id,
                 tpl.target_path,
                 tpl.prompt,
@@ -1075,6 +1103,9 @@ class HubDatabase:
                 tpl.env_profile,
                 int(tpl.load_target_dotenv),
                 int(tpl.auto_approve),
+                tpl.security_profile,
+                tpl.sandbox_backend,
+                json.dumps(tpl.mandate) if tpl.mandate is not None else None,
                 tpl.created_at,
                 tpl.updated_at,
             ),
@@ -1098,6 +1129,7 @@ class HubDatabase:
             "asset_id": "asset_id",
             "adapter": "adapter",
             "runner_cli": "runner_cli",
+            "brain_id": "brain_id",
             "target_repo_id": "target_repo_id",
             "target_path": "target_path",
             "prompt": "prompt",
@@ -1108,6 +1140,9 @@ class HubDatabase:
             "env_profile": "env_profile",
             "load_target_dotenv": "load_target_dotenv",
             "auto_approve": "auto_approve",
+            "security_profile": "security_profile",
+            "sandbox_backend": "sandbox_backend",
+            "mandate": "mandate_json",
             "updated_at": "updated_at",
         }
         updates: list[str] = []
@@ -1118,6 +1153,8 @@ class HubDatabase:
             col = col_map[key]
             if key in ("inputs", "ephemeral_asset_ids"):
                 val = json.dumps(val)
+            elif key == "mandate":
+                val = json.dumps(val) if val is not None else None
             elif key in ("load_target_dotenv", "auto_approve"):
                 val = int(bool(val))
             updates.append(f"{col} = ?")

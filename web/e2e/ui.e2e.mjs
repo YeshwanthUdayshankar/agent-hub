@@ -386,8 +386,9 @@ engines:
     await page.getByRole("button", { name: /Back to all repositories/i }).click();
     console.log("✓ Flow 2: Repositories grid and repo detail view verified");
 
-    // 3. Skills Catalog + Inline Edit + Save
-    await page.locator("aside").getByRole("button", { name: /^Skills/i }).click();
+    // 3. Unified Library (Skills filter) + Inline Edit + Save
+    await page.locator("aside").getByRole("button", { name: /^Library/i }).click();
+    await page.getByRole("button", { name: /^Skills \(/i }).click();
     await page.getByRole("button", { name: /sec-audit/i }).first().click();
     await page.getByText("Definition Content").waitFor();
     await page.getByRole("button", { name: "Edit" }).click();
@@ -417,21 +418,23 @@ engines:
     );
     console.log("✓ Flow 4: Cross-repo Copy/Pin attach verified on disk & UI");
 
-    // 5. Agents (Subagents + CLI Engines unified), Instructions & Search
-    await page.locator("aside").getByRole("button", { name: /^Agents/i }).click();
+    // 5. Unified Library (Subagents, CLI Engines, Instructions & Search)
+    await page.locator("aside").getByRole("button", { name: /^Library/i }).click();
+    await page.getByRole("button", { name: /^Subagents \(/i }).click();
     await page.getByRole("button", { name: /code-reviewer/i }).first().click();
     await page.locator("pre").getByText("Inspect diffs carefully.").waitFor();
-    // Verify CLI engines also show up under Agents with CLI Agent badge + Run as Agent button
+    // Switch to CLI Engines filter pill & verify Run as Agent button
+    await page.getByRole("button", { name: /^CLI Engines \(/i }).click();
     await page.getByRole("button", { name: /Demo Mutate Engine/i }).first().click();
     await page.getByRole("button", { name: /Run as Agent/i }).waitFor();
-    await page.locator("aside").getByRole("button", { name: /Instructions/i }).click();
+    await page.getByRole("button", { name: /^Instructions \(/i }).click();
     await page.getByRole("button", { name: /AGENTS\.md/i }).first().click();
     await page.locator("pre").getByText("Always run pytest before merging.").waitFor();
     const searchInput = page.getByPlaceholder("Search repos, skills, subagents, CLI engines...");
     await searchInput.fill("no-such-item-xyz");
     await page.getByText("No matching items found.").waitFor();
     await searchInput.fill("");
-    console.log("✓ Flow 5: Agents (Subagents + CLI Engines), Instructions, and global search verified");
+    console.log("✓ Flow 5: Unified Library (Skills, Subagents, CLI Engines, Instructions) & global search verified");
 
     // 6. Bootstrap New Repo Wizard
     await page.getByRole("button", { name: /New Repo/i }).click();
@@ -525,10 +528,10 @@ engines:
     await snap("11-pty-terminal.png");
     console.log("✓ Flow 8: Interactive xterm.js PTY keyboard input & completion verified");
 
-    // 9. Run Templates + Scheduling a Template
-    await page.locator("aside").getByRole("button", { name: /Templates/i }).click();
-    await page.getByRole("button", { name: /New Template/i }).click();
-    await page.getByText("Create Run Template").waitFor();
+    // 9. Composable Agent Bundles + Scheduling a Bundle
+    await page.locator("aside").getByRole("button", { name: /Agent Bundles/i }).click();
+    await page.getByRole("button", { name: /New Agent Bundle/i }).click();
+    await page.getByText("Create Agent Bundle").waitFor();
     await page.getByPlaceholder("VulnBox Deep Scan (simplify)").fill("Beta Deep Mutate Preset");
     const tplSelects = page.locator("select");
     const tplEngineOpt = await tplSelects
@@ -541,7 +544,7 @@ engines:
       .locator("option", { hasText: "beta-app" })
       .getAttribute("value");
     await tplSelects.nth(1).selectOption(tplRepoOpt);
-    await page.getByRole("button", { name: "Save Template" }).click();
+    await page.getByRole("button", { name: "Save Bundle" }).click();
     await page.getByText("Beta Deep Mutate Preset").waitFor();
     await page.getByRole("button", { name: /Schedule\.\.\./i }).first().click();
     await page.getByText("Create Scheduled Action").waitFor();
@@ -677,7 +680,7 @@ engines:
     console.log("✓ Flow 15: Safe Sandbox security scorecard, OS Interactions & Data Shared provenance UI verified");
 
     // 16. Register Local CLI Tool + Run Any CLI as an Agent (Goal-Driven Mode)
-    await page.locator("aside").getByRole("button", { name: /CLI Engines/i }).click();
+    await page.locator("aside").getByRole("button", { name: /^Library/i }).click();
     await page.getByRole("button", { name: /Register Local CLI/i }).click();
     await page.getByText("Register Local CLI Tool").waitFor();
     await page.getByPlaceholder(/e\.g\. ruff, pytest/i).fill("/usr/bin/python3");
@@ -766,10 +769,11 @@ engines:
     await page.getByRole("button", { name: /Approve & Install/i }).click();
     await page.getByText(/Installed and registered requested capability/i).waitFor({ timeout: 15000 });
     await page.locator("span", { hasText: /^installed$/ }).first().waitFor({ timeout: 10000 });
-    // Verify newly installed Web Search Agent now appears under the Agents tab!
-    await page.locator("aside").getByRole("button", { name: /^Agents/i }).click();
+    // Verify newly installed Web Search Agent now appears under the Unified Library tab!
+    await page.locator("aside").getByRole("button", { name: /^Library/i }).click();
+    await page.getByRole("button", { name: /^All \(/i }).click();
     await page.getByText("Web Search Agent").first().waitFor({ timeout: 10000 });
-    console.log("✓ Flow 18: Missing Agent Install Permission Gate (Web Search Agent -> Approve & Install -> Live in Agents tab) verified");
+    console.log("✓ Flow 18: Missing Agent Install Permission Gate (Web Search Agent -> Approve & Install -> Live in Library) verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);

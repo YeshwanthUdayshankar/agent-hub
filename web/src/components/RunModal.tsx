@@ -186,6 +186,7 @@ export function RunModal({
     setSelectedAssetId(tpl.asset_id || "");
     if (tpl.target_repo_id) setTargetRepoId(tpl.target_repo_id);
     if (tpl.runner_cli) setRunnerCli(tpl.runner_cli);
+    if (tpl.brain_id) setBrainId(tpl.brain_id);
     setPrompt(tpl.prompt || "");
     setInputs({ ...(tpl.inputs || {}) });
     setEphemeralIds(tpl.ephemeral_asset_ids || []);
@@ -194,20 +195,63 @@ export function RunModal({
     setEnvProfile(tpl.env_profile || "");
     setLoadTargetDotenv(Boolean(tpl.load_target_dotenv));
     setAutoApprove(Boolean(tpl.auto_approve));
+    if (tpl.security_profile) setSecurityProfile(tpl.security_profile);
+    if (tpl.sandbox_backend) setSandboxBackend(tpl.sandbox_backend);
+    if (tpl.mandate) {
+      setMandateReadOnly(tpl.mandate.allow_edits === false);
+      setMandateAllowedGlobs((tpl.mandate.allowed_write_globs || []).join(", "));
+      setMandateDeniedGlobs((tpl.mandate.denied_write_globs || []).join(", "));
+      setMandateMaxDuration(
+        tpl.mandate.max_duration_seconds ? String(tpl.mandate.max_duration_seconds) : ""
+      );
+    }
   };
 
   const handleSaveAsTemplate = async () => {
     if (!templateName.trim()) {
-      setError("Enter a name to save this configuration as a template.");
+      setError("Enter a name to save this configuration as an Agent Bundle.");
       return;
     }
     setError(null);
+    const parsedAllowGlobs = mandateAllowedGlobs
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedDenyGlobs = mandateDeniedGlobs
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const maxDurNum = mandateMaxDuration.trim() ? Number(mandateMaxDuration.trim()) : null;
+    const hasMandate =
+      mandateReadOnly ||
+      parsedAllowGlobs.length > 0 ||
+      parsedDenyGlobs.length > 0 ||
+      (maxDurNum !== null && !Number.isNaN(maxDurNum) && maxDurNum > 0);
+    const mandatePayload = hasMandate
+      ? {
+          title: `${templateName.trim()} Mandate`,
+          allow_edits: !mandateReadOnly,
+          allowed_write_globs: mandateReadOnly ? [] : parsedAllowGlobs,
+          denied_write_globs: parsedDenyGlobs,
+          max_duration_seconds:
+            maxDurNum !== null && !Number.isNaN(maxDurNum) && maxDurNum > 0 ? Math.round(maxDurNum) : null,
+          security_profile: securityProfile,
+        }
+      : null;
+
+    const effAdapter: "cli-engine" | "coding-cli" | "cli-agent" = isCliAsAgent
+      ? "cli-agent"
+      : isCliEngine
+      ? "cli-engine"
+      : "coding-cli";
+
     try {
       const saved = await api.createTemplate({
         name: templateName.trim(),
-        asset_id: selectedAssetId || null,
-        adapter: isCliEngine ? "cli-engine" : "coding-cli",
-        runner_cli: isCliEngine ? null : runnerCli,
+        asset_id: selectedAssetId && selectedAssetId !== "__custom_cli__" ? selectedAssetId : null,
+        adapter: effAdapter,
+        runner_cli: isCliEngine || isCliAsAgent ? null : runnerCli,
+        brain_id: isCliAsAgent ? (brainId === "auto" ? null : brainId) : `cli:${runnerCli}`,
         target_repo_id: targetRepoId || null,
         prompt,
         inputs: isCliEngine ? inputs : {},
@@ -217,10 +261,13 @@ export function RunModal({
         env_profile: envProfile || null,
         load_target_dotenv: loadTargetDotenv,
         auto_approve: isCliEngine ? false : autoApprove,
+        security_profile: securityProfile,
+        sandbox_backend: sandboxBackend,
+        mandate: mandatePayload,
       });
       setSavingTemplate(false);
       setTemplateName("");
-      setTemplateSavedNotice(`Saved template “${saved.name}” — now available in Templates & Schedules.`);
+      setTemplateSavedNotice(`Saved Agent Bundle “${saved.name}” — now available in Agent Bundles & Schedules.`);
       onTemplateSaved?.(saved);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

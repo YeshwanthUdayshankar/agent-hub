@@ -158,8 +158,9 @@ export const api = {
     name: string;
     description?: string;
     asset_id?: string | null;
-    adapter: "cli-engine" | "coding-cli";
+    adapter: "cli-engine" | "coding-cli" | "cli-agent";
     runner_cli?: string | null;
+    brain_id?: string | null;
     target_repo_id?: string | null;
     prompt?: string;
     inputs?: Record<string, unknown>;
@@ -169,6 +170,9 @@ export const api = {
     env_profile?: string | null;
     load_target_dotenv?: boolean;
     auto_approve?: boolean;
+    security_profile?: SecurityProfile;
+    sandbox_backend?: import("./types").SandboxBackendPreference;
+    mandate?: Record<string, unknown> | null;
   }) =>
     request<TemplateRecord>("/api/templates", {
       method: "POST",
@@ -181,7 +185,10 @@ export const api = {
     }),
   deleteTemplate: (id: string) =>
     request<{ deleted: string }>(`/api/templates/${id}`, { method: "DELETE" }),
-  runTemplate: (id: string, override?: { target_repo_id?: string; exec_mode?: ExecMode }) =>
+  runTemplate: (
+    id: string,
+    override?: { target_repo_id?: string; prompt_override?: string; exec_mode?: ExecMode }
+  ) =>
     request<RunRecord>(`/api/templates/${id}/run`, {
       method: "POST",
       body: JSON.stringify(override || {}),

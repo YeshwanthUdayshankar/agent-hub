@@ -1589,5 +1589,83 @@ async def test_level3_event_router_noise_filtering_mandate_tickets_and_pass_thro
             assert disp.json()["goal"]["allow_edits"] is False
 
 
+@pytest.mark.asyncio
+async def test_composable_agent_bundle_persists_brain_skills_and_mandate(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    repo = ws / "bundle-repo"
+    (repo / ".agents" / "skills" / "sec-check").mkdir(parents=True)
+    (repo / ".agents" / "skills" / "sec-check" / "SKILL.md").write_text(
+        "---\nname: sec-check\ndescription: Security checklist skill.\n---\n# Checklist\nCheck secrets.\n",
+        encoding="utf-8",
+    )
+    (repo / "README.md").write_text("# Bundle Repo\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-b", "main", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    cfg = load_config(
+        roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            sess = (await client.get("/api/session")).json()
+            hdr = {"X-Agent-Hub-Token": sess["csrf_token"]}
+
+            repos = (await client.get("/api/repos")).json()
+            skills = (await client.get("/api/assets?kind=skill")).json()
+            assert len(skills) == 1
+
+            created = await client.post(
+                "/api/templates",
+                json={
+                    "name": "Read-Only Security Auditor Bundle",
+                    "description": "Ollama + sec-check + Kernel RO Mandate",
+                    "adapter": "cli-agent",
+                    "brain_id": "api:ollama",
+                    "target_repo_id": repos[0]["id"],
+                    "prompt": "Audit this repository read-only.",
+                    "ephemeral_asset_ids": [skills[0]["id"]],
+                    "isolation_mode": "worktree",
+                    "security_profile": "safe_sandbox",
+                    "sandbox_backend": "auto",
+                    "mandate": {
+                        "title": "RO Auditor Mandate",
+                        "allow_edits": False,
+                        "denied_write_globs": [".github/**", "**/.env*"],
+                        "max_duration_seconds": 180,
+                    },
+                },
+                headers=hdr,
+            )
+            assert created.status_code == 200, created.text
+            b = created.json()
+            assert b["brain_id"] == "api:ollama"
+            assert b["ephemeral_asset_ids"] == [skills[0]["id"]]
+            assert b["security_profile"] == "safe_sandbox"
+            assert b["mandate"]["allow_edits"] is False
+            assert b["mandate"]["max_duration_seconds"] == 180
+
+            # Verify round-trip persistence via GET /api/templates
+            fetched = (await client.get(f"/api/templates/{b['id']}")).json()
+            assert fetched["brain_id"] == "api:ollama"
+            assert fetched["mandate"]["allow_edits"] is False
+            assert fetched["ephemeral_asset_ids"] == [skills[0]["id"]]
+
+            # Verify PUT /api/templates/{id} updates mandate & skills
+            upd = await client.put(
+                f"/api/templates/{b['id']}",
+                json={"mandate": {"allow_edits": True, "allowed_write_globs": ["src/**"]}},
+                headers=hdr,
+            )
+            assert upd.status_code == 200, upd.text
+            assert upd.json()["mandate"]["allowed_write_globs"] == ["src/**"]
+
+
+
 
 

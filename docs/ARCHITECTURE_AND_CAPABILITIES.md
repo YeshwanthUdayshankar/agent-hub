@@ -13,7 +13,7 @@ flowchart TB
         GoalsUI["Goals (Plan -> Gate -> Execute -> Report -> PR)"]
         SecUI["Security Lab (Quarantine / A/B Arena / SARIF Hub / Arsenal)"]
         RunsUI["Runs (Activity / Raw / PTY / OS Audit / Data Shared / Diff)"]
-        AssetsUI["Repos / Skills / Agents / Engines / Map"]
+        AssetsUI["Repos / Unified Library / Agent Bundles / Map"]
         SettingsUI["Runners & Config (Env / Budget / License / Policy)"]
     end
 
@@ -52,7 +52,7 @@ flowchart TB
 
 | Module | File | Responsibility |
 |---|---|---|
-| **Config & Persistence** | `src/agent_hub/config.py`, `src/agent_hub/db.py` | Multi-root YAML config, `monthly_usd_budget`, SQLite with versioned `schema_migrations`, rebuildable asset index, durable run/goal/knowledge tables. |
+| **Config, Persistence & Agent Bundles** | `src/agent_hub/config.py`, `src/agent_hub/db.py`, `src/agent_hub/routers/automation.py` | Multi-root YAML config, `monthly_usd_budget`, SQLite with versioned `schema_migrations` (v4), rebuildable asset index, durable run/goal/knowledge tables, and composable **Agent Bundles** (`POST/PUT /api/templates`, `POST /api/templates/{id}/run`) persisting Agent Brain (`brain_id`/`runner_cli`) + 1..N Skills (`ephemeral_asset_ids`) + Sandbox Profile + Immutable Execution Mandate. |
 | **Multi-Format Scanner & Linker** | `src/agent_hub/scanner.py`, `src/agent_hub/linker.py` | Auto-discovers Git repos, `SKILL.md`, Markdown subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, and CLI engines; symlink/copy/ephemeral cross-repo attach with SHA-256 drift detection and repo bootstrapping. |
 | **Unified LLM Client & ModelPool** | `src/agent_hub/runner/llm_client.py`, `src/agent_hub/runner/providers.py` | Zero-dependency stdlib OpenAI-compatible/Anthropic/Gemini client; detects local Ollama, cloud APIs, and coding CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`); automatic 429/quota cooldown & failover. |
 | **Goal Orchestrator (ARTEX)** | `src/agent_hub/runner/goal_orchestrator.py`, `src/agent_hub/runner/goal_planner.py` | Zero-tool Strategist Planner generating minimal reviewable Intent DAGs, human permission gates, selective wake-ups, read-only worktree skipping, `verify_intent_outcome` Verifier, `trust="untrusted"` fact tagging, immutable checkpoints (`state.json`, `execution_plan.md`), Phase `N → N+1` continuation/forking, durable auto-resume, and Workspace Knowledge Store. |

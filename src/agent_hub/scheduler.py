@@ -231,10 +231,29 @@ class ScheduleRunner:
             raise FileNotFoundError(
                 f"Template '{schedule.template_id}' linked to schedule '{schedule.name}' no longer exists"
             )
+        eff_adapter = tpl.adapter
+        eff_runner = tpl.runner_cli
+        eff_brain = tpl.brain_id
+        eff_run_mode = "direct"
+        if eff_brain:
+            if eff_brain.startswith("cli:"):
+                eff_adapter = "coding-cli"
+                eff_runner = eff_brain.split(":", 1)[1]
+            elif eff_brain.startswith("api:"):
+                eff_adapter = "cli-agent"
+                eff_run_mode = "agent"
+        elif eff_adapter == "cli-agent":
+            eff_run_mode = "agent"
+        allow_edits = True
+        if isinstance(tpl.mandate, dict) and "allow_edits" in tpl.mandate:
+            allow_edits = bool(tpl.mandate["allow_edits"])
         run_req = RunRequest(
             asset_id=tpl.asset_id,
-            adapter=tpl.adapter,
-            runner_cli=tpl.runner_cli,
+            adapter=eff_adapter,
+            run_mode=eff_run_mode,
+            runner_cli=eff_runner,
+            brain_id=eff_brain,
+            allow_edits=allow_edits,
             target_repo_id=schedule.target_repo_id or tpl.target_repo_id,
             target_path=schedule.target_path or tpl.target_path,
             prompt=tpl.prompt,
@@ -245,6 +264,9 @@ class ScheduleRunner:
             env_profile=tpl.env_profile,
             load_target_dotenv=tpl.load_target_dotenv,
             auto_approve=tpl.auto_approve,
+            security_profile=tpl.security_profile,
+            sandbox_backend=tpl.sandbox_backend,
+            mandate=tpl.mandate,
         )
         run = await self.orchestrator.start_run(run_req)
         now = local_now()

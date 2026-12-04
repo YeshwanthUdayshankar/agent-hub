@@ -57,6 +57,7 @@ async def create_template(request: Request, req: TemplateCreateRequest):
         asset_id=req.asset_id,
         adapter=req.adapter,
         runner_cli=req.runner_cli,
+        brain_id=req.brain_id,
         target_repo_id=req.target_repo_id,
         target_path=req.target_path,
         prompt=req.prompt,
@@ -67,6 +68,9 @@ async def create_template(request: Request, req: TemplateCreateRequest):
         env_profile=req.env_profile,
         load_target_dotenv=req.load_target_dotenv,
         auto_approve=req.auto_approve,
+        security_profile=req.security_profile,
+        sandbox_backend=req.sandbox_backend,
+        mandate=req.mandate,
         created_at=now_iso,
         updated_at=now_iso,
     )
@@ -111,13 +115,34 @@ async def run_template_now(
         raise HTTPException(status_code=404, detail="Template not found")
     override = req or TemplateRunRequest()
     merged_inputs = {**tpl.inputs, **override.inputs_override}
+    eff_adapter = tpl.adapter
+    eff_runner = tpl.runner_cli
+    eff_brain = tpl.brain_id
+    eff_run_mode = "direct"
+    if eff_brain:
+        if eff_brain.startswith("cli:"):
+            eff_adapter = "coding-cli"
+            eff_runner = eff_brain.split(":", 1)[1]
+        elif eff_brain.startswith("api:"):
+            eff_adapter = "cli-agent"
+            eff_run_mode = "agent"
+    elif eff_adapter == "cli-agent":
+        eff_run_mode = "agent"
+
+    allow_edits = True
+    if isinstance(tpl.mandate, dict) and "allow_edits" in tpl.mandate:
+        allow_edits = bool(tpl.mandate["allow_edits"])
+
     run_req = RunRequest(
         asset_id=tpl.asset_id,
-        adapter=tpl.adapter,
-        runner_cli=tpl.runner_cli,
+        adapter=eff_adapter,
+        run_mode=eff_run_mode,
+        runner_cli=eff_runner,
+        brain_id=eff_brain,
+        allow_edits=allow_edits,
         target_repo_id=override.target_repo_id or tpl.target_repo_id,
         target_path=override.target_path or tpl.target_path,
-        prompt=tpl.prompt,
+        prompt=(override.prompt_override if override.prompt_override is not None else tpl.prompt),
         inputs=merged_inputs,
         ephemeral_asset_ids=list(tpl.ephemeral_asset_ids),
         isolation_mode=tpl.isolation_mode,
@@ -125,6 +150,9 @@ async def run_template_now(
         env_profile=tpl.env_profile,
         load_target_dotenv=tpl.load_target_dotenv,
         auto_approve=tpl.auto_approve,
+        security_profile=tpl.security_profile,
+        sandbox_backend=tpl.sandbox_backend,
+        mandate=tpl.mandate,
     )
     try:
         return await request.app.state.orchestrator.start_run(run_req)

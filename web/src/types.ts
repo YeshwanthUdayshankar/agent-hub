@@ -253,8 +253,9 @@ export interface TemplateRecord {
   name: string;
   description: string;
   asset_id: string | null;
-  adapter: "cli-engine" | "coding-cli";
+  adapter: "cli-engine" | "coding-cli" | "cli-agent";
   runner_cli: string | null;
+  brain_id?: string | null;
   target_repo_id: string | null;
   target_path: string | null;
   prompt: string;
@@ -265,6 +266,9 @@ export interface TemplateRecord {
   env_profile: string | null;
   load_target_dotenv: boolean;
   auto_approve: boolean;
+  security_profile?: SecurityProfile;
+  sandbox_backend?: SandboxBackendPreference;
+  mandate?: Partial<ExecutionMandate> | null;
   created_at: string;
   updated_at: string;
 }
