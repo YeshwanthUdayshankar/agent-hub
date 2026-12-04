@@ -223,9 +223,9 @@
 
       <div class="trust-strip">
         <span>✓ 100% BYOK (zero token markup)</span>
-        <span>✓ Linux bwrap · macOS Seatbelt · Docker/Podman</span>
-        <span>✓ Works offline &amp; air-gapped</span>
-        <span>✓ Ed25519 offline license keys (zero phone-home)</span>
+        <span>✓ 4-Tier Sandbox: bwrap · Seatbelt · Docker · Rootless gVisor KVM</span>
+        <span>✓ Kernel Immutable Mandates &amp; MCP Rug-Pull Guard</span>
+        <span>✓ Ed25519 offline license keys &amp; Signed Audit Bundles</span>
       </div>
     </div>
   </header>
@@ -247,37 +247,39 @@
           </p>
         </div>
         <div class="card">
-          <span class="card-tag tag-emerald">OS Sandbox</span>
-          <h3>Cross-Platform Zero-Trust Isolation</h3>
+          <span class="card-tag tag-emerald">4-Tier OS &amp; MicroVM Sandbox</span>
+          <h3>Zero-Trust Isolation + Honeypot Canaries</h3>
           <p>
-            Confine untrusted agents with Linux <code>bwrap --unshare-net</code> + UDS domain-allowlist proxy,
-            macOS Seatbelt (<code>sandbox-exec</code>), or Docker/Podman containers—hiding host secrets,
-            <code>~/.ssh</code>, <code>~/.aws</code>, and sibling repositories by default.
+            Confine untrusted agents with Linux <code>bwrap --unshare-net</code> + 22-syscall cBPF
+            <code>seccomp</code> + synchronous FIFO+<code>inotify</code> Honeypot Canary <code>SIGKILL</code> traps,
+            Zero-Key LLM Reverse Gateway, macOS Seatbelt, Docker/Podman, or Tier-4 rootless <code>gvisor-kvm</code> MicroVMs.
           </p>
         </div>
         <div class="card">
-          <span class="card-tag tag-sky">Provenance</span>
-          <h3>OS Interactions &amp; Signed Audit Bundles</h3>
+          <span class="card-tag tag-sky">Super-Agent Control Plane</span>
+          <h3>Attention Inbox &amp; Kernel Immutable Mandates</h3>
           <p>
-            Inspect every process spawned, file read/written, outbound host contacted, and env var withheld.
-            Export tamper-evident Ed25519-signed Audit Bundles ready for security reviews and compliance teams.
+            Autonomous workers run quietly in the background while the <strong>Attention Inbox</strong> surfaces only
+            approvals, verified diffs, and critical alerts. Every run carries a SHA-256 <strong>Immutable Mandate</strong>
+            compiled into kernel <code>--ro-bind</code> mounts, write-glob guards, and Ed25519 Signed Audit Bundles.
           </p>
         </div>
         <div class="card">
-          <span class="card-tag tag-amber">Run Any CLI as an Agent</span>
-          <h3>Model-Agnostic + Bidirectional MCP</h3>
+          <span class="card-tag tag-amber">Security Lab &amp; MCP Rug-Pull Guard</span>
+          <h3>Red-Team Gauntlet, A/B Arena &amp; MCP Pinning</h3>
           <p>
-            Turn any CLI (<code>ruff</code>, <code>pytest</code>, <code>trivy</code>, custom scripts) into a
-            goal-driven agent using Claude, OpenAI, Gemini, or local Ollama. Consume sandboxed MCP tools
-            and expose Agent Hub as an MCP server back to Claude Code or Cursor.
+            Quarantine untrusted repos zero-hook, stress-test agents in an active <strong>Honey-Repo Red-Team Gauntlet</strong>,
+            run <strong>Skill A/B Ablation</strong> side-by-side in parallel worktrees, triage SARIF 2.1.0 findings, and
+            hard-block dynamic MCP tool-poisoning mutations before <code>tools/call</code> executes.
           </p>
         </div>
         <div class="card">
-          <span class="card-tag tag-emerald">Cost &amp; ROI</span>
-          <h3>USD Spend &amp; Local-Model Savings</h3>
+          <span class="card-tag tag-violet">Autonomous Fleet &amp; Bundles</span>
+          <h3>Event Router, PR Subscriptions &amp; Agent Bundles</h3>
           <p>
-            Track token usage and estimated USD cost across every repo, goal, and brain—plus quantify exact
-            dollars saved by routing planning and tasks through local Ollama models. Enforce monthly USD caps.
+            An always-on zero-tool <strong>Event Router</strong> filters noise silently and issues Mandate Tickets,
+            <strong>Pass-Through PR Subscriptions</strong> route review comments straight to the owning worktree worker,
+            and <strong>Agent Bundles</strong> compose <code>Brain + Skills + Mandate</code> into 1-click presets.
           </p>
         </div>
         <div class="card">
@@ -346,15 +348,22 @@ blocked_domains:
               <td class="no">✗</td>
             </tr>
             <tr>
-              <td>OS Kernel Sandbox (bwrap / macOS Seatbelt / Container)</td>
-              <td class="hi-col ok">✓ Hard FS + Net Isolation</td>
+              <td>OS Kernel &amp; Tier-4 MicroVM Sandbox + Canaries</td>
+              <td class="hi-col ok">✓ bwrap · Seatbelt · gVisor KVM · SIGKILL Canaries</td>
               <td class="no">Partial</td>
               <td class="no">✗ Host shell</td>
               <td class="ok">✓ MCP containers only</td>
             </tr>
             <tr>
-              <td>Data-Shared Provenance &amp; Signed Audit Bundles</td>
-              <td class="hi-col ok">✓ Ed25519 Tamper-Evident</td>
+              <td>Kernel Immutable Mandates &amp; Runtime MCP Rug-Pull Guard</td>
+              <td class="hi-col ok">✓ SHA-256 Mandates + Pre-Call Pinning</td>
+              <td class="no">✗</td>
+              <td class="no">✗</td>
+              <td class="no">Partial</td>
+            </tr>
+            <tr>
+              <td>Red-Team Gauntlet, Skill A/B Ablation &amp; Signed Audit Bundles</td>
+              <td class="hi-col ok">✓ Ed25519 Nutrition Labels &amp; Audit Packs</td>
               <td class="no">✗</td>
               <td class="no">✗</td>
               <td class="no">Partial (cloud logs)</td>

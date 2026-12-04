@@ -27,7 +27,8 @@ These are operational/publishing tasks to move from local readiness to public ad
 - [ ] **Deploy Static Launch Site (`$0/mo`):** Publish `site/index.html` to Cloudflare Pages with custom domain and live Polar.sh / Dodo Payments checkout URLs.
 - [ ] **Deploy Checkout License Webhook:** Host `scripts/license_webhook_server.py` (Cloudflare Worker / Fly.io / Railway) connected to Polar.sh / Dodo Payments HMAC webhooks + transactional email delivery of `AHPRO-...` keys.
 - [ ] **Launch Demo Video & Distribution:** Record a 60–90s end-to-end walkthrough (*Quarantine an untrusted agent → Synchronous Canary `SIGKILL` → A/B Arena diff → 1-Click PR with Security Scorecard*) and publish launch posts (Show HN, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, LinkedIn/X).
-- [ ] **Expand Playwright E2E Coverage:** Add dedicated Playwright E2E assertions covering the new Security Lab tabs (`Quarantine`, `A/B Arena`, `Playbooks & Alerts`, `SARIF Findings`, `Security Arsenal`) alongside the existing 18 E2E flows.
+- [x] **Expand Playwright E2E Coverage:** Expanded `web/e2e/ui.e2e.mjs` from 18 to **22 end-to-end flows** covering Security Lab (`Quarantine`, `Snippet Auditor`, `Skill A/B Ablation`, `Playbooks & Alerts`, `SARIF Findings`, `Security Arsenal`), **Composable Agent Bundles**, **Event Router & Pass-Through PR Subscriptions**, **Runtime MCP Rug-Pull Guard**, and the **Unified Human Attention Inbox**.
+- [x] **Local PyPI Wheel & Multi-Stage Docker Dry-Run:** Verified `scripts/build_release.py` (bundled `web/dist` wheel passes `uvx --from dist/agent_hub-*.whl agent-hub --help`), `docker build` + container runtime smoke test, and refreshed `site/index.html` with Levels 1–3 & Agent Bundles.
 
 ---
 
