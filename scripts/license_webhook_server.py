@@ -15,6 +15,8 @@ import hashlib
 import hmac
 import json
 import os
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -128,11 +130,81 @@ def parse_order_event(payload: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def send_license_email(
+    *,
+    to_email: str,
+    holder_name: str,
+    tier: str,
+    license_key: str,
+    expires_at: str,
+    resend_api_key: str | None = None,
+    from_email: str | None = None,
+) -> tuple[bool, str]:
+    """Send the issued AHPRO-... license key via Resend (stdlib HTTP, zero extra deps).
+
+    No-ops cleanly when RESEND_API_KEY is unset so local tests & dry-runs succeed without email creds.
+    """
+    api_key = (resend_api_key or os.environ.get("RESEND_API_KEY") or "").strip()
+    if not api_key:
+        return False, "RESEND_API_KEY not configured"
+    sender = (from_email or os.environ.get("AGENT_HUB_FROM_EMAIL") or "Agent Hub <licenses@agent-hub.dev>").strip()
+    greeting = f"Hi {holder_name}," if holder_name else "Hi there,"
+    text_body = (
+        f"{greeting}\n\n"
+        f"Thank you for supporting Agent Hub ({tier})!\n\n"
+        f"Your offline-verifiable Ed25519 license key (valid until {expires_at[:10]}):\n\n"
+        f"{license_key}\n\n"
+        "How to activate (100% offline, zero phone-home):\n"
+        "1. Run: uvx agent-hub-local serve --root ~/projects\n"
+        "2. Open http://127.0.0.1:8765/#/settings -> License & Plan\n"
+        "3. Paste your AHPRO-... key and click Activate.\n\n"
+        "— Agent Hub\n"
+    )
+    payload = json.dumps(
+        {
+            "from": sender,
+            "to": [to_email],
+            "subject": f"Your Agent Hub {tier.replace('_', ' ').title()} License Key",
+            "text": text_body,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return 200 <= resp.status < 300, f"HTTP {resp.status}"
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
+        return False, str(exc)[:240]
+
+
+def _find_existing_order(ledger_path: Path, order_id: str) -> dict[str, Any] | None:
+    if not ledger_path.is_file():
+        return None
+    try:
+        for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if rec.get("order_id") == order_id:
+                return rec
+    except Exception:
+        return None
+    return None
+
+
 def create_webhook_app(
     *,
     signing_seed_hex: str | None = None,
     webhook_secret: str | None = None,
     ledger_path: Path | None = None,
+    resend_api_key: str | None = None,
 ) -> FastAPI:
     wapp = FastAPI(title="Agent Hub License Webhook", version="1.0.0")
 
@@ -175,6 +247,20 @@ def create_webhook_app(
         if order is None:
             return {"ignored": True}
 
+        out_path = ledger_path or Path(os.environ.get("AGENT_HUB_ISSUED_LEDGER", "issued_licenses.jsonl"))
+        existing = _find_existing_order(out_path, order["order_id"])
+        if existing is not None:
+            return {
+                "issued": True,
+                "duplicate": True,
+                "order_id": existing["order_id"],
+                "tier": existing["tier"],
+                "email": existing["email"],
+                "expires_at": existing["expires_at"],
+                "license_key": existing["license_key"],
+                "email_sent": False,
+            }
+
         exp = (datetime.now(UTC) + timedelta(days=order["days"])).isoformat()
         key = issue_license_key(
             bytes.fromhex(seed_hex),
@@ -186,6 +272,15 @@ def create_webhook_app(
             license_id=f"lic_{order['order_id'][:12]}",
         )
 
+        email_sent, email_note = send_license_email(
+            to_email=order["email"],
+            holder_name=order["name"],
+            tier=order["tier"],
+            license_key=key,
+            expires_at=exp,
+            resend_api_key=resend_api_key,
+        )
+
         record = {
             "issued_at": datetime.now(UTC).isoformat(),
             "order_id": order["order_id"],
@@ -194,19 +289,22 @@ def create_webhook_app(
             "seats": order["seats"],
             "expires_at": exp,
             "license_key": key,
+            "email_sent": email_sent,
+            "email_note": email_note,
         }
-        out_path = ledger_path or Path(os.environ.get("AGENT_HUB_ISSUED_LEDGER", "issued_licenses.jsonl"))
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
 
         return {
             "issued": True,
+            "duplicate": False,
             "order_id": order["order_id"],
             "tier": order["tier"],
             "email": order["email"],
             "expires_at": exp,
             "license_key": key,
+            "email_sent": email_sent,
         }
 
     return wapp

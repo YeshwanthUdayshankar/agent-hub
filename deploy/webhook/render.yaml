@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: agent-hub-license-webhook
+    runtime: docker
+    dockerfilePath: ./deploy/webhook/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: AGENT_HUB_SIGNING_SEED_HEX
+        sync: false
+      - key: AGENT_HUB_WEBHOOK_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: AGENT_HUB_FROM_EMAIL
+        value: "Agent Hub <licenses@agent-hub.dev>"
