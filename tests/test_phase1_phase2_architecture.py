@@ -13,10 +13,15 @@ from httpx import ASGITransport, AsyncClient
 
 from agent_hub.config import load_config
 from agent_hub.models import (
+    ArtifactItem,
     GoalCampaignRecord,
     GoalIntentRecord,
+    RunRecord,
 )
-from agent_hub.runner.goal_planner import verify_intent_outcome
+from agent_hub.runner.goal_planner import (
+    distill_worker_run_to_facts,
+    verify_intent_outcome,
+)
 from agent_hub.runner.llm_client import call_llm
 from agent_hub.scanner import utc_now_iso
 from agent_hub.server import create_app
@@ -181,6 +186,182 @@ def test_verifier_checks_acceptance_criteria() -> None:
     )
     assert st_ok == "verified"
     assert "Passed 2 acceptance check" in notes_ok
+
+
+def test_readonly_scanner_exit1_with_report_artifacts_verified_not_failed(tmp_path: Path) -> None:
+    """Read-only security scanners/linters returning exit=1 with structured reports must be verified as findings,
+    while real crashes, Canary kills, missing reports, or edit-mode failures remain failed."""
+    now = utc_now_iso()
+    intent = GoalIntentRecord(
+        id="int_scan1",
+        campaign_id="goal_scan1",
+        seq=1,
+        title="Run Repo Linter",
+        objective="Scan repository for secrets and hygiene issues",
+        anchor="check:lint",
+        dedup_key="scan1",
+        assigned_asset_id="engine_repo-linter",
+        assigned_asset_kind="cli-engine",
+        allow_edits=False,
+        acceptance_criteria=["Lint report generated in SARIF/JSON format"],
+        created_at=now,
+    )
+    log_file = tmp_path / "run.log"
+    log_file.write_text("Target: /repo\nSummary: 2 errors, 12 warnings, 4 info\n", encoding="utf-8")
+    run = RunRecord(
+        id="run_scan1",
+        asset_id="engine_repo-linter",
+        asset_name="repo-linter",
+        adapter="cli-engine",
+        target_path=str(tmp_path),
+        isolation_mode="direct",
+        exec_mode="stream",
+        status="failed",
+        exit_code=1,
+        log_path=str(log_file),
+        artifact_dir=str(tmp_path),
+        started_at=now,
+        finished_at=now,
+    )
+    artifacts = [
+        ArtifactItem(relpath="lint-report.json", size_bytes=1200, kind="json"),
+        ArtifactItem(relpath="lint-report.sarif", size_bytes=2400, kind="sarif"),
+    ]
+
+    # 1. Read-only scanner exit=1 + structured reports -> finding fact + verified status
+    facts, summary_line = distill_worker_run_to_facts(
+        campaign_id="goal_scan1",
+        intent=intent,
+        run=run,
+        artifacts=artifacts,
+        diff_files=[],
+        now_iso=now,
+    )
+    assert facts[0].kind == "finding"
+    assert "findings detected" in facts[0].title.lower()
+
+    ver_status, ver_notes = verify_intent_outcome(
+        intent=intent,
+        run_status="failed",
+        exit_code=1,
+        artifacts=artifacts,
+        diff_files=[],
+        facts=facts,
+        summary_line=summary_line,
+    )
+    assert ver_status == "verified"
+    assert "findings" in ver_notes.lower()
+
+    # 2. Canary SIGKILL (exit=-9) MUST remain failed
+    st_canary, _ = verify_intent_outcome(
+        intent=intent,
+        run_status="failed",
+        exit_code=-9,
+        artifacts=artifacts,
+        diff_files=[],
+        facts=facts,
+        summary_line="Canary tripwire triggered",
+    )
+    assert st_canary == "failed"
+
+    # 3. Runtime crash (exit=2) MUST remain failed
+    st_crash, _ = verify_intent_outcome(
+        intent=intent,
+        run_status="failed",
+        exit_code=2,
+        artifacts=artifacts,
+        diff_files=[],
+        facts=facts,
+        summary_line="fatal error",
+    )
+    assert st_crash == "failed"
+
+    # 4. Exit=1 with Python Traceback MUST remain failed even if an artifact exists
+    st_tb, _ = verify_intent_outcome(
+        intent=intent,
+        run_status="failed",
+        exit_code=1,
+        artifacts=artifacts,
+        diff_files=[],
+        facts=[],
+        summary_line="Traceback (most recent call last): KeyError",
+    )
+    assert st_tb == "failed"
+
+    # 5. Exit=1 with 0 report artifacts MUST remain failed
+    st_noart, _ = verify_intent_outcome(
+        intent=intent,
+        run_status="failed",
+        exit_code=1,
+        artifacts=[],
+        diff_files=[],
+        facts=[],
+        summary_line="Summary: 2 errors",
+    )
+    assert st_noart == "failed"
+
+    # 6. Exit=1 on an edit-enabled intent MUST remain failed
+    edit_intent = intent.model_copy(update={"allow_edits": True})
+    st_edit, _ = verify_intent_outcome(
+        intent=edit_intent,
+        run_status="failed",
+        exit_code=1,
+        artifacts=artifacts,
+        diff_files=[],
+        facts=[],
+        summary_line="Summary: 2 errors",
+    )
+    assert st_edit == "failed"
+
+
+@pytest.mark.asyncio
+async def test_goal_counts_include_cascade_skipped_intents(tmp_path: Path) -> None:
+    """Cascade-skipped intents (upstream failure) count toward intents_total, while user-deselected ones do not."""
+    from agent_hub.db import HubDatabase
+
+    db = HubDatabase(tmp_path / "hub.db")
+    await db.connect()
+    try:
+        now = utc_now_iso()
+        await db.create_goal(
+            GoalCampaignRecord(
+                id="goal_cnt1",
+                title="Count Test",
+                goal_prompt="Scan repo",
+                status="running",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        # Step 1: failed
+        await db.add_goal_intent(
+            GoalIntentRecord(
+                id="i1", campaign_id="goal_cnt1", seq=1, title="S1", objective="o1",
+                anchor="a1", dedup_key="k1", status="failed", created_at=now,
+            )
+        )
+        # Step 2: cascade-skipped due to upstream failure (has result_summary)
+        await db.add_goal_intent(
+            GoalIntentRecord(
+                id="i2", campaign_id="goal_cnt1", seq=2, title="S2", objective="o2",
+                anchor="a2", dedup_key="k2", status="skipped",
+                result_summary="Skipped: upstream dependency failed.", created_at=now,
+            )
+        )
+        # Step 3: user-deselected before approval (empty result_summary)
+        await db.add_goal_intent(
+            GoalIntentRecord(
+                id="i3", campaign_id="goal_cnt1", seq=3, title="S3", objective="o3",
+                anchor="a3", dedup_key="k3", status="skipped",
+                result_summary="", created_at=now,
+            )
+        )
+        g = await db.get_goal("goal_cnt1")
+        assert g is not None
+        assert g.intents_total == 2
+        assert g.intents_completed == 0
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

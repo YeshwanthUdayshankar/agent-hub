@@ -1337,7 +1337,9 @@ class HubDatabase:
 
     async def _goal_counts(self, campaign_id: str) -> tuple[int, int, int]:
         c1 = await self.conn.execute(
-            "SELECT COUNT(*) AS tot, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done FROM goal_intents WHERE campaign_id = ? AND status != 'skipped'",
+            "SELECT COUNT(*) AS tot, SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done "
+            "FROM goal_intents WHERE campaign_id = ? "
+            "AND NOT (status = 'skipped' AND COALESCE(result_summary, '') = '')",
             (campaign_id,),
         )
         r1 = await c1.fetchone()

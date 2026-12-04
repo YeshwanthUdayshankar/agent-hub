@@ -967,7 +967,11 @@ class GoalOrchestrator:
             "goal_prompt": campaign.goal_prompt,
             "planner_summary": campaign.planner_summary,
             "status": campaign.status,
-            "intents_total": sum(1 for i in intents if i.phase == campaign.phase and i.status != "skipped"),
+            "intents_total": sum(
+                1
+                for i in intents
+                if i.phase == campaign.phase and not (i.status == "skipped" and not (i.result_summary or "").strip())
+            ),
             "intents_completed": sum(1 for i in intents if i.phase == campaign.phase and i.status == "completed"),
             "facts_count": len(facts),
             "report_excerpt": (campaign.final_report_md or "")[:800],
@@ -1958,7 +1962,7 @@ class GoalOrchestrator:
                 facts=facts,
                 summary_line=summary_line,
             )
-            intent_status = "completed" if (final_run.status == "succeeded" and ver_status != "failed") else "failed"
+            intent_status = "completed" if ver_status != "failed" else "failed"
             worker_failed = intent_status == "failed"
             await self.db.update_goal_intent(
                 intent.id,
