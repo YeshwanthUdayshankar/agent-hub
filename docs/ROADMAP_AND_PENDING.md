@@ -21,8 +21,8 @@ This document tracks what is **ready to ship today (v0.2.0)** versus what remain
 
 These are operational/publishing tasks to move from local readiness to public adoption and Indie Pro cash flow:
 
-- [ ] **PyPI Trusted Publishing & First Public Wheel:** Configure PyPI Trusted Publisher (`agent-hub-local`) on GitHub Actions and push tag `v0.2.0` via `.github/workflows/release.yml` so `uvx agent-hub-local serve` resolves publicly.
-- [ ] **GHCR Docker Image Publish:** Verify automated multi-stage image push to `ghcr.io` on the `v0.2.0` release tag.
+- [x] **PyPI Trusted Publishing & First Public Wheel:** Published `agent-hub-local==0.2.0` via OIDC Trusted Publishing on GitHub Actions (`https://pypi.org/project/agent-hub-local/` — `uvx agent-hub-local serve` live publicly).
+- [x] **GHCR Docker Image Publish:** Automated multi-stage image pushed to `ghcr.io/yeshwanthudayshankar/agent-hub:0.2.0`, `:0.2`, and `:latest` on tag `v0.2.0`.
 - [x] **Production Ed25519 License Keypair:** Generated production RFC 8032 Ed25519 signing keypair, embedded the public key in `src/agent_hub/licensing.py`, and verified offline activation in the live UI.
 - [ ] **Deploy Static Launch Site (`$0/mo`):** Publish `site/index.html` to Cloudflare Pages with custom domain and live Polar.sh / Dodo Payments checkout URLs.
 - [ ] **Deploy Checkout License Webhook:** Host `scripts/license_webhook_server.py` (Cloudflare Worker / Fly.io / Railway) connected to Polar.sh / Dodo Payments HMAC webhooks + transactional email delivery of `AHPRO-...` keys.
