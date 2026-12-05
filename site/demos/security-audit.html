@@ -216,6 +216,153 @@ curl -s -X POST http://127.0.0.1:8765/api/goals \
       </div>
     </section>
 
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Sample Outputs &amp; Artifacts Produced</h2>
+      <p class="sec-sub">Inspect the exact JSON reports, distilled Knowledge Graph facts, and rendered executive summary archived in this campaign's artifact directory.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="out-rendered">Rendered Final Report</button>
+        <button class="tab-btn" type="button" data-tab="out-lint">lint-report.json</button>
+        <button class="tab-btn" type="button" data-tab="out-facts">Knowledge Graph Facts</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="out-rendered">
+        <div class="rendered-report">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-emerald">Markdown Report</span>
+              <span class="file-pill">final_report_md</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-slate">3/3 Verified · 5 Facts</span>
+            </div>
+          </div>
+          <div class="rendered-body">
+            <h3>Security Audit Final Report — Control Plane Repository</h3>
+            <p><strong>Policy:</strong> Read-only (<code>allow_edits: false</code>, <code>safe_sandbox</code>, <code>0</code> files modified)</p>
+            <div class="table-wrap" style="margin: 12px 0 16px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Scanner Step</th>
+                    <th>Exit</th>
+                    <th>Verifier</th>
+                    <th>Findings &amp; Triage</th>
+                    <th>Artifacts</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Repo Linter</strong></td>
+                    <td><code>1</code></td>
+                    <td><span class="tag tag-amber">Verified (Finding)</span></td>
+                    <td>2 <code>private-key-header</code> matches — confirmed benign Honeypot Canary decoy templates in <code>orchestrator.py:1199</code> &amp; <code>sandbox.py:419</code></td>
+                    <td><code>lint-report.json</code>, <code>lint-report.md</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>MCP &amp; Skill Auditor</strong></td>
+                    <td><code>0</code></td>
+                    <td><span class="tag tag-emerald">Verified</span></td>
+                    <td>0 findings in <code>src/</code>; 7 intentional red-team fixtures inside <code>tests/</code> &amp; <code>web/e2e/</code></td>
+                    <td>Fact ledger</td>
+                  </tr>
+                  <tr>
+                    <td><strong>VulnBox SAST</strong></td>
+                    <td><code>0</code></td>
+                    <td><span class="tag tag-emerald">Verified</span></td>
+                    <td>0 exploitable dependency CVEs detected</td>
+                    <td><code>report.md</code>, <code>findings.sarif.json</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p style="margin-bottom:0;"><strong>Verdict:</strong> <span style="color:var(--emerald);font-weight:700;">PASS (0 real secrets or production vulnerabilities).</span> No remediation steps spawned per read-only policy.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-lint">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-amber">JSON Artifact</span>
+              <span class="file-pill">artifacts/lint-report.json</span>
+            </div>
+            <div class="output-bar-right">
+              <button class="copy-btn" type="button" data-copy-target="d1-sample-lint">Copy JSON</button>
+            </div>
+          </div>
+          <pre><code id="d1-sample-lint">{
+  "generated_at": "2026-12-04T23:16:35.149178+00:00",
+  "target_repo": "~/projects/agent-hub",
+  "mode": "check",
+  "files_scanned": 22,
+  "python_files": 22,
+  "summary": { "total": 2, "errors": 2, "warnings": 0, "info": 0 },
+  "fixed_files": [],
+  "findings": [
+    {
+      "severity": "error",
+      "rule": "secret:private-key-header",
+      "file": "src/agent_hub/runner/orchestrator.py",
+      "line": 1199,
+      "message": "Potential hardcoded secret (private-key-header) detected",
+      "fixed": false
+    },
+    {
+      "severity": "error",
+      "rule": "secret:private-key-header",
+      "file": "src/agent_hub/runner/sandbox.py",
+      "line": 419,
+      "message": "Potential hardcoded secret (private-key-header) detected",
+      "fixed": false
+    }
+  ]
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-facts">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-sky">Knowledge Graph API</span>
+              <span class="file-pill">GET /api/goals/{id} &rarr; facts[]</span>
+            </div>
+            <div class="output-bar-right">
+              <button class="copy-btn" type="button" data-copy-target="d1-sample-facts">Copy JSON</button>
+            </div>
+          </div>
+          <pre><code id="d1-sample-facts">[
+  {
+    "id": "fact_34f14d56",
+    "anchor": "check:lint",
+    "kind": "finding",
+    "trust": "trusted",
+    "title": "Repo Linter Scan (Secrets & Syntax): findings detected (exit=1)",
+    "evidence_ref": "run:run_7a7536c533"
+  },
+  {
+    "id": "fact_a190bc12",
+    "anchor": "check:lint",
+    "kind": "artifact",
+    "trust": "trusted",
+    "title": "Generated artifact: lint-report.json",
+    "evidence_ref": "artifact:run_7a7536c533/lint-report.json"
+  },
+  {
+    "id": "fact_f2277873",
+    "anchor": "security:mcp-audit",
+    "kind": "verified_fact",
+    "trust": "trusted",
+    "title": "MCP & Skill Security Audit: succeeded (exit=0)",
+    "evidence_ref": "run:run_91a2c40e12"
+  }
+]</code></pre>
+        </div>
+      </div>
+    </section>
+
     <section class="bordered">
       <h2 class="sec-title">Try It Yourself in 4 Steps</h2>
       <ol class="step-list">

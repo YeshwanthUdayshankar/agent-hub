@@ -157,6 +157,108 @@
       </div>
     </section>
 
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Sample Outputs &amp; Artifacts Produced</h2>
+      <p class="sec-sub">Inspect the real UDS egress proxy audit ledger (allowed vs blocked domains), untrusted fact record, and rendered code review summary.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="out-egress">Egress Allowlist Ledger</button>
+        <button class="tab-btn" type="button" data-tab="out-untrusted">Untrusted Fact JSON</button>
+        <button class="tab-btn" type="button" data-tab="out-codereview">Custom-Allowlist Code Review</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="out-egress">
+        <div class="rendered-report">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-rose">Network Egress Audit</span>
+              <span class="file-pill">GET /api/runs/{id}/data-shared</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-emerald">6 Allowed Patterns · 1 Blocked (403)</span>
+            </div>
+          </div>
+          <div class="rendered-body">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Destination Host</th>
+                    <th>Decision</th>
+                    <th>Reason / Mandate Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>127.0.0.1:11434</code></td>
+                    <td><span class="tag tag-emerald">ALLOWED</span></td>
+                    <td>Worker's local Ollama inference backend (auto-preserved in step mandate)</td>
+                  </tr>
+                  <tr>
+                    <td><code>html.duckduckgo.com</code></td>
+                    <td><span class="tag tag-emerald">ALLOWED</span></td>
+                    <td>Vetted declared host for approved <code>engine_web-search-agent</code></td>
+                  </tr>
+                  <tr>
+                    <td><code>gvisor.dev</code></td>
+                    <td><span class="tag tag-rose">BLOCKED (403)</span></td>
+                    <td>Not in <code>step_mandate.allowed_domains</code> — rejected by kernel UDS proxy</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-untrusted">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-amber">Prompt-Injection Quarantine</span>
+              <span class="file-pill">GET /api/goals/{id} &rarr; facts[]</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d6-fact-json">Copy JSON</button>
+          </div>
+          <pre><code id="d6-fact-json">{
+  "id": "fact_01de5247",
+  "anchor": "research:sandboxing",
+  "kind": "verified_fact",
+  "confidence": "high",
+  "trust": "untrusted",
+  "title": "Web Search: Bubblewrap vs gVisor Isolation Guarantees: succeeded (exit=0)",
+  "evidence_ref": "run:run_ed406d57ad"
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-codereview">
+        <div class="rendered-report">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-emerald">Pattern 6B Output</span>
+              <span class="file-pill">final_report_md (network_allowlist: ["api.github.com"])</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-slate">2/2 Verified · 0 Blocked</span>
+            </div>
+          </div>
+          <div class="rendered-body">
+            <h3>Code Review Summary — <code>ml-agent</code></h3>
+            <h4>Strengths</h4>
+            <ul>
+              <li><strong>Dependency &amp; Config Hygiene:</strong> Agent worker inspected <code>eval_config.yaml</code> and Python modules across 11 read-only tool calls with 0 critical/high vulnerabilities detected.</li>
+              <li><strong>Strict Policy Enforcement:</strong> Direct linter received strictly <code>1</code> allowed domain (<code>api.github.com</code>); agent worker received <code>3</code> (<code>api.github.com</code> + local Ollama).</li>
+            </ul>
+            <h4>Potential Risks Found</h4>
+            <ul>
+              <li><strong>Formatting / Hygiene:</strong> Repo Linter flagged missing EOF newlines in adapter JSON configuration files (<code>lint-report.json</code> archived in artifacts).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="bordered">
       <div class="proof-grid">
         <div class="proof-item">

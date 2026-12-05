@@ -169,6 +169,144 @@ OpenVEX v0.2.0:  artifacts/vulnbox/openvex.json
       </div>
     </section>
 
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Sample Outputs &amp; Artifacts Produced</h2>
+      <p class="sec-sub">Real SARIF 2.1.0, OpenVEX v0.2.0, and comparative scorecard outputs generated across both repositories.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="out-matrix">Rendered Comparative Matrix</button>
+        <button class="tab-btn" type="button" data-tab="out-sarif">findings.sarif.json &amp; openvex.json</button>
+        <button class="tab-btn" type="button" data-tab="out-vulnmd">vulnbox/report.md</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="out-matrix">
+        <div class="rendered-report">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-sky">Executive Scorecard</span>
+              <span class="file-pill">final_report_md</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-emerald">2/2 Repos Verified · 9 Facts</span>
+            </div>
+          </div>
+          <div class="rendered-body">
+            <h3>Comparative Security Posture &amp; Repo Hygiene Summary</h3>
+            <p><strong>Scope:</strong> Read-only assessment (<code>allow_edits: false</code>, <code>safe_sandbox</code>) across <code>service-a</code> and <code>service-b</code>.</p>
+            <div class="table-wrap" style="margin: 12px 0;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Dimension</th>
+                    <th><code>service-a</code> (Control Plane)</th>
+                    <th><code>service-b</code> (Scanner Service)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Audit Engine</strong></td>
+                    <td><code>engine_repo-linter</code> (direct)</td>
+                    <td><code>engine_auto-vulnbox-scan</code> (direct)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Scan Outcome</strong></td>
+                    <td>Completed with findings (<code>exit=1</code>, verified)</td>
+                    <td>Succeeded cleanly (<code>exit=0</code>, verified)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Call Graph / Coverage</strong></td>
+                    <td>22 files swept for secrets &amp; syntax</td>
+                    <td>549 call-graph nodes · 1,156 edges</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Artifacts Produced</strong></td>
+                    <td><code>lint-report.json</code>, <code>lint-report.md</code></td>
+                    <td><code>report.md</code>, <code>findings.sarif.json</code>, <code>openvex.json</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Host Files Mutated</strong></td>
+                    <td><code>0</code> (kernel <code>--ro-bind</code>)</td>
+                    <td><code>0</code> (kernel <code>--ro-bind</code>)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-sarif">
+        <div class="grid-2">
+          <div class="code-card">
+            <div class="output-bar">
+              <div class="output-bar-left">
+                <span class="tag tag-emerald">SARIF 2.1.0</span>
+                <span class="file-pill">vulnbox/findings.sarif.json</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="d2-sarif">Copy</button>
+            </div>
+            <pre><code id="d2-sarif">{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "VulnBox",
+          "version": "0.1.0",
+          "rules": []
+        }
+      },
+      "results": []
+    }
+  ]
+}</code></pre>
+          </div>
+          <div class="code-card">
+            <div class="output-bar">
+              <div class="output-bar-left">
+                <span class="tag tag-violet">OpenVEX v0.2.0</span>
+                <span class="file-pill">vulnbox/openvex.json</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="d2-vex">Copy</button>
+            </div>
+            <pre><code id="d2-vex">{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://vulnbox.local/vex/58fdd34df9029a2d",
+  "author": "VulnBox v0.1.0",
+  "timestamp": "2026-12-04T23:22:56Z",
+  "version": 1,
+  "tooling": "vulnbox/0.1.0",
+  "statements": []
+}</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-vulnmd">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-sky">Markdown Artifact</span>
+              <span class="file-pill">artifacts/vulnbox/report.md</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d2-vulnmd">Copy</button>
+          </div>
+          <pre><code id="d2-vulnmd"># VulnBox Sandboxed Security &amp; Remediation Report
+
+| Field | Value |
+| :--- | :--- |
+| **Repository** | `~/projects/service-b` |
+| **Ecosystem** | `mixed` |
+| **LLM Assistance** | `disabled (deterministic only)` |
+| **Files Scrubbed / Secrets Redacted** | `3 files / 7 redactions` |
+| **Call Graph** | `549 nodes, 1,156 edges` |
+| **Total Findings** | `0` |
+| **Actively Confirmed (Live Loopback Probe)** | `0` |</code></pre>
+        </div>
+      </div>
+    </section>
+
     <section class="bordered">
       <div class="proof-grid">
         <div class="proof-item">

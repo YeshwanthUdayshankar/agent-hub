@@ -167,6 +167,102 @@ curl -s -X POST http://127.0.0.1:8765/api/goals/$GOAL_ID/worktree/discard \
       </div>
     </section>
 
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Sample Outputs &amp; Artifacts Produced</h2>
+      <p class="sec-sub">Exact unified Git diff, rendered document preview, and post-edit linter verification captured inside the isolated campaign worktree.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="out-diff">Unified Git Diff</button>
+        <button class="tab-btn" type="button" data-tab="out-wt-api">Worktree Diff API + Host Proof</button>
+        <button class="tab-btn" type="button" data-tab="out-postlint">Post-Edit lint-report.json</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="out-diff">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-violet">Isolated Worktree Diff</span>
+              <span class="file-pill">branch: agent-hub/goal-b7ff09c09a</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-emerald">1 file changed · +24 lines</span>
+            </div>
+          </div>
+          <pre><code>diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+new file mode 100644
+--- /dev/null
++++ b/CONTRIBUTING.md
+<span class="diff-hunk">@@ -0,0 +1,24 @@</span>
+<span class="diff-add">+# Contributing</span>
+<span class="diff-add">+</span>
+<span class="diff-add">+Thank you for contributing! Follow these steps to run tests and open a PR.</span>
+<span class="diff-add">+</span>
+<span class="diff-add">+## Local Setup &amp; Testing</span>
+<span class="diff-add">+</span>
+<span class="diff-add">+```bash</span>
+<span class="diff-add">+python -m venv .venv &amp;&amp; source .venv/bin/activate</span>
+<span class="diff-add">+pip install -e ".[dev]"</span>
+<span class="diff-add">+pytest -q</span>
+<span class="diff-add">+ruff check src tests</span>
+<span class="diff-add">+```</span>
+<span class="diff-add">+</span>
+<span class="diff-add">+## Submitting Pull Requests</span>
+<span class="diff-add">+</span>
+<span class="diff-add">+1. Create a focused feature branch off `main`.</span>
+<span class="diff-add">+2. Add unit or regression tests for new behavior or bug fixes.</span>
+<span class="diff-add">+3. Verify `pytest` and `ruff check` pass with zero errors.</span>
+<span class="diff-add">+4. Open a Pull Request describing the change and test coverage.</span></code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-wt-api">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-sky">API Response</span>
+              <span class="file-pill">GET /api/goals/{id} &rarr; worktree_diffs[]</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d3-wt-json">Copy JSON</button>
+          </div>
+          <pre><code id="d3-wt-json">{
+  "worktree_diffs": [
+    {
+      "repo_name": "my-service",
+      "branch": "agent-hub/goal-b7ff09c09a",
+      "has_changes": true,
+      "files": ["CONTRIBUTING.md"]
+    }
+  ],
+  "host_repo_status": "CLEAN (0 modified, 0 untracked files)",
+  "discard_response": { "discarded": true }
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-postlint">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-emerald">Step #2 Verifier Artifact</span>
+              <span class="file-pill">artifacts/lint-report.json</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d3-lint">Copy JSON</button>
+          </div>
+          <pre><code id="d3-lint">{
+  "mode": "check",
+  "target_repo": "~/projects/.agent-hub-worktrees/goal_b7ff09c09a/my-service",
+  "summary": {
+    "total": 0,
+    "errors": 0,
+    "warnings": 0,
+    "info": 0
+  },
+  "findings": []
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
     <section class="bordered">
       <div class="proof-grid">
         <div class="proof-item">

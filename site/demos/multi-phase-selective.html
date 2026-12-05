@@ -174,6 +174,104 @@ curl -s http://127.0.0.1:8765/api/goals/$GOAL_ID/plan.md -o campaign-plan.md</co
       </div>
     </section>
 
+    <section class="bordered" data-tab-group>
+      <h2 class="sec-title">Sample Outputs &amp; Artifacts Produced</h2>
+      <p class="sec-sub">See the exact combined Phase 1 + Phase 2 audit verdict, immutable JSON checkpoint snapshot, and living <code>plan.md</code> export.</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab-btn active" type="button" data-tab="out-verdict">Rendered Phase 1+2 Verdict</button>
+        <button class="tab-btn" type="button" data-tab="out-cp">verified-phase-2.json</button>
+        <button class="tab-btn" type="button" data-tab="out-planmd">Exported plan.md</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="out-verdict">
+        <div class="rendered-report">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-violet">Multi-Phase Verdict</span>
+              <span class="file-pill">final_report_md (Phase 2)</span>
+            </div>
+            <div class="output-bar-right">
+              <span class="tag tag-emerald">3/3 Completed · 10 Combined Facts</span>
+            </div>
+          </div>
+          <div class="rendered-body">
+            <h3>Combined Phase 1 + Phase 2 Security Audit Verdict</h3>
+            <p><strong>Policy:</strong> Read-only (<code>allow_edits: false</code>, <code>safe_sandbox</code>; <code>0</code> file diffs across all runs)</p>
+            <p><strong>Overall Verdict:</strong> <span style="color:var(--emerald);font-weight:700;">PASS — Clean (0 security or hygiene findings across Phase 1 and Phase 2)</span></p>
+            <h4>Phase 1 (Reused from Knowledge Graph — Not Re-Run)</h4>
+            <ul>
+              <li><strong>#1 Repo Linter Scan</strong> (<code>verified</code>, <code>exit=0</code>) — 0 errors, 0 warnings · <code>lint-report.json</code></li>
+              <li><strong>#2 MCP &amp; Skill Security Audit</strong> (<code>verified</code>, <code>exit=0</code>) — 0 critical/high/medium/low findings</li>
+            </ul>
+            <h4>Phase 2 (Incremental Addition via <code>/continue</code>)</h4>
+            <ul>
+              <li><strong>#3 VulnBox SAST &amp; Dependency Scan</strong> (<code>verified</code>, <code>exit=0</code>) — 0 exploitable CVEs · 5 artifacts (<code>report.md</code>, <code>findings.sarif.json</code>, <code>openvex.json</code>, CycloneDX VEX)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-cp">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-sky">Immutable Checkpoint</span>
+              <span class="file-pill">checkpoints/20261204T234449_verified-phase-2.json</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d5-cp-json">Copy JSON</button>
+          </div>
+          <pre><code id="d5-cp-json">{
+  "schema_version": "agent-hub.goal-state.v1",
+  "saved_at": "2026-12-04T23:44:49.739894+00:00",
+  "campaign": {
+    "id": "goal_36a9ab0a88",
+    "title": "Phase 2 VulnBox Scan & Combined Verdict",
+    "status": "succeeded",
+    "phase": 2,
+    "intents_total": 3,
+    "intents_completed": 3,
+    "facts_count": 10,
+    "goal_history": [
+      {
+        "phase": 1,
+        "status": "succeeded",
+        "intents_total": 2,
+        "intents_completed": 2,
+        "facts_count": 4
+      }
+    ]
+  }
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="out-planmd">
+        <div class="code-card">
+          <div class="output-bar">
+            <div class="output-bar-left">
+              <span class="tag tag-emerald">Living Export</span>
+              <span class="file-pill">GET /api/goals/{id}/plan.md (7.4 KB)</span>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="d5-planmd">Copy Markdown</button>
+          </div>
+          <pre><code id="d5-planmd"># Goal Plan: Phase 2 VulnBox Scan &amp; Combined Verdict
+- Campaign ID: `goal_36a9ab0a88` · Phase: `2` · Status: `succeeded`
+- Security Profile: `safe_sandbox` · Allow Edits: `false`
+
+## Action Graph (Intents)
+- [x] **Phase 1 #1** Repo Linter Scan (Syntax &amp; Secrets) — `verified`
+- [x] **Phase 1 #2** MCP &amp; Skill Security Audit — `verified`
+- [x] **Phase 2 #3** VulnBox SAST &amp; Dependency Scan — `verified`
+
+## Knowledge Graph (10 Distilled Facts)
+- `fact_b2cfe217` [verified_fact] Repo Linter Scan: 0 findings
+- `fact_1e409a82` [verified_fact] MCP &amp; Skill Security Audit: 0 findings
+- `fact_88c310f4` [verified_fact] VulnBox Scan: 0 findings (5 artifacts)</code></pre>
+        </div>
+      </div>
+    </section>
+
     <section class="bordered">
       <div class="proof-grid">
         <div class="proof-item">
