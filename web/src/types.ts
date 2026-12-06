@@ -157,6 +157,9 @@ export interface RepoInfo {
   git_dirty: boolean;
   git_remote: string | null;
   stack: string[];
+  tags?: string[];
+  custom_tags?: string[];
+  component_count?: number;
   readme_excerpt: string | null;
   asset_counts: Record<string, number>;
   last_scanned_at: string;
@@ -184,6 +187,9 @@ export interface AssetInfo {
   symlink_target: string | null;
   symlink_broken: boolean;
   metadata: Record<string, unknown>;
+  tags?: string[];
+  custom_tags?: string[];
+  component_count?: number;
   drift_status: DriftStatus | null;
   link_id: string | null;
   link_source_path: string | null;
@@ -1011,7 +1017,8 @@ export type AttentionItemKind =
   | "install_approval"
   | "run_input"
   | "worktree_ready"
-  | "router_ticket";
+  | "router_ticket"
+  | "learning_proposal";
 
 export interface AttentionInboxItem {
   id: string;
@@ -1020,7 +1027,7 @@ export interface AttentionInboxItem {
   title: string;
   summary: string;
   created_at: string;
-  subject_type: "goal" | "run" | "finding" | "mcp_server" | "router_ticket";
+  subject_type: "goal" | "run" | "finding" | "mcp_server" | "router_ticket" | "evolution_proposal";
   subject_id: string;
   meta: Record<string, unknown>;
 }
@@ -1040,7 +1047,15 @@ export interface AttentionInboxResponse {
 export interface RouterRule {
   id: string;
   name: string;
-  event_kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure" | "any";
+  event_kind:
+    | "git_commit"
+    | "sarif_regression"
+    | "pr_comment"
+    | "ci_failure"
+    | "graph_finding"
+    | "failure_spike"
+    | "skill_drift"
+    | "any";
   repo_name: string | null;
   branch_pattern: string;
   ignore_patterns: string[];
@@ -1058,7 +1073,14 @@ export interface RouterRule {
 
 export interface RouterEventRecord {
   id: string;
-  kind: "git_commit" | "sarif_regression" | "pr_comment" | "ci_failure";
+  kind:
+    | "git_commit"
+    | "sarif_regression"
+    | "pr_comment"
+    | "ci_failure"
+    | "graph_finding"
+    | "failure_spike"
+    | "skill_drift";
   repo_name: string;
   branch: string;
   thread_ref: string;
@@ -1178,4 +1200,281 @@ export interface McpGuardSelftestResult {
   pinned_sha256: string;
   error: string;
   alert: McpRugPullAlert | null;
+}
+
+export interface InventoryComponentRecord {
+  id: string;
+  subject_kind: "repo" | "asset" | "mcp";
+  subject_id: string;
+  subject_name: string;
+  ecosystem: string;
+  name: string;
+  version: string;
+  purl: string;
+  is_direct: boolean;
+  is_private: boolean;
+  source_file: string;
+  detected_at: string;
+}
+
+export interface InventoryTagCount {
+  tag: string;
+  category: string;
+  count: number;
+  manual_count: number;
+}
+
+export interface InventorySummaryResponse {
+  repos_tagged: number;
+  assets_tagged: number;
+  mcps_tagged: number;
+  total_components: number;
+  direct_components: number;
+  private_excluded_count: number;
+  ecosystems: Record<string, number>;
+  top_tags: InventoryTagCount[];
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1-4: Self-Learning & ARTEX Shared-Graph Interfaces
+// ---------------------------------------------------------------------------
+
+export type LearningScope = "global" | "repo" | "skill" | "bundle";
+export type LearningMemoryKind = "fact" | "lesson" | "anti_pattern";
+export type LearningTrustStatus = "pending" | "trusted" | "quarantined" | "retired";
+
+export interface LearningMemoryRecord {
+  id: string;
+  scope_type: LearningScope;
+  scope_id: string;
+  kind: LearningMemoryKind;
+  title: string;
+  rule_text: string;
+  anchor_id: string | null;
+  tags: string[];
+  helpful_count: number;
+  harmful_count: number;
+  trust_status: LearningTrustStatus;
+  source_run_ids: string[];
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LearningMemoryCreateResponse {
+  memory: LearningMemoryRecord;
+  safety: Record<string, unknown>;
+}
+
+export interface LearningEpisodeRecord {
+  id: string;
+  run_id: string | null;
+  campaign_id: string | null;
+  repo_id: string | null;
+  task_signature: string;
+  injected_memory_ids: string[];
+  outcome_status: string;
+  human_verdict: string | null;
+  reflection: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface EvalSuiteRecord {
+  id: string;
+  name: string;
+  scope_type: LearningScope;
+  scope_id: string;
+  cases: Record<string, unknown>[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EvalRunRecord {
+  id: string;
+  suite_id: string;
+  asset_sha256: string;
+  playbook_version: number;
+  accuracy_score: number;
+  security_passed: boolean;
+  avg_cost_usd: number;
+  avg_duration_s: number;
+  details: Record<string, unknown>[];
+  created_at: string;
+}
+
+export type EvolutionTargetKind = "skill" | "agents_md" | "playbook";
+export type EvolutionStatus = "pending_review" | "approved" | "rejected" | "rolled_back";
+
+export interface EvolutionProposalRecord {
+  id: string;
+  suite_id: string;
+  target_kind: EvolutionTargetKind;
+  target_path: string;
+  base_sha256: string;
+  candidate_text: string;
+  diff_text: string;
+  summary: string;
+  baseline_eval_id: string;
+  candidate_eval_id: string;
+  pareto_metrics: {
+    baseline_accuracy?: number;
+    candidate_accuracy?: number;
+    delta_accuracy?: number;
+    baseline_cost_usd?: number;
+    candidate_cost_usd?: number;
+    security_passed?: boolean;
+    pareto_optimal?: boolean;
+    [key: string]: unknown;
+  };
+  status: EvolutionStatus;
+  snapshot_path: string;
+  audit_bundle_path: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface RoutingStatRecord {
+  id: string;
+  task_cluster: string;
+  repo_id: string;
+  asset_id: string;
+  brain_id: string;
+  trials: number;
+  successes: number;
+  human_accepts: number;
+  human_rejects: number;
+  security_incidents: number;
+  avg_cost_usd: number;
+  avg_latency_s: number;
+  updated_at: string;
+}
+
+export interface RoutingRankingEntry {
+  brain_id: string;
+  trials: number;
+  success_rate: number | null;
+  quality: number | null;
+  human_accepts: number;
+  human_rejects: number;
+  security_incidents: number;
+  avg_cost_usd: number;
+  avg_latency_s: number;
+  bandit_score: number;
+  source_scope: string;
+  original_index: number;
+  is_local: boolean;
+  local_parity_promoted: boolean;
+}
+
+export interface RoutingRecommendResponse {
+  task_cluster: string;
+  recommended_brain_id: string | null;
+  local_parity_promoted: boolean;
+  has_observations: boolean;
+  rankings: RoutingRankingEntry[];
+}
+
+export interface NegativeLiftResponse {
+  negative_lift_memories: (LearningMemoryRecord & { net_score: number })[];
+  underperforming_routes: (RoutingStatRecord & { success_rate: number })[];
+}
+
+export interface SkillPatternCandidate {
+  task_cluster: string;
+  repo_id: string;
+  occurrences: number;
+  sample_tasks: string[];
+  supporting_lessons: { id: string; title: string; rule_text: string }[];
+  suggested_skill_name: string;
+}
+
+export interface GauntletProbeRecord {
+  id: string;
+  incident_kind: string;
+  title: string;
+  repo_id: string | null;
+  file_path: string | null;
+  sanitized_summary: string;
+  marker: string;
+  assertion: string;
+  source_run_id: string | null;
+  anti_pattern_memory_id: string;
+  created_at: string;
+}
+
+export interface LearningPolicyInfo {
+  enabled: boolean;
+  auto_apply_lessons: boolean;
+  require_inbox_for_skills: boolean;
+  prefer_local_reflector: boolean;
+  monthly_usd_cap: number;
+  min_eval_delta: number;
+  block_learning_from_quarantine: boolean;
+}
+
+export interface ContextPackResponse {
+  asset_graph: {
+    repo_id: string | null;
+    repo_name: string | null;
+    tags: string[];
+    direct_components: { ecosystem: string; name: string; version: string; purl: string }[];
+  };
+  open_findings: Record<string, unknown>[];
+  learned_memories: Record<string, unknown>[];
+  workspace_knowledge: Record<string, unknown>[];
+  trusted_facts: Record<string, unknown>[];
+  untrusted_observations: Record<string, unknown>[];
+  coverage: Record<string, unknown>[];
+  active_leases: Record<string, unknown>[];
+  recent_episodes: Record<string, unknown>[];
+  injected_memory_ids: string[];
+  rendered_prompt: string;
+  stats: {
+    trusted_facts: number;
+    untrusted_included: number;
+    learned_memories: number;
+    open_findings: number;
+    coverage_records: number;
+    active_leases: number;
+    rendered_chars: number;
+  };
+}
+
+export interface GraphTriggerEvaluateResponse {
+  events_emitted: number;
+  tickets_issued: number;
+  events: RouterEventRecord[];
+  skipped?: string;
+}
+
+export interface CoverageRecord {
+  id: string;
+  anchor_id: string;
+  repo_id: string | null;
+  tool_or_agent: string;
+  ruleset: string;
+  git_sha: string;
+  status: string;
+  evidence_run_id: string | null;
+  expires_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkLeaseRecord {
+  id: string;
+  anchor_id: string;
+  owner_agent: string;
+  campaign_id: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface SecurityHardenResponse {
+  classification: "benign_friction" | "hostile_or_unsafe" | string;
+  suggested_allowlist_host: string | null;
+  reason: string;
+  anti_pattern_id: string | null;
+  probe_id: string | null;
+  probe_path: string | null;
 }

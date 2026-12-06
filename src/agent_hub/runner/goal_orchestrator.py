@@ -15,6 +15,12 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
+from agent_hub.learning import (
+    build_context_pack,
+    recommend_brains,
+    record_memory,
+    record_routing_outcome,
+)
 from agent_hub.models import (
     GoalApproveRequest,
     GoalCampaignRecord,
@@ -28,6 +34,7 @@ from agent_hub.models import (
     GoalIntentRecord,
     GoalIntentUpdateRequest,
     GoalTraceMatch,
+    LearningEpisodeRecord,
     RunRequest,
     WorkspaceKnowledgeRecord,
 )
@@ -224,6 +231,11 @@ class GoalOrchestrator:
         facts = await self.db.list_goal_facts(campaign_id)
         now = utc_now_iso()
         count = 0
+        primary_repo_id = (
+            campaign.target_repo_ids[0]
+            if len(campaign.target_repo_ids) == 1
+            else None
+        )
         for f in facts:
             if f.trust != "trusted" or f.confidence != "high":
                 continue
@@ -246,6 +258,23 @@ class GoalOrchestrator:
                     updated_at=now,
                 )
             )
+            try:
+                await record_memory(
+                    self.db,
+                    scope_type="repo" if primary_repo_id else "global",
+                    scope_id=primary_repo_id or "*",
+                    kind="fact",
+                    title=f.title,
+                    rule_text=f.detail[:1200] or f.title,
+                    anchor_id=f.anchor,
+                    tags=[f.anchor, f.kind],
+                    source_run_id=f.source_run_id,
+                    requested_trust="trusted",
+                    source_run_trusted=True,
+                    data_dir=self.config.data_dir,
+                )
+            except Exception:
+                pass
             count += 1
         return count
 
@@ -447,6 +476,32 @@ class GoalOrchestrator:
             env_profile=campaign.env_profile,
             model_override=campaign.model_override,
         )
+        if len(pool.brains) > 1:
+            try:
+                primary_repo_id = (
+                    campaign.target_repo_ids[0]
+                    if len(campaign.target_repo_ids) == 1
+                    else None
+                )
+                local_ids = {
+                    b.id for b in pool.brains if b.provider in ("ollama", "lmstudio")
+                }
+                rec = await recommend_brains(
+                    self.db,
+                    task_text=campaign.goal_prompt,
+                    candidate_brain_ids=[b.id for b in pool.brains],
+                    repo_id=primary_repo_id,
+                    local_brain_ids=local_ids,
+                )
+                if rec.get("has_observations"):
+                    rankings = rec.get("rankings") or []
+                    order_scores = {
+                        r["brain_id"]: float(len(rankings) - idx)
+                        for idx, r in enumerate(rankings)
+                    }
+                    pool.reorder_by_scores(order_scores)
+            except Exception:
+                pass
         return pool, env
 
     async def _persist_planned_intents(
@@ -1065,6 +1120,15 @@ class GoalOrchestrator:
         ws_knowledge = await self.db.list_workspace_knowledge(limit=15)
         existing_intents = await self.db.list_goal_intents(campaign_id)
         existing_facts = await self.db.list_goal_facts(campaign_id)
+        primary_repo_id = target_repos[0].id if len(target_repos) == 1 else None
+        context_pack = await build_context_pack(
+            self.db,
+            task=campaign.goal_prompt,
+            repo_id=primary_repo_id,
+            campaign_id=campaign.id,
+            token_budget=2500,
+            include_untrusted=False,
+        )
 
         failover_notes: list[tuple[str, str, str]] = []
 
@@ -1084,6 +1148,7 @@ class GoalOrchestrator:
                 existing_facts=existing_facts,
                 mcp_servers=mcp_servers,
                 workspace_knowledge=ws_knowledge,
+                context_pack=context_pack,
                 revision_feedback=revision_feedback,
                 on_failover=_on_failover,
             )
@@ -1517,6 +1582,15 @@ class GoalOrchestrator:
         assets = await self.db.list_assets()
         intents = await self.db.list_goal_intents(campaign_id)
         facts = await self.db.list_goal_facts(campaign_id)
+        primary_repo_id = target_repos[0].id if len(target_repos) == 1 else None
+        wakeup_pack = await build_context_pack(
+            self.db,
+            task=campaign.goal_prompt,
+            repo_id=primary_repo_id,
+            campaign_id=campaign.id,
+            token_budget=2000,
+            include_untrusted=False,
+        )
 
         failovers: list[tuple[str, str, str]] = []
 
@@ -1533,6 +1607,7 @@ class GoalOrchestrator:
             assets=assets,
             intents=intents,
             facts=facts,
+            context_pack=wakeup_pack,
             on_failover=_on_failover,
         )
         for fid, nid, fmsg in failovers:
@@ -1791,15 +1866,20 @@ class GoalOrchestrator:
                         }
                     )
 
-        # Build concise contextual prompt including relevant verified facts on the same anchor/repo
-        existing_facts = await self.db.list_goal_facts(campaign.id)
-        fact_lines = [
-            f"- [{f.kind}] ({f.anchor}) {f.title}: {f.detail[:220]}"
-            for f in existing_facts[-12:]
-        ]
+        # Build bounded, trust-fenced Context Pack combining Asset Graph, SARIF findings,
+        # learned rules, and anchor-relevant verified facts (filtering out untrusted facts)
+        worker_pack = await build_context_pack(
+            self.db,
+            task=intent.objective,
+            repo_id=intent.target_repo_id,
+            anchor=intent.anchor,
+            campaign_id=campaign.id,
+            token_budget=2000,
+            include_untrusted=False,
+        )
         context_block = (
-            "Verified Knowledge Graph Facts from prior steps:\n" + "\n".join(fact_lines) + "\n\n"
-            if fact_lines
+            f"{worker_pack['rendered_prompt']}\n\n"
+            if worker_pack.get("rendered_prompt")
             else ""
         )
         worker_prompt = (
@@ -2009,6 +2089,39 @@ class GoalOrchestrator:
             )
             intent_status = "completed" if ver_status != "failed" else "failed"
             worker_failed = intent_status == "failed"
+            try:
+                await self.db.insert_learning_episode(
+                    LearningEpisodeRecord(
+                        id=f"ep_{uuid.uuid4().hex[:12]}",
+                        run_id=final_run.id,
+                        campaign_id=campaign.id,
+                        repo_id=intent.target_repo_id,
+                        task_signature=intent.title,
+                        injected_memory_ids=list(worker_pack.get("injected_memory_ids") or []),
+                        outcome_status=intent_status,
+                        created_at=utc_now_iso(),
+                    )
+                )
+            except Exception:
+                pass
+            try:
+                used_brain = final_run.brain_id or (primary_brain.id if primary_brain else "")
+                if used_brain:
+                    sec_inc = int(final_run.security_alerts_count or 0) + (
+                        1 if final_run.exit_code == -9 else 0
+                    )
+                    await record_routing_outcome(
+                        self.db,
+                        task_text=f"{intent.title} {intent.objective}",
+                        brain_id=used_brain,
+                        succeeded=(intent_status == "completed"),
+                        repo_id=intent.target_repo_id,
+                        asset_id=intent.assigned_asset_id,
+                        security_incidents=sec_inc,
+                        cost_usd=float(final_run.total_cost_usd or 0.0),
+                    )
+            except Exception:
+                pass
             await self.db.update_goal_intent(
                 intent.id,
                 status=intent_status,

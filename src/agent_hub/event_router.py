@@ -36,7 +36,7 @@ def _utc_now() -> str:
 class RouterRule(BaseModel):
     id: str = Field(default_factory=lambda: f"rule_{uuid.uuid4().hex[:8]}")
     name: str
-    event_kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "any"] = "any"
+    event_kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "graph_finding", "failure_spike", "skill_drift", "any"] = "any"
     repo_name: str | None = None
     branch_pattern: str = "*"
     ignore_patterns: list[str] = Field(default_factory=list)
@@ -58,7 +58,7 @@ class RouterRule(BaseModel):
 
 class RouterRuleCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    event_kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "any"] = "any"
+    event_kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "graph_finding", "failure_spike", "skill_drift", "any"] = "any"
     repo_name: str | None = None
     branch_pattern: str = "*"
     ignore_patterns: list[str] = Field(default_factory=list)
@@ -76,7 +76,7 @@ class RouterRuleCreateRequest(BaseModel):
 
 
 class RouterEventIngestRequest(BaseModel):
-    kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure"]
+    kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "graph_finding", "failure_spike", "skill_drift"]
     repo_name: str = Field(min_length=1, max_length=160)
     branch: str = ""
     thread_ref: str = ""
@@ -88,7 +88,7 @@ class RouterEventIngestRequest(BaseModel):
 
 class RouterEventRecord(BaseModel):
     id: str = Field(default_factory=lambda: f"evt_{uuid.uuid4().hex[:10]}")
-    kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure"]
+    kind: Literal["git_commit", "sarif_regression", "pr_comment", "ci_failure", "graph_finding", "failure_spike", "skill_drift"]
     repo_name: str
     branch: str = ""
     thread_ref: str = ""
@@ -558,7 +558,7 @@ class EventRouterService:
                 if rule.branch_pattern and rule.branch_pattern != "*" and req.branch:
                     if not fnmatch.fnmatch(req.branch, rule.branch_pattern):
                         continue
-                if req.kind == "sarif_regression":
+                if req.kind in ("sarif_regression", "graph_finding"):
                     if _SEV_RANK.get(req.severity, 0) < _SEV_RANK.get(rule.min_severity, 3):
                         ev = RouterEventRecord(
                             kind=req.kind,

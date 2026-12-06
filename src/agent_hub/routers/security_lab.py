@@ -19,6 +19,7 @@ from agent_hub.attention import acknowledge_attention_item, build_attention_inbo
 from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.config import save_config
 from agent_hub.gauntlet import run_honey_repo_gauntlet, run_live_sandbox_selftest
+from agent_hub.learning import record_human_verdict, record_routing_outcome
 from agent_hub.models import (
     GoalCreateRequest,
     GoalInstallRequestRecord,
@@ -483,6 +484,44 @@ async def api_pick_arena_winner(
         match["notes"] = req.notes.strip()
     match["updated_at"] = utc_now_iso()
     await db.upsert_arena_match(match)
+    try:
+        target_repo_id = match.get("target_repo_id")
+        await record_human_verdict(
+            db,
+            run_id=req.winner_run_id,
+            verdict="arena_winner",
+            feedback=req.notes.strip() or None,
+            repo_id=target_repo_id,
+            data_dir=request.app.state.config.data_dir,
+        )
+        for entry in match.get("entries", []):
+            eid = entry.get("run_id")
+            if eid and eid != req.winner_run_id:
+                await record_human_verdict(
+                    db,
+                    run_id=str(eid),
+                    verdict="arena_loser",
+                    repo_id=target_repo_id,
+                    data_dir=request.app.state.config.data_dir,
+                )
+            if eid:
+                r_obj = await db.get_run(str(eid))
+                b_id = (r_obj.brain_id if r_obj else None) or entry.get("brain_id")
+                if b_id:
+                    is_win = eid == req.winner_run_id
+                    await record_routing_outcome(
+                        db,
+                        task_text=str(match.get("prompt") or match.get("title") or ""),
+                        brain_id=str(b_id),
+                        succeeded=(r_obj.status == "succeeded") if r_obj else is_win,
+                        repo_id=target_repo_id,
+                        asset_id=r_obj.asset_id if r_obj else entry.get("asset_id"),
+                        human_verdict="arena_winner" if is_win else "arena_loser",
+                        security_incidents=int(r_obj.security_alerts_count or 0) if r_obj else 0,
+                        cost_usd=float(r_obj.total_cost_usd or 0.0) if r_obj else 0.0,
+                    )
+    except Exception:
+        pass
     scorecard = await build_arena_scorecard(db, orch, match)
     if applied_result is not None:
         scorecard["applied_worktree"] = applied_result

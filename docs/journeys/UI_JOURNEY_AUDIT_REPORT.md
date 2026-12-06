@@ -42,3 +42,15 @@
 | Automated Backend (`pytest`) | 60/60 | **60/60 passed** |
 | Automated Playwright E2E (`test:ui`) | 18/18 | **18/18 passed** |
 | Live Visual Journeys 11–13 (`capture-super-agent-journeys.mjs`) | Passed | **Passed (0 console/page/HTTP errors, 0 overflows at 1440×920 & 1280×800)** |
+
+---
+
+## Follow-Up Audit: Phase 5 Learning Lab & 23-Flow Multi-Viewport Sweep (2026-12-05)
+
+**Scope:** Added `#/learning` (`LearningLabView.tsx`), `#/inbox` `learning_proposal` controls, full Flow 23 interactive coverage, and an automated viewport sweep across all **13 top-level sidebar routes** at **`1440×900`** and **`1280×800`**.
+
+| Item | Finding Observed | Fix Implemented & Verified |
+|---|---|---|
+| **Hash Synchronization (`App.tsx`)** | Clicking sidebar navigation buttons updated React state (`section`) without syncing `window.location.hash`, breaking reload bookmarking for direct views such as `#/learning`. | Synced `window.history.replaceState(null, "", \`#/${item.id}\`)` on sidebar navigation and added `"learning-lab"` / `"playbooks"` aliases. |
+| **Learning Lab End-to-End Parity (`LearningLabView.tsx`)** | Users could inspect Eval Suites, Episodes, Leases, Coverage, and Gauntlet probes, but lacked inline UI forms for drafting new Skill Proposals, creating Eval Suites, and recording Security Incidents without REST/MCP calls. | Added **Recent Learning Episodes** table, **+ Draft Skill Proposal** form, **+ New Eval Suite** + expandable Run History, **+ Record Security Incident** form, **Active Work Leases & Coverage** cards, `<code>policy.yaml</code>` typography fix, and underperforming-route warnings. |
+| **Playwright 23-Flow E2E & Overflow Sweep (`web/e2e/ui.e2e.mjs`)** | — | **23/23 UI flows passed** (duration 17s, `0` uncaught page errors, `0` console errors, `0` HTTP `>= 400` responses, `0` horizontal overflows across all 13 routes at `1440×900` and `1280×800`). |

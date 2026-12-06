@@ -338,6 +338,7 @@ def _build_dual_graph_snapshot(
     facts: list[GoalFactRecord],
     mcp_servers: list[McpServerRecord] | None = None,
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
+    context_pack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     facts_by_anchor: dict[str, list[dict[str, Any]]] = {}
     for f in facts[-60:]:
@@ -402,6 +403,19 @@ def _build_dual_graph_snapshot(
             for it in intents
         ],
         "knowledge_graph_facts_by_anchor": facts_by_anchor,
+        **(
+            {
+                "shared_context_pack": {
+                    "asset_graph": context_pack.get("asset_graph", {}),
+                    "open_findings": context_pack.get("open_findings", [])[:8],
+                    "learned_memories": context_pack.get("learned_memories", [])[:8],
+                    "coverage": context_pack.get("coverage", [])[:6],
+                    "active_leases": context_pack.get("active_leases", [])[:6],
+                }
+            }
+            if context_pack
+            else {}
+        ),
     }
 
 
@@ -573,6 +587,7 @@ def generate_goal_plan(
     existing_facts: list[GoalFactRecord] | None = None,
     mcp_servers: list[McpServerRecord] | None = None,
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
+    context_pack: dict[str, Any] | None = None,
     revision_feedback: str | None = None,
     on_failover: Callable[[str, str, str], None] | None = None,
 ) -> PlannerPlanResult:
@@ -585,6 +600,7 @@ def generate_goal_plan(
         existing_facts or [],
         mcp_servers=mcp_servers,
         workspace_knowledge=workspace_knowledge,
+        context_pack=context_pack,
     )
     system_prompt = (
         "You are the Strategist Planner in Agent Hub's ARTEX-inspired Dual-Graph Goal Orchestrator.\n"
@@ -794,13 +810,16 @@ def evaluate_graph_wakeup(
     assets: list[AssetInfo],
     intents: list[GoalIntentRecord],
     facts: list[GoalFactRecord],
+    context_pack: dict[str, Any] | None = None,
     on_failover: Callable[[str, str, str], None] | None = None,
 ) -> PlannerWakeupResult:
     """Stateless Planner wake-up triggered whenever a Worker commits new facts."""
     pending_or_active = [
         it for it in intents if it.status in ("approved", "queued", "running")
     ]
-    snapshot = _build_dual_graph_snapshot(campaign, target_repos, assets, intents, facts)
+    snapshot = _build_dual_graph_snapshot(
+        campaign, target_repos, assets, intents, facts, context_pack=context_pack
+    )
 
     if not pool.brains:
         if pending_or_active:

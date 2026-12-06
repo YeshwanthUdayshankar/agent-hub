@@ -568,6 +568,19 @@ class ModelPool:
             entry.fail_count = 0
             entry.success_count += 1
 
+    def reorder_by_scores(self, score_by_brain_id: dict[str, float]) -> list[str]:
+        """Reorder pool entries descending by empirical bandit score while preserving unscored order."""
+        indexed = list(enumerate(self._entries))
+        indexed.sort(
+            key=lambda item: (
+                0 if item[1].brain.id in score_by_brain_id else 1,
+                -float(score_by_brain_id.get(item[1].brain.id, 0.0)),
+                item[0],
+            )
+        )
+        self._entries = [item[1] for item in indexed]
+        return [e.brain.id for e in self._entries]
+
     def mark_failed(
         self,
         brain_id: str,

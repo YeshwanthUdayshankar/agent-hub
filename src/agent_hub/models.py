@@ -26,6 +26,9 @@ class RepoInfo(BaseModel):
     git_dirty: bool = False
     git_remote: str | None = None
     stack: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    custom_tags: list[str] = Field(default_factory=list)
+    component_count: int = 0
     readme_excerpt: str | None = None
     asset_counts: dict[str, int] = Field(default_factory=dict)
     last_scanned_at: str
@@ -80,6 +83,9 @@ class AssetInfo(BaseModel):
     symlink_target: str | None = None
     symlink_broken: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
+    custom_tags: list[str] = Field(default_factory=list)
+    component_count: int = 0
     drift_status: DriftStatus | None = None
     link_id: str | None = None
     link_source_path: str | None = None
@@ -835,3 +841,303 @@ class WorkspaceKnowledgeRecord(BaseModel):
     tags: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Deterministic Inventory Tagging & SBOM Components (Threat Watchtower Foundation)
+# ---------------------------------------------------------------------------
+
+InventorySubjectKind = Literal["repo", "asset", "mcp"]
+InventoryTagCategory = Literal[
+    "lang", "framework", "runtime", "infra", "surface", "posture", "ai", "custom"
+]
+InventoryEcosystem = Literal[
+    "pypi", "npm", "golang", "cargo", "oci", "github-actions", "cli", "mcp"
+]
+
+
+class InventoryTagRecord(BaseModel):
+    subject_kind: InventorySubjectKind
+    subject_id: str
+    tag: str
+    category: InventoryTagCategory = "custom"
+    source: Literal["auto", "manual"] = "auto"
+    created_at: str
+
+
+class InventoryComponentRecord(BaseModel):
+    id: str
+    subject_kind: InventorySubjectKind
+    subject_id: str
+    subject_name: str
+    ecosystem: InventoryEcosystem
+    name: str
+    version: str = ""
+    purl: str
+    is_direct: bool = True
+    is_private: bool = False
+    source_file: str = ""
+    detected_at: str
+
+
+class UpdateTagsRequest(BaseModel):
+    custom_tags: list[str] = Field(default_factory=list)
+
+
+class InventorySummaryResponse(BaseModel):
+    repos_tagged: int = 0
+    assets_tagged: int = 0
+    mcps_tagged: int = 0
+    total_components: int = 0
+    direct_components: int = 0
+    private_excluded_count: int = 0
+    ecosystems: dict[str, int] = Field(default_factory=dict)
+    top_tags: list[dict[str, Any]] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Self-Learning Memory, Coverage & Multi-Agent Lease Models
+# ---------------------------------------------------------------------------
+
+LearningScope = Literal["global", "repo", "skill", "bundle"]
+LearningMemoryKind = Literal["fact", "lesson", "anti_pattern"]
+LearningTrustStatus = Literal["pending", "trusted", "quarantined", "retired"]
+
+
+class LearningMemoryRecord(BaseModel):
+    id: str
+    scope_type: LearningScope = "global"
+    scope_id: str = "*"
+    kind: LearningMemoryKind = "lesson"
+    title: str
+    rule_text: str
+    anchor_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    helpful_count: int = 0
+    harmful_count: int = 0
+    trust_status: LearningTrustStatus = "pending"
+    source_run_ids: list[str] = Field(default_factory=list)
+    version: int = 1
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class LearningEpisodeRecord(BaseModel):
+    id: str
+    run_id: str | None = None
+    campaign_id: str | None = None
+    repo_id: str | None = None
+    task_signature: str = ""
+    injected_memory_ids: list[str] = Field(default_factory=list)
+    outcome_status: str = "succeeded"
+    human_verdict: str | None = None
+    reflection: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = ""
+
+
+class CoverageRecord(BaseModel):
+    id: str
+    anchor_id: str
+    repo_id: str | None = None
+    tool_or_agent: str
+    ruleset: str = ""
+    git_sha: str = ""
+    status: str = "clean"
+    evidence_run_id: str | None = None
+    expires_at: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class WorkLeaseRecord(BaseModel):
+    id: str
+    anchor_id: str
+    owner_agent: str
+    campaign_id: str | None = None
+    expires_at: str
+    created_at: str = ""
+
+
+class LearningMemoryCreateRequest(BaseModel):
+    scope_type: LearningScope = "global"
+    scope_id: str = "*"
+    kind: LearningMemoryKind = "lesson"
+    title: str = Field(min_length=1, max_length=200)
+    rule_text: str = Field(min_length=1, max_length=4000)
+    anchor_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    source_run_id: str | None = None
+    trust_status: LearningTrustStatus = "pending"
+
+
+class MemoryVoteRequest(BaseModel):
+    vote: Literal["helpful", "harmful"]
+
+
+class MemoryStatusRequest(BaseModel):
+    trust_status: LearningTrustStatus
+
+
+class ContextPackRequest(BaseModel):
+    task: str = ""
+    repo_id: str | None = None
+    anchor: str | None = None
+    campaign_id: str | None = None
+    token_budget: int = Field(default=3500, ge=200, le=20000)
+    include_untrusted: bool = False
+
+
+class CoverageCreateRequest(BaseModel):
+    anchor_id: str = Field(min_length=1, max_length=240)
+    repo_id: str | None = None
+    tool_or_agent: str = Field(min_length=1, max_length=120)
+    ruleset: str = ""
+    git_sha: str = ""
+    status: str = "clean"
+    evidence_run_id: str | None = None
+    ttl_hours: int = Field(default=24, ge=1, le=720)
+
+
+class LeaseClaimRequest(BaseModel):
+    anchor_id: str = Field(min_length=1, max_length=240)
+    owner_agent: str = Field(min_length=1, max_length=120)
+    campaign_id: str | None = None
+    ttl_seconds: int = Field(default=300, ge=10, le=86400)
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Eval Suites, Eval Runs & GEPA Pareto Evolution Proposal Models
+# ---------------------------------------------------------------------------
+
+EvolutionTargetKind = Literal["skill", "agents_md", "playbook"]
+EvolutionStatus = Literal["pending_review", "approved", "rejected", "rolled_back"]
+
+
+class EvalSuiteRecord(BaseModel):
+    id: str
+    name: str
+    scope_type: LearningScope = "repo"
+    scope_id: str = "*"
+    cases: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class EvalRunRecord(BaseModel):
+    id: str
+    suite_id: str
+    asset_sha256: str = ""
+    playbook_version: int = 1
+    accuracy_score: float = 0.0
+    security_passed: bool = True
+    avg_cost_usd: float = 0.0
+    avg_duration_s: float = 0.0
+    details: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class EvolutionProposalRecord(BaseModel):
+    id: str
+    suite_id: str
+    target_kind: EvolutionTargetKind
+    target_path: str
+    base_sha256: str
+    candidate_text: str
+    diff_text: str
+    summary: str = ""
+    baseline_eval_id: str
+    candidate_eval_id: str
+    pareto_metrics: dict[str, Any] = Field(default_factory=dict)
+    status: EvolutionStatus = "pending_review"
+    snapshot_path: str = ""
+    audit_bundle_path: str | None = None
+    created_at: str = ""
+    resolved_at: str | None = None
+
+
+class EvalSuiteCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    scope_type: LearningScope = "repo"
+    scope_id: str = "*"
+    cases: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ProposalResolveRequest(BaseModel):
+    feedback: str = ""
+    force: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Adaptive Contextual Bandit Routing & Negative-Lift Pruning Models
+# ---------------------------------------------------------------------------
+
+
+class RoutingStatRecord(BaseModel):
+    id: str
+    task_cluster: str
+    repo_id: str = "*"
+    asset_id: str = "*"
+    brain_id: str
+    trials: int = 0
+    successes: int = 0
+    human_accepts: int = 0
+    human_rejects: int = 0
+    security_incidents: int = 0
+    avg_cost_usd: float = 0.0
+    avg_latency_s: float = 0.0
+    updated_at: str = ""
+
+
+class RoutingOutcomeRequest(BaseModel):
+    task_text: str = Field(min_length=1, max_length=2000)
+    brain_id: str = Field(min_length=1, max_length=160)
+    succeeded: bool = True
+    repo_id: str | None = None
+    asset_id: str | None = None
+    human_verdict: str | None = None
+    security_incidents: int = Field(default=0, ge=0)
+    cost_usd: float = Field(default=0.0, ge=0.0)
+    latency_s: float = Field(default=0.0, ge=0.0)
+
+
+class RoutingRecommendRequest(BaseModel):
+    task_text: str = ""
+    repo_id: str | None = None
+    asset_id: str | None = None
+    candidate_brain_ids: list[str] = Field(default_factory=list)
+    local_parity_threshold: float = Field(default=0.85, ge=0.5, le=1.0)
+
+
+class RetireMemoriesRequest(BaseModel):
+    memory_ids: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Auto-Skill Synthesis, Security Hardening & Graph Event Triggers
+# ---------------------------------------------------------------------------
+
+
+class SkillSynthesizeRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    task_cluster: str = "general"
+    description: str = Field(min_length=4, max_length=600)
+    steps: list[str] = Field(default_factory=list)
+    repo_id: str | None = None
+    target_path: str | None = None
+    guardrails: list[str] = Field(default_factory=list)
+
+
+class SecurityIncidentRequest(BaseModel):
+    incident_kind: str = Field(min_length=2, max_length=100)
+    title: str = Field(min_length=2, max_length=200)
+    detail: str = Field(min_length=1, max_length=2000)
+    repo_id: str | None = None
+    run_id: str | None = None
+    target_host: str | None = None
+    file_path: str | None = None
+
+
+class GraphTriggerEvaluateRequest(BaseModel):
+    repo_name: str = Field(min_length=1, max_length=160)
+    repo_id: str | None = None
+    failure_threshold: int = Field(default=3, ge=1, le=50)

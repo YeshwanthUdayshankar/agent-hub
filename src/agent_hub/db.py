@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -10,16 +13,28 @@ import aiosqlite
 from agent_hub.models import (
     AssetInfo,
     AssetLinkInfo,
+    CoverageRecord,
+    EvalRunRecord,
+    EvalSuiteRecord,
+    EvolutionProposalRecord,
     GoalCampaignRecord,
     GoalEventRecord,
     GoalFactRecord,
     GoalInstallRequestRecord,
     GoalIntentRecord,
+    InventoryComponentRecord,
+    InventorySubjectKind,
+    InventorySummaryResponse,
+    InventoryTagRecord,
+    LearningEpisodeRecord,
+    LearningMemoryRecord,
     McpServerRecord,
     RepoInfo,
+    RoutingStatRecord,
     RunRecord,
     ScheduleRecord,
     TemplateRecord,
+    WorkLeaseRecord,
     WorkspaceKnowledgeRecord,
 )
 
@@ -374,6 +389,169 @@ CREATE INDEX IF NOT EXISTS idx_goal_facts_campaign ON goal_facts(campaign_id, an
 CREATE INDEX IF NOT EXISTS idx_goal_events_campaign ON goal_events(campaign_id, seq);
 CREATE INDEX IF NOT EXISTS idx_goal_installs_campaign ON goal_install_requests(campaign_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_workspace_knowledge_anchor ON workspace_knowledge(anchor, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS inventory_tags (
+  subject_kind TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'custom',
+  source TEXT NOT NULL DEFAULT 'auto',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (subject_kind, subject_id, tag)
+);
+
+CREATE TABLE IF NOT EXISTS inventory_components (
+  id TEXT PRIMARY KEY,
+  subject_kind TEXT NOT NULL,
+  subject_id TEXT NOT NULL,
+  subject_name TEXT NOT NULL,
+  ecosystem TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '',
+  purl TEXT NOT NULL,
+  is_direct INTEGER NOT NULL DEFAULT 1,
+  is_private INTEGER NOT NULL DEFAULT 0,
+  source_file TEXT NOT NULL DEFAULT '',
+  detected_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inv_tags_subject ON inventory_tags(subject_kind, subject_id);
+CREATE INDEX IF NOT EXISTS idx_inv_tags_tag ON inventory_tags(tag);
+CREATE INDEX IF NOT EXISTS idx_inv_comps_subject ON inventory_components(subject_kind, subject_id);
+CREATE INDEX IF NOT EXISTS idx_inv_comps_eco_name ON inventory_components(ecosystem, name);
+CREATE INDEX IF NOT EXISTS idx_inv_comps_purl ON inventory_components(purl);
+
+CREATE TABLE IF NOT EXISTS learning_memories (
+  id TEXT PRIMARY KEY,
+  scope_type TEXT NOT NULL,
+  scope_id TEXT NOT NULL DEFAULT '*',
+  kind TEXT NOT NULL DEFAULT 'lesson',
+  title TEXT NOT NULL,
+  rule_text TEXT NOT NULL,
+  anchor_id TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  helpful_count INTEGER NOT NULL DEFAULT 0,
+  harmful_count INTEGER NOT NULL DEFAULT 0,
+  trust_status TEXT NOT NULL DEFAULT 'pending',
+  source_run_ids_json TEXT NOT NULL DEFAULT '[]',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_learning_mem_scope ON learning_memories(scope_type, scope_id, trust_status);
+CREATE INDEX IF NOT EXISTS idx_learning_mem_anchor ON learning_memories(anchor_id);
+
+CREATE TABLE IF NOT EXISTS learning_episodes (
+  id TEXT PRIMARY KEY,
+  run_id TEXT,
+  campaign_id TEXT,
+  repo_id TEXT,
+  task_signature TEXT NOT NULL DEFAULT '',
+  injected_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+  outcome_status TEXT NOT NULL DEFAULT 'succeeded',
+  human_verdict TEXT,
+  reflection_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_learning_ep_run ON learning_episodes(run_id);
+CREATE INDEX IF NOT EXISTS idx_learning_ep_repo ON learning_episodes(repo_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS coverage_records (
+  id TEXT PRIMARY KEY,
+  anchor_id TEXT NOT NULL,
+  repo_id TEXT,
+  tool_or_agent TEXT NOT NULL,
+  ruleset TEXT NOT NULL DEFAULT '',
+  git_sha TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'clean',
+  evidence_run_id TEXT,
+  expires_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_coverage_anchor_repo ON coverage_records(anchor_id, repo_id);
+
+CREATE TABLE IF NOT EXISTS work_leases (
+  id TEXT PRIMARY KEY,
+  anchor_id TEXT UNIQUE NOT NULL,
+  owner_agent TEXT NOT NULL,
+  campaign_id TEXT,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_leases_exp ON work_leases(expires_at);
+
+CREATE TABLE IF NOT EXISTS eval_suites (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  scope_type TEXT NOT NULL DEFAULT 'repo',
+  scope_id TEXT NOT NULL DEFAULT '*',
+  cases_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_suites_scope ON eval_suites(scope_type, scope_id);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+  id TEXT PRIMARY KEY,
+  suite_id TEXT NOT NULL,
+  asset_sha256 TEXT NOT NULL DEFAULT '',
+  playbook_version INTEGER NOT NULL DEFAULT 1,
+  accuracy_score REAL NOT NULL DEFAULT 0.0,
+  security_passed INTEGER NOT NULL DEFAULT 1,
+  avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+  avg_duration_s REAL NOT NULL DEFAULT 0.0,
+  details_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_runs_suite ON eval_runs(suite_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS evolution_proposals (
+  id TEXT PRIMARY KEY,
+  suite_id TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  base_sha256 TEXT NOT NULL,
+  candidate_text TEXT NOT NULL,
+  diff_text TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  baseline_eval_id TEXT NOT NULL,
+  candidate_eval_id TEXT NOT NULL,
+  pareto_metrics_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending_review',
+  snapshot_path TEXT NOT NULL DEFAULT '',
+  audit_bundle_path TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_evo_prop_status ON evolution_proposals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_evo_prop_suite ON evolution_proposals(suite_id);
+
+CREATE TABLE IF NOT EXISTS routing_stats (
+  id TEXT PRIMARY KEY,
+  task_cluster TEXT NOT NULL,
+  repo_id TEXT NOT NULL DEFAULT '*',
+  asset_id TEXT NOT NULL DEFAULT '*',
+  brain_id TEXT NOT NULL,
+  trials INTEGER NOT NULL DEFAULT 0,
+  successes INTEGER NOT NULL DEFAULT 0,
+  human_accepts INTEGER NOT NULL DEFAULT 0,
+  human_rejects INTEGER NOT NULL DEFAULT 0,
+  security_incidents INTEGER NOT NULL DEFAULT 0,
+  avg_cost_usd REAL NOT NULL DEFAULT 0.0,
+  avg_latency_s REAL NOT NULL DEFAULT 0.0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_routing_stats_ctx ON routing_stats(task_cluster, repo_id, asset_id);
+CREATE INDEX IF NOT EXISTS idx_routing_stats_brain ON routing_stats(brain_id);
 """
 
 
@@ -436,6 +614,11 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
             ("templates", "sandbox_backend", "TEXT NOT NULL DEFAULT 'auto'"),
             ("templates", "mandate_json", "TEXT"),
         ],
+    ),
+    (
+        5,
+        "inventory_tags_and_sbom_components",
+        [],
     ),
 ]
 
@@ -551,7 +734,32 @@ class HubDatabase:
                 await self.conn.execute("DELETE FROM repos")
             await self.conn.commit()
 
-    async def list_repos(self) -> list[RepoInfo]:
+    async def _load_subject_inventory_maps(
+        self, subject_kind: InventorySubjectKind
+    ) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, int]]:
+        tags_map: dict[str, list[str]] = {}
+        custom_map: dict[str, list[str]] = {}
+        t_cur = await self.conn.execute(
+            "SELECT subject_id, tag, source FROM inventory_tags WHERE subject_kind = ? ORDER BY tag ASC",
+            (subject_kind,),
+        )
+        async for row in t_cur:
+            sid = row["subject_id"]
+            tag = row["tag"]
+            tags_map.setdefault(sid, []).append(tag)
+            if row["source"] == "manual":
+                custom_map.setdefault(sid, []).append(tag)
+
+        comp_counts: dict[str, int] = {}
+        c_cur = await self.conn.execute(
+            "SELECT subject_id, COUNT(*) AS cnt FROM inventory_components WHERE subject_kind = ? GROUP BY subject_id",
+            (subject_kind,),
+        )
+        async for row in c_cur:
+            comp_counts[row["subject_id"]] = int(row["cnt"])
+        return tags_map, custom_map, comp_counts
+
+    async def list_repos(self, tag: str | None = None) -> list[RepoInfo]:
         counts_cur = await self.conn.execute(
             "SELECT repo_id, kind, COUNT(*) AS cnt FROM assets WHERE repo_id IS NOT NULL GROUP BY repo_id, kind"
         )
@@ -559,9 +767,11 @@ class HubDatabase:
         async for row in counts_cur:
             counts_map.setdefault(row["repo_id"], {})[row["kind"]] = int(row["cnt"])
 
+        tags_map, custom_map, comp_counts = await self._load_subject_inventory_maps("repo")
+
         cur = await self.conn.execute("SELECT * FROM repos ORDER BY lower(name) ASC")
         rows = await cur.fetchall()
-        return [
+        out = [
             RepoInfo(
                 id=r["id"],
                 name=r["name"],
@@ -571,12 +781,19 @@ class HubDatabase:
                 git_dirty=bool(r["git_dirty"]),
                 git_remote=r["git_remote"],
                 stack=json.loads(r["stack_json"]),
+                tags=tags_map.get(r["id"], []),
+                custom_tags=custom_map.get(r["id"], []),
+                component_count=comp_counts.get(r["id"], 0),
                 readme_excerpt=r["readme_excerpt"],
                 asset_counts=counts_map.get(r["id"], {}),
                 last_scanned_at=r["last_scanned_at"],
             )
             for r in rows
         ]
+        if tag:
+            tl = tag.strip().lower()
+            out = [r for r in out if any(t.lower() == tl for t in r.tags)]
+        return out
 
     async def get_repo(self, repo_id: str) -> RepoInfo | None:
         repos = await self.list_repos()
@@ -591,6 +808,7 @@ class HubDatabase:
         repo_id: str | None = None,
         scope: str | None = None,
         q: str | None = None,
+        tag: str | None = None,
     ) -> list[AssetInfo]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -617,6 +835,7 @@ class HubDatabase:
         # Build a lookup by path so we can compute copy drift dynamically
         all_cur = await self.conn.execute("SELECT path, content_sha256 FROM assets")
         sha_by_path = {r["path"]: r["content_sha256"] for r in await all_cur.fetchall()}
+        tags_map, custom_map, comp_counts = await self._load_subject_inventory_maps("asset")
 
         result: list[AssetInfo] = []
         for r in rows:
@@ -658,12 +877,18 @@ class HubDatabase:
                     symlink_target=r["symlink_target"],
                     symlink_broken=bool(r["symlink_broken"]),
                     metadata=json.loads(r["metadata_json"]),
+                    tags=tags_map.get(r["id"], []),
+                    custom_tags=custom_map.get(r["id"], []),
+                    component_count=comp_counts.get(r["id"], 0),
                     drift_status=drift,
                     link_id=link_id,
                     link_source_path=link_src,
                     last_scanned_at=r["last_scanned_at"],
                 )
             )
+        if tag:
+            tl = tag.strip().lower()
+            result = [a for a in result if any(t.lower() == tl for t in a.tags)]
         return result
 
     async def get_asset(self, asset_id: str) -> AssetInfo | None:
@@ -2100,3 +2325,1027 @@ class HubDatabase:
         async with self._write_lock:
             await self.conn.execute("DELETE FROM arena_matches WHERE id = ?", (match_id,))
             await self.conn.commit()
+
+    # --- Phase 1: Inventory Tags & SBOM Components ---
+
+    async def replace_auto_inventory(
+        self,
+        tags: list[InventoryTagRecord],
+        components: list[InventoryComponentRecord],
+    ) -> None:
+        """Atomically refresh auto-detected tags & SBOM components while preserving manual custom tags."""
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM inventory_tags WHERE source = 'auto'")
+            for t in tags:
+                await self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO inventory_tags
+                      (subject_kind, subject_id, tag, category, source, created_at)
+                    VALUES (?, ?, ?, ?, 'auto', ?)
+                    """,
+                    (t.subject_kind, t.subject_id, t.tag, t.category, t.created_at),
+                )
+            await self.conn.execute("DELETE FROM inventory_components")
+            for c in components:
+                await self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO inventory_components
+                      (id, subject_kind, subject_id, subject_name, ecosystem, name, version,
+                       purl, is_direct, is_private, source_file, detected_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        c.id,
+                        c.subject_kind,
+                        c.subject_id,
+                        c.subject_name,
+                        c.ecosystem,
+                        c.name,
+                        c.version,
+                        c.purl,
+                        int(c.is_direct),
+                        int(c.is_private),
+                        c.source_file,
+                        c.detected_at,
+                    ),
+                )
+            await self.conn.commit()
+
+    async def set_manual_tags(
+        self,
+        subject_kind: InventorySubjectKind,
+        subject_id: str,
+        custom_tags: list[str],
+        *,
+        now_iso: str,
+    ) -> list[str]:
+        from agent_hub.inventory_tagger import infer_tag_category, normalize_tag
+
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in custom_tags:
+            nt = normalize_tag(raw)
+            if nt and nt not in seen:
+                seen.add(nt)
+                cleaned.append(nt)
+
+        async with self._write_lock:
+            await self.conn.execute(
+                "DELETE FROM inventory_tags WHERE subject_kind = ? AND subject_id = ? AND source = 'manual'",
+                (subject_kind, subject_id),
+            )
+            for t in cleaned:
+                await self.conn.execute(
+                    """
+                    INSERT OR REPLACE INTO inventory_tags
+                      (subject_kind, subject_id, tag, category, source, created_at)
+                    VALUES (?, ?, ?, ?, 'manual', ?)
+                    """,
+                    (subject_kind, subject_id, t, infer_tag_category(t), now_iso),
+                )
+            await self.conn.commit()
+        return cleaned
+
+    async def list_inventory_tags(
+        self,
+        subject_kind: str | None = None,
+        subject_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject_kind:
+            clauses.append("subject_kind = ?")
+            params.append(subject_kind)
+        if subject_id:
+            clauses.append("subject_id = ?")
+            params.append(subject_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = await self.conn.execute(
+            f"""
+            SELECT tag, category, COUNT(*) AS count,
+                   SUM(CASE WHEN source = 'manual' THEN 1 ELSE 0 END) AS manual_count
+            FROM inventory_tags {where}
+            GROUP BY tag, category
+            ORDER BY count DESC, tag ASC
+            """,
+            params,
+        )
+        return [
+            {
+                "tag": r["tag"],
+                "category": r["category"],
+                "count": int(r["count"]),
+                "manual_count": int(r["manual_count"] or 0),
+            }
+            for r in await cur.fetchall()
+        ]
+
+    async def list_inventory_components(
+        self,
+        *,
+        subject_kind: str | None = None,
+        subject_id: str | None = None,
+        ecosystem: str | None = None,
+        q: str | None = None,
+        direct_only: bool = False,
+        include_private: bool = True,
+        limit: int = 500,
+    ) -> list[InventoryComponentRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject_kind:
+            clauses.append("subject_kind = ?")
+            params.append(subject_kind)
+        if subject_id:
+            clauses.append("subject_id = ?")
+            params.append(subject_id)
+        if ecosystem:
+            clauses.append("ecosystem = ?")
+            params.append(ecosystem)
+        if direct_only:
+            clauses.append("is_direct = 1")
+        if not include_private:
+            clauses.append("is_private = 0")
+        if q:
+            clauses.append("(lower(name) LIKE ? OR lower(purl) LIKE ? OR lower(subject_name) LIKE ?)")
+            like = f"%{q.strip().lower()}%"
+            params.extend([like, like, like])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 5000)))
+        cur = await self.conn.execute(
+            f"""
+            SELECT * FROM inventory_components {where}
+            ORDER BY is_direct DESC, ecosystem ASC, lower(name) ASC
+            LIMIT ?
+            """,
+            params,
+        )
+        return [
+            InventoryComponentRecord(
+                id=r["id"],
+                subject_kind=r["subject_kind"],
+                subject_id=r["subject_id"],
+                subject_name=r["subject_name"],
+                ecosystem=r["ecosystem"],
+                name=r["name"],
+                version=r["version"],
+                purl=r["purl"],
+                is_direct=bool(r["is_direct"]),
+                is_private=bool(r["is_private"]),
+                source_file=r["source_file"],
+                detected_at=r["detected_at"],
+            )
+            for r in await cur.fetchall()
+        ]
+
+    async def get_inventory_summary(self) -> InventorySummaryResponse:
+        c_sub = await self.conn.execute(
+            "SELECT subject_kind, COUNT(DISTINCT subject_id) AS cnt FROM inventory_tags GROUP BY subject_kind"
+        )
+        sub_counts = {r["subject_kind"]: int(r["cnt"]) for r in await c_sub.fetchall()}
+
+        c_eco = await self.conn.execute(
+            "SELECT ecosystem, COUNT(*) AS cnt FROM inventory_components GROUP BY ecosystem ORDER BY cnt DESC"
+        )
+        ecosystems = {r["ecosystem"]: int(r["cnt"]) for r in await c_eco.fetchall()}
+
+        c_tot = await self.conn.execute(
+            """
+            SELECT COUNT(*) AS tot,
+                   SUM(CASE WHEN is_direct = 1 THEN 1 ELSE 0 END) AS direct,
+                   SUM(CASE WHEN is_private = 1 THEN 1 ELSE 0 END) AS priv
+            FROM inventory_components
+            """
+        )
+        rt = await c_tot.fetchone()
+        top_tags = (await self.list_inventory_tags())[:30]
+        return InventorySummaryResponse(
+            repos_tagged=sub_counts.get("repo", 0),
+            assets_tagged=sub_counts.get("asset", 0),
+            mcps_tagged=sub_counts.get("mcp", 0),
+            total_components=int(rt["tot"] or 0) if rt else 0,
+            direct_components=int(rt["direct"] or 0) if rt else 0,
+            private_excluded_count=int(rt["priv"] or 0) if rt else 0,
+            ecosystems=ecosystems,
+            top_tags=top_tags,
+        )
+
+    # ------------------------------------------------------------------
+    # Phase 1 Self-Learning Memories, Episodes, Coverage & Work Leases
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_learning_memory(r: aiosqlite.Row) -> LearningMemoryRecord:
+        return LearningMemoryRecord(
+            id=r["id"],
+            scope_type=r["scope_type"],
+            scope_id=r["scope_id"],
+            kind=r["kind"],
+            title=r["title"],
+            rule_text=r["rule_text"],
+            anchor_id=r["anchor_id"],
+            tags=json.loads(r["tags_json"] or "[]"),
+            helpful_count=int(r["helpful_count"] or 0),
+            harmful_count=int(r["harmful_count"] or 0),
+            trust_status=r["trust_status"],
+            source_run_ids=json.loads(r["source_run_ids_json"] or "[]"),
+            version=int(r["version"] or 1),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    @staticmethod
+    def _row_to_learning_episode(r: aiosqlite.Row) -> LearningEpisodeRecord:
+        return LearningEpisodeRecord(
+            id=r["id"],
+            run_id=r["run_id"],
+            campaign_id=r["campaign_id"],
+            repo_id=r["repo_id"],
+            task_signature=r["task_signature"],
+            injected_memory_ids=json.loads(r["injected_memory_ids_json"] or "[]"),
+            outcome_status=r["outcome_status"],
+            human_verdict=r["human_verdict"],
+            reflection=json.loads(r["reflection_json"] or "{}"),
+            created_at=r["created_at"],
+        )
+
+    @staticmethod
+    def _row_to_coverage(r: aiosqlite.Row) -> CoverageRecord:
+        return CoverageRecord(
+            id=r["id"],
+            anchor_id=r["anchor_id"],
+            repo_id=r["repo_id"],
+            tool_or_agent=r["tool_or_agent"],
+            ruleset=r["ruleset"],
+            git_sha=r["git_sha"],
+            status=r["status"],
+            evidence_run_id=r["evidence_run_id"],
+            expires_at=r["expires_at"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    @staticmethod
+    def _row_to_work_lease(r: aiosqlite.Row) -> WorkLeaseRecord:
+        return WorkLeaseRecord(
+            id=r["id"],
+            anchor_id=r["anchor_id"],
+            owner_agent=r["owner_agent"],
+            campaign_id=r["campaign_id"],
+            expires_at=r["expires_at"],
+            created_at=r["created_at"],
+        )
+
+    async def upsert_learning_memory(
+        self, rec: LearningMemoryRecord
+    ) -> LearningMemoryRecord:
+        now_iso = rec.updated_at or datetime.now(UTC).isoformat()
+        created_iso = rec.created_at or now_iso
+        existing = await self.get_learning_memory(rec.id)
+        if existing is not None:
+            merged_tags = list(dict.fromkeys([*existing.tags, *rec.tags]))
+            merged_runs = list(
+                dict.fromkeys([*existing.source_run_ids, *rec.source_run_ids])
+            )
+            # Never auto-unquarantine via duplicate upsert; require explicit status update,
+            # except allow a newly trusted promotion when existing wasn't quarantined.
+            if existing.trust_status == "quarantined" or rec.trust_status == "quarantined":
+                next_trust = "quarantined"
+            elif rec.trust_status == "trusted" or existing.trust_status == "trusted":
+                next_trust = "trusted"
+            else:
+                next_trust = rec.trust_status
+            next_version = existing.version + 1
+            await self.conn.execute(
+                """
+                UPDATE learning_memories
+                SET scope_type=?, scope_id=?, kind=?, title=?, rule_text=?,
+                    anchor_id=COALESCE(?, anchor_id),
+                    tags_json=?, trust_status=?, source_run_ids_json=?,
+                    version=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    rec.scope_type,
+                    rec.scope_id,
+                    rec.kind,
+                    rec.title,
+                    rec.rule_text,
+                    rec.anchor_id,
+                    json.dumps(merged_tags),
+                    next_trust,
+                    json.dumps(merged_runs),
+                    next_version,
+                    now_iso,
+                    rec.id,
+                ),
+            )
+        else:
+            await self.conn.execute(
+                """
+                INSERT INTO learning_memories (
+                    id, scope_type, scope_id, kind, title, rule_text, anchor_id,
+                    tags_json, helpful_count, harmful_count, trust_status,
+                    source_run_ids_json, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rec.id,
+                    rec.scope_type,
+                    rec.scope_id,
+                    rec.kind,
+                    rec.title,
+                    rec.rule_text,
+                    rec.anchor_id,
+                    json.dumps(list(dict.fromkeys(rec.tags))),
+                    rec.helpful_count,
+                    rec.harmful_count,
+                    rec.trust_status,
+                    json.dumps(list(dict.fromkeys(rec.source_run_ids))),
+                    rec.version,
+                    created_iso,
+                    now_iso,
+                ),
+            )
+        await self.conn.commit()
+        stored = await self.get_learning_memory(rec.id)
+        assert stored is not None
+        return stored
+
+    async def get_learning_memory(
+        self, memory_id: str
+    ) -> LearningMemoryRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM learning_memories WHERE id=?", (memory_id,)
+        )
+        row = await cur.fetchone()
+        return self._row_to_learning_memory(row) if row else None
+
+    async def list_learning_memories(
+        self,
+        *,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        kind: str | None = None,
+        trust_status: str | None = None,
+        anchor_id: str | None = None,
+        query: str | None = None,
+        limit: int = 100,
+    ) -> list[LearningMemoryRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope_type:
+            clauses.append("scope_type = ?")
+            params.append(scope_type)
+        if scope_id:
+            clauses.append("scope_id = ?")
+            params.append(scope_id)
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if trust_status:
+            clauses.append("trust_status = ?")
+            params.append(trust_status)
+        if anchor_id:
+            clauses.append("anchor_id = ?")
+            params.append(anchor_id)
+        if query:
+            clauses.append("(lower(title) LIKE ? OR lower(rule_text) LIKE ?)")
+            like = f"%{query.strip().lower()}%"
+            params.extend([like, like])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 1000)))
+        cur = await self.conn.execute(
+            f"""
+            SELECT * FROM learning_memories {where}
+            ORDER BY (helpful_count - harmful_count) DESC, updated_at DESC
+            LIMIT ?
+            """,
+            params,
+        )
+        return [self._row_to_learning_memory(r) for r in await cur.fetchall()]
+
+    async def vote_learning_memory(
+        self, memory_id: str, vote: str
+    ) -> LearningMemoryRecord | None:
+        col = "helpful_count" if vote == "helpful" else "harmful_count"
+        now_iso = datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            f"UPDATE learning_memories SET {col} = {col} + 1, updated_at=? WHERE id=?",
+            (now_iso, memory_id),
+        )
+        await self.conn.commit()
+        return await self.get_learning_memory(memory_id)
+
+    async def set_learning_memory_status(
+        self, memory_id: str, trust_status: str
+    ) -> LearningMemoryRecord | None:
+        now_iso = datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            "UPDATE learning_memories SET trust_status=?, version=version+1, updated_at=? WHERE id=?",
+            (trust_status, now_iso, memory_id),
+        )
+        await self.conn.commit()
+        return await self.get_learning_memory(memory_id)
+
+    async def insert_learning_episode(
+        self, rec: LearningEpisodeRecord
+    ) -> LearningEpisodeRecord:
+        created_iso = rec.created_at or datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO learning_episodes (
+                id, run_id, campaign_id, repo_id, task_signature,
+                injected_memory_ids_json, outcome_status, human_verdict,
+                reflection_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.id,
+                rec.run_id,
+                rec.campaign_id,
+                rec.repo_id,
+                rec.task_signature,
+                json.dumps(rec.injected_memory_ids),
+                rec.outcome_status,
+                rec.human_verdict,
+                json.dumps(rec.reflection),
+                created_iso,
+            ),
+        )
+        await self.conn.commit()
+        cur = await self.conn.execute(
+            "SELECT * FROM learning_episodes WHERE id=?", (rec.id,)
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return self._row_to_learning_episode(row)
+
+    async def get_learning_episode_by_run(
+        self, run_id: str
+    ) -> LearningEpisodeRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM learning_episodes WHERE run_id=? ORDER BY created_at DESC LIMIT 1",
+            (run_id,),
+        )
+        row = await cur.fetchone()
+        return self._row_to_learning_episode(row) if row else None
+
+    async def update_learning_episode_verdict(
+        self,
+        run_id: str,
+        human_verdict: str,
+        reflection: dict[str, Any] | None = None,
+    ) -> LearningEpisodeRecord | None:
+        existing = await self.get_learning_episode_by_run(run_id)
+        if existing is None:
+            return None
+        merged_refl = dict(existing.reflection)
+        if reflection:
+            merged_refl.update(reflection)
+        await self.conn.execute(
+            "UPDATE learning_episodes SET human_verdict=?, reflection_json=? WHERE id=?",
+            (human_verdict, json.dumps(merged_refl), existing.id),
+        )
+        await self.conn.commit()
+        return await self.get_learning_episode_by_run(run_id)
+
+    async def list_learning_episodes(
+        self,
+        *,
+        repo_id: str | None = None,
+        campaign_id: str | None = None,
+        run_id: str | None = None,
+        limit: int = 50,
+    ) -> list[LearningEpisodeRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params.append(repo_id)
+        if campaign_id:
+            clauses.append("campaign_id = ?")
+            params.append(campaign_id)
+        if run_id:
+            clauses.append("run_id = ?")
+            params.append(run_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 500)))
+        cur = await self.conn.execute(
+            f"SELECT * FROM learning_episodes {where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        )
+        return [self._row_to_learning_episode(r) for r in await cur.fetchall()]
+
+    async def upsert_coverage_record(self, rec: CoverageRecord) -> CoverageRecord:
+        now_iso = rec.updated_at or datetime.now(UTC).isoformat()
+        created_iso = rec.created_at or now_iso
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO coverage_records (
+                id, anchor_id, repo_id, tool_or_agent, ruleset, git_sha,
+                status, evidence_run_id, expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.id,
+                rec.anchor_id,
+                rec.repo_id,
+                rec.tool_or_agent,
+                rec.ruleset,
+                rec.git_sha,
+                rec.status,
+                rec.evidence_run_id,
+                rec.expires_at,
+                created_iso,
+                now_iso,
+            ),
+        )
+        await self.conn.commit()
+        cur = await self.conn.execute(
+            "SELECT * FROM coverage_records WHERE id=?", (rec.id,)
+        )
+        row = await cur.fetchone()
+        assert row is not None
+        return self._row_to_coverage(row)
+
+    async def list_coverage_records(
+        self,
+        *,
+        anchor_id: str | None = None,
+        repo_id: str | None = None,
+        tool_or_agent: str | None = None,
+        include_expired: bool = False,
+        limit: int = 100,
+    ) -> list[CoverageRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if anchor_id:
+            clauses.append("anchor_id = ?")
+            params.append(anchor_id)
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params.append(repo_id)
+        if tool_or_agent:
+            clauses.append("tool_or_agent = ?")
+            params.append(tool_or_agent)
+        if not include_expired:
+            now_iso = datetime.now(UTC).isoformat()
+            clauses.append("(expires_at IS NULL OR expires_at > ?)")
+            params.append(now_iso)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 500)))
+        cur = await self.conn.execute(
+            f"SELECT * FROM coverage_records {where} ORDER BY updated_at DESC LIMIT ?",
+            params,
+        )
+        return [self._row_to_coverage(r) for r in await cur.fetchall()]
+
+    async def claim_work_lease(
+        self,
+        *,
+        anchor_id: str,
+        owner_agent: str,
+        campaign_id: str | None = None,
+        ttl_seconds: int = 300,
+    ) -> WorkLeaseRecord | None:
+        now = datetime.now(UTC)
+        now_iso = now.isoformat()
+        exp_iso = (now + timedelta(seconds=max(10, ttl_seconds))).isoformat()
+
+        await self.conn.execute(
+            "DELETE FROM work_leases WHERE expires_at <= ?", (now_iso,)
+        )
+        cur = await self.conn.execute(
+            "SELECT * FROM work_leases WHERE anchor_id=?", (anchor_id,)
+        )
+        existing = await cur.fetchone()
+        if existing is not None:
+            if existing["owner_agent"] == owner_agent:
+                await self.conn.execute(
+                    "UPDATE work_leases SET expires_at=?, campaign_id=COALESCE(?, campaign_id) WHERE id=?",
+                    (exp_iso, campaign_id, existing["id"]),
+                )
+                await self.conn.commit()
+                cur2 = await self.conn.execute(
+                    "SELECT * FROM work_leases WHERE id=?", (existing["id"],)
+                )
+                row2 = await cur2.fetchone()
+                return self._row_to_work_lease(row2) if row2 else None
+            await self.conn.commit()
+            return None
+
+        lease_id = f"lease_{uuid.uuid4().hex[:12]}"
+        await self.conn.execute(
+            """
+            INSERT INTO work_leases (id, anchor_id, owner_agent, campaign_id, expires_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (lease_id, anchor_id, owner_agent, campaign_id, exp_iso, now_iso),
+        )
+        await self.conn.commit()
+        cur3 = await self.conn.execute(
+            "SELECT * FROM work_leases WHERE id=?", (lease_id,)
+        )
+        row3 = await cur3.fetchone()
+        return self._row_to_work_lease(row3) if row3 else None
+
+    async def release_work_lease(self, lease_id: str) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM work_leases WHERE id=?", (lease_id,)
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def list_work_leases(
+        self,
+        *,
+        active_only: bool = True,
+        anchor_id: str | None = None,
+    ) -> list[WorkLeaseRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if active_only:
+            clauses.append("expires_at > ?")
+            params.append(datetime.now(UTC).isoformat())
+        if anchor_id:
+            clauses.append("anchor_id = ?")
+            params.append(anchor_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = await self.conn.execute(
+            f"SELECT * FROM work_leases {where} ORDER BY created_at DESC", params
+        )
+        return [self._row_to_work_lease(r) for r in await cur.fetchall()]
+
+    # ------------------------------------------------------------------
+    # Phase 2 Eval Suites, Eval Runs & Evolution Proposals
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_eval_suite(r: aiosqlite.Row) -> EvalSuiteRecord:
+        return EvalSuiteRecord(
+            id=r["id"],
+            name=r["name"],
+            scope_type=r["scope_type"],
+            scope_id=r["scope_id"],
+            cases=json.loads(r["cases_json"] or "[]"),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    @staticmethod
+    def _row_to_eval_run(r: aiosqlite.Row) -> EvalRunRecord:
+        return EvalRunRecord(
+            id=r["id"],
+            suite_id=r["suite_id"],
+            asset_sha256=r["asset_sha256"],
+            playbook_version=int(r["playbook_version"] or 1),
+            accuracy_score=float(r["accuracy_score"] or 0.0),
+            security_passed=bool(r["security_passed"]),
+            avg_cost_usd=float(r["avg_cost_usd"] or 0.0),
+            avg_duration_s=float(r["avg_duration_s"] or 0.0),
+            details=json.loads(r["details_json"] or "[]"),
+            created_at=r["created_at"],
+        )
+
+    @staticmethod
+    def _row_to_evolution_proposal(r: aiosqlite.Row) -> EvolutionProposalRecord:
+        return EvolutionProposalRecord(
+            id=r["id"],
+            suite_id=r["suite_id"],
+            target_kind=r["target_kind"],
+            target_path=r["target_path"],
+            base_sha256=r["base_sha256"],
+            candidate_text=r["candidate_text"],
+            diff_text=r["diff_text"],
+            summary=r["summary"],
+            baseline_eval_id=r["baseline_eval_id"],
+            candidate_eval_id=r["candidate_eval_id"],
+            pareto_metrics=json.loads(r["pareto_metrics_json"] or "{}"),
+            status=r["status"],
+            snapshot_path=r["snapshot_path"],
+            audit_bundle_path=r["audit_bundle_path"],
+            created_at=r["created_at"],
+            resolved_at=r["resolved_at"],
+        )
+
+    async def upsert_eval_suite(self, rec: EvalSuiteRecord) -> EvalSuiteRecord:
+        now_iso = rec.updated_at or datetime.now(UTC).isoformat()
+        created_iso = rec.created_at or now_iso
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO eval_suites (
+                id, name, scope_type, scope_id, cases_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.id,
+                rec.name,
+                rec.scope_type,
+                rec.scope_id,
+                json.dumps(rec.cases),
+                created_iso,
+                now_iso,
+            ),
+        )
+        await self.conn.commit()
+        stored = await self.get_eval_suite(rec.id)
+        assert stored is not None
+        return stored
+
+    async def get_eval_suite(self, suite_id: str) -> EvalSuiteRecord | None:
+        cur = await self.conn.execute("SELECT * FROM eval_suites WHERE id=?", (suite_id,))
+        row = await cur.fetchone()
+        return self._row_to_eval_suite(row) if row else None
+
+    async def list_eval_suites(
+        self, *, scope_type: str | None = None, scope_id: str | None = None
+    ) -> list[EvalSuiteRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope_type:
+            clauses.append("scope_type = ?")
+            params.append(scope_type)
+        if scope_id:
+            clauses.append("scope_id = ?")
+            params.append(scope_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        cur = await self.conn.execute(
+            f"SELECT * FROM eval_suites {where} ORDER BY updated_at DESC", params
+        )
+        return [self._row_to_eval_suite(r) for r in await cur.fetchall()]
+
+    async def delete_eval_suite(self, suite_id: str) -> bool:
+        cur = await self.conn.execute("DELETE FROM eval_suites WHERE id=?", (suite_id,))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def insert_eval_run(self, rec: EvalRunRecord) -> EvalRunRecord:
+        created_iso = rec.created_at or datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO eval_runs (
+                id, suite_id, asset_sha256, playbook_version, accuracy_score,
+                security_passed, avg_cost_usd, avg_duration_s, details_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.id,
+                rec.suite_id,
+                rec.asset_sha256,
+                rec.playbook_version,
+                float(rec.accuracy_score),
+                1 if rec.security_passed else 0,
+                float(rec.avg_cost_usd),
+                float(rec.avg_duration_s),
+                json.dumps(rec.details),
+                created_iso,
+            ),
+        )
+        await self.conn.commit()
+        stored = await self.get_eval_run(rec.id)
+        assert stored is not None
+        return stored
+
+    async def get_eval_run(self, run_id: str) -> EvalRunRecord | None:
+        cur = await self.conn.execute("SELECT * FROM eval_runs WHERE id=?", (run_id,))
+        row = await cur.fetchone()
+        return self._row_to_eval_run(row) if row else None
+
+    async def list_eval_runs(self, suite_id: str, limit: int = 50) -> list[EvalRunRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM eval_runs WHERE suite_id=? ORDER BY created_at DESC LIMIT ?",
+            (suite_id, max(1, min(limit, 500))),
+        )
+        return [self._row_to_eval_run(r) for r in await cur.fetchall()]
+
+    async def upsert_evolution_proposal(
+        self, rec: EvolutionProposalRecord
+    ) -> EvolutionProposalRecord:
+        created_iso = rec.created_at or datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            """
+            INSERT OR REPLACE INTO evolution_proposals (
+                id, suite_id, target_kind, target_path, base_sha256, candidate_text,
+                diff_text, summary, baseline_eval_id, candidate_eval_id,
+                pareto_metrics_json, status, snapshot_path, audit_bundle_path,
+                created_at, resolved_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec.id,
+                rec.suite_id,
+                rec.target_kind,
+                rec.target_path,
+                rec.base_sha256,
+                rec.candidate_text,
+                rec.diff_text,
+                rec.summary,
+                rec.baseline_eval_id,
+                rec.candidate_eval_id,
+                json.dumps(rec.pareto_metrics),
+                rec.status,
+                rec.snapshot_path,
+                rec.audit_bundle_path,
+                created_iso,
+                rec.resolved_at,
+            ),
+        )
+        await self.conn.commit()
+        stored = await self.get_evolution_proposal(rec.id)
+        assert stored is not None
+        return stored
+
+    async def get_evolution_proposal(
+        self, proposal_id: str
+    ) -> EvolutionProposalRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM evolution_proposals WHERE id=?", (proposal_id,)
+        )
+        row = await cur.fetchone()
+        return self._row_to_evolution_proposal(row) if row else None
+
+    async def list_evolution_proposals(
+        self,
+        *,
+        status: str | None = None,
+        suite_id: str | None = None,
+        limit: int = 50,
+    ) -> list[EvolutionProposalRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if suite_id:
+            clauses.append("suite_id = ?")
+            params.append(suite_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 500)))
+        cur = await self.conn.execute(
+            f"SELECT * FROM evolution_proposals {where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        )
+        return [self._row_to_evolution_proposal(r) for r in await cur.fetchall()]
+
+    async def update_evolution_proposal_status(
+        self,
+        proposal_id: str,
+        *,
+        status: str,
+        audit_bundle_path: str | None = None,
+        resolved_at: str | None = None,
+    ) -> EvolutionProposalRecord | None:
+        ts = resolved_at or datetime.now(UTC).isoformat()
+        await self.conn.execute(
+            """
+            UPDATE evolution_proposals
+            SET status=?, audit_bundle_path=COALESCE(?, audit_bundle_path), resolved_at=?
+            WHERE id=?
+            """,
+            (status, audit_bundle_path, ts, proposal_id),
+        )
+        await self.conn.commit()
+        return await self.get_evolution_proposal(proposal_id)
+
+    # ------------------------------------------------------------------
+    # Phase 3 Contextual Bandit Routing Stats
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_routing_stat(r: aiosqlite.Row) -> RoutingStatRecord:
+        return RoutingStatRecord(
+            id=r["id"],
+            task_cluster=r["task_cluster"],
+            repo_id=r["repo_id"],
+            asset_id=r["asset_id"],
+            brain_id=r["brain_id"],
+            trials=int(r["trials"] or 0),
+            successes=int(r["successes"] or 0),
+            human_accepts=int(r["human_accepts"] or 0),
+            human_rejects=int(r["human_rejects"] or 0),
+            security_incidents=int(r["security_incidents"] or 0),
+            avg_cost_usd=float(r["avg_cost_usd"] or 0.0),
+            avg_latency_s=float(r["avg_latency_s"] or 0.0),
+            updated_at=r["updated_at"],
+        )
+
+    async def record_routing_stat_outcome(
+        self,
+        *,
+        task_cluster: str,
+        brain_id: str,
+        repo_id: str = "*",
+        asset_id: str = "*",
+        succeeded: bool,
+        human_accept: bool = False,
+        human_reject: bool = False,
+        security_incidents: int = 0,
+        cost_usd: float = 0.0,
+        latency_s: float = 0.0,
+    ) -> RoutingStatRecord:
+        cluster = (task_cluster or "general").strip().lower()
+        r_id = (repo_id or "*").strip()
+        a_id = (asset_id or "*").strip()
+        b_id = brain_id.strip()
+        key = f"{cluster}|{r_id}|{a_id}|{b_id}"
+        stat_id = f"rs_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]}"
+        now_iso = datetime.now(UTC).isoformat()
+
+        cur = await self.conn.execute(
+            "SELECT * FROM routing_stats WHERE id=?", (stat_id,)
+        )
+        existing = await cur.fetchone()
+        if existing is not None:
+            prev_trials = int(existing["trials"] or 0)
+            new_trials = prev_trials + 1
+            new_succ = int(existing["successes"] or 0) + (1 if succeeded else 0)
+            new_acc = int(existing["human_accepts"] or 0) + (1 if human_accept else 0)
+            new_rej = int(existing["human_rejects"] or 0) + (1 if human_reject else 0)
+            new_sec = int(existing["security_incidents"] or 0) + max(0, int(security_incidents))
+            prev_cost = float(existing["avg_cost_usd"] or 0.0)
+            prev_lat = float(existing["avg_latency_s"] or 0.0)
+            new_cost = ((prev_cost * prev_trials) + max(0.0, float(cost_usd))) / new_trials
+            new_lat = ((prev_lat * prev_trials) + max(0.0, float(latency_s))) / new_trials
+            await self.conn.execute(
+                """
+                UPDATE routing_stats
+                SET trials=?, successes=?, human_accepts=?, human_rejects=?,
+                    security_incidents=?, avg_cost_usd=?, avg_latency_s=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    new_trials,
+                    new_succ,
+                    new_acc,
+                    new_rej,
+                    new_sec,
+                    round(new_cost, 6),
+                    round(new_lat, 4),
+                    now_iso,
+                    stat_id,
+                ),
+            )
+        else:
+            await self.conn.execute(
+                """
+                INSERT INTO routing_stats (
+                    id, task_cluster, repo_id, asset_id, brain_id, trials, successes,
+                    human_accepts, human_rejects, security_incidents, avg_cost_usd,
+                    avg_latency_s, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    stat_id,
+                    cluster,
+                    r_id,
+                    a_id,
+                    b_id,
+                    1,
+                    1 if succeeded else 0,
+                    1 if human_accept else 0,
+                    1 if human_reject else 0,
+                    max(0, int(security_incidents)),
+                    round(max(0.0, float(cost_usd)), 6),
+                    round(max(0.0, float(latency_s)), 4),
+                    now_iso,
+                ),
+            )
+        await self.conn.commit()
+        cur2 = await self.conn.execute(
+            "SELECT * FROM routing_stats WHERE id=?", (stat_id,)
+        )
+        row2 = await cur2.fetchone()
+        assert row2 is not None
+        return self._row_to_routing_stat(row2)
+
+    async def list_routing_stats(
+        self,
+        *,
+        task_cluster: str | None = None,
+        repo_id: str | None = None,
+        asset_id: str | None = None,
+        brain_id: str | None = None,
+        limit: int = 200,
+    ) -> list[RoutingStatRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if task_cluster:
+            clauses.append("task_cluster = ?")
+            params.append(task_cluster.strip().lower())
+        if repo_id:
+            clauses.append("repo_id = ?")
+            params.append(repo_id)
+        if asset_id:
+            clauses.append("asset_id = ?")
+            params.append(asset_id)
+        if brain_id:
+            clauses.append("brain_id = ?")
+            params.append(brain_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 1000)))
+        cur = await self.conn.execute(
+            f"SELECT * FROM routing_stats {where} ORDER BY trials DESC, successes DESC LIMIT ?",
+            params,
+        )
+        return [self._row_to_routing_stat(r) for r in await cur.fetchall()]

@@ -845,10 +845,117 @@ engines:
     await page.getByText(/Dismissed Mandate Ticket/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 22: Unified Human Attention Inbox (Router Mandate Ticket triage & dismiss) verified");
 
+    // 23. Phase 5 Learning Lab (#/learning), Evolution Proposals in Inbox, Audit Bundle, Rollback, Routing & Context Pack + Multi-Viewport Audit
+    await page.locator("aside").getByRole("button", { name: /Learning Lab/i }).click();
+    await page.getByText(/Learning Lab & Shared Context Graph/i).waitFor({ timeout: 10000 });
+    const currentHash = await page.evaluate(() => window.location.hash);
+    assert.equal(currentHash, "#/learning", "Sidebar click should sync URL hash to #/learning");
+
+    // Add & upvote a scoped rule
+    await page.getByRole("button", { name: /^Add Rule$/i }).click();
+    await page
+      .getByPlaceholder(/e\.g\. Run pytest in isolated tmp_path/i)
+      .fill("Pin Deterministic Regression Rule");
+    await page
+      .getByPlaceholder(/Describe the concrete engineering rule/i)
+      .fill("Always run targeted pytest assertions inside isolated tmp_path directories.");
+    await page.getByRole("button", { name: /^Save Rule$/i }).click();
+    await page.getByText(/Saved rule "Pin Deterministic Regression Rule"/i).waitFor({ timeout: 10000 });
+    await page.getByTitle("Helpful").first().click();
+    await page.getByText(/Upvoted rule "Pin Deterministic Regression Rule"/i).waitFor({ timeout: 10000 });
+
+    // Evolution & Skills: Create Eval Suite + Draft SKILL.md Proposal
+    await page.getByRole("button", { name: /Evolution & Skills/i }).click();
+    await page.getByRole("button", { name: /New Eval Suite/i }).click();
+    await page.getByPlaceholder("Suite name...").fill("e2e-skill-suite");
+    await page.getByPlaceholder("Expected substring check...").fill("Verified Steps");
+    await page.getByRole("button", { name: /^Save Suite$/i }).click();
+    await page.getByText(/Created eval suite "e2e-skill-suite"/i).waitFor({ timeout: 10000 });
+
+    await page.getByRole("button", { name: /Draft Skill Proposal/i }).click();
+    await page.getByPlaceholder(/e\.g\. fastapi-regression-guard/i).fill("e2e-learned-skill");
+    await page
+      .getByPlaceholder(/When and how agents should apply this playbook/i)
+      .fill("Apply verified regression guardrails before finishing.");
+    await page.getByRole("button", { name: /Generate Proposal & Queue for Review/i }).click();
+    await page.getByText(/Synthesized SKILL\.md proposal/i).waitFor({ timeout: 10000 });
+    await page.getByText("pending_review").first().waitFor({ timeout: 10000 });
+
+    // Verify proposal surfaces in Attention Inbox (#/inbox) & Open Learning Lab deep-link works
+    await page.locator("aside").getByRole("button", { name: /Attention Inbox/i }).click();
+    await page.getByRole("button", { name: /Evolution Proposals \(1\)/i }).click();
+    await page.getByText(/Self-Learning Proposal \(skill\)/i).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Open Learning Lab/i }).first().click();
+    await page.getByText(/Learning Lab & Shared Context Graph/i).waitFor({ timeout: 10000 });
+
+    // View Diff -> Approve & Apply -> Audit Bundle Modal -> Rollback
+    await page.getByRole("button", { name: /Evolution & Skills/i }).click();
+    await page.getByRole("button", { name: /View Diff/i }).first().click();
+    await page.getByRole("button", { name: /Approve & Apply/i }).first().click();
+    await page.getByText(/Approved & applied evolution proposal/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Audit Bundle/i }).first().click();
+    await page.getByText(/Ed25519 Signed Audit Bundle/i).waitFor({ timeout: 10000 });
+    await page.locator("div.fixed button").last().click();
+    await page.getByRole("button", { name: /^Rollback$/i }).first().click();
+    await page.getByText(/Rolled back proposal/i).waitFor({ timeout: 10000 });
+    await page.getByText("rolled_back").first().waitFor({ timeout: 10000 });
+
+    // Routing Intelligence: Contextual Bandit Recommendation Tester
+    await page.getByRole("button", { name: /Routing Intelligence/i }).click();
+    await page.getByRole("button", { name: /Recommend Brain/i }).click();
+    await page.getByText(/^cluster:/i).waitFor({ timeout: 10000 });
+    await page.getByText(/^winner:/i).waitFor({ timeout: 10000 });
+
+    // Security & Context Pack: Record Incident -> Gauntlet Probe + Compile Context Pack
+    await page.getByRole("button", { name: /Security & Context Pack/i }).click();
+    await page.getByRole("button", { name: /Record Security Incident/i }).click();
+    await page.getByPlaceholder("Incident title...").fill("Attempted ~/.ssh read");
+    await page.getByPlaceholder(/Incident detail/i).fill("Canary trap triggered while reading ~/.ssh/id_rsa");
+    await page.getByRole("button", { name: /Synthesize Guardrail & Probe/i }).click();
+    await page.getByText(/Synthesized anti-pattern guardrail/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Compile Context Pack/i }).click();
+    await page.getByText(/Pin Deterministic Regression Rule/i).first().waitFor({ timeout: 10000 });
+    await snap("25-learning-lab.png");
+
+    // Multi-viewport responsive overflow audit across every top-level sidebar route
+    const navSweepLabels = [
+      /^Overview/,
+      /^Attention Inbox/,
+      /^Goals/,
+      /^Event Router/,
+      /^Security Lab/,
+      /^Learning Lab/,
+      /^Relationship Map/,
+      /^Repositories/,
+      /^Library/,
+      /^Agent Bundles/,
+      /^Schedules/,
+      /^Runs\b/,
+      /^Runners & Config/,
+    ];
+    for (const [vw, vh] of [
+      [1440, 900],
+      [1280, 800],
+    ]) {
+      await page.setViewportSize({ width: vw, height: vh });
+      for (const pat of navSweepLabels) {
+        await page.locator("aside").getByRole("button", { name: pat }).click();
+        await page.waitForTimeout(120);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth
+        );
+        assert.ok(
+          overflow <= 2,
+          `Horizontal overflow (${overflow}px) on nav ${pat} at ${vw}x${vh}`
+        );
+      }
+    }
+    console.log("✓ Flow 23: Learning Lab (Memories, Skills, Inbox Proposals, Audit Bundle, Rollback, Routing, Security & Context Pack + 1440x900/1280x800 audit) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 22 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 23 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

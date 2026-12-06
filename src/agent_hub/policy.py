@@ -25,6 +25,16 @@ class PolicyViolationError(ValueError):
         super().__init__("Policy violation: " + "; ".join(self.violations))
 
 
+class LearningPolicy(BaseModel):
+    enabled: bool = True
+    auto_apply_lessons: bool = False
+    require_inbox_for_skills: bool = True
+    prefer_local_reflector: bool = True
+    monthly_usd_cap: float = Field(default=5.0, ge=0.0)
+    min_eval_delta: float = Field(default=0.01, ge=0.0, le=1.0)
+    block_learning_from_quarantine: bool = True
+
+
 class OrgPolicy(BaseModel):
     enabled: bool = True
     forbid_unrestricted: bool = False
@@ -35,6 +45,7 @@ class OrgPolicy(BaseModel):
     max_monthly_usd_spend: float | None = Field(default=None, ge=0.0)
     blocked_domains: list[str] = Field(default_factory=list)
     allowed_domains_only: list[str] = Field(default_factory=list)
+    learning: LearningPolicy = Field(default_factory=LearningPolicy)
 
 
 def policy_file_path(cfg: HubConfig) -> Path:
@@ -163,6 +174,28 @@ def evaluate_install_policy(
     if policy.forbid_unvetted_installs and install_kind == "package_cli" and not vetted:
         return ["Installing unvetted third-party packages is forbidden by active policy."]
     return []
+
+
+def evaluate_learning_policy(
+    policy: OrgPolicy,
+    *,
+    target_kind: str,
+    current_month_usd: float = 0.0,
+    from_quarantine: bool = False,
+) -> list[str]:
+    if not policy.enabled:
+        return []
+    violations: list[str] = []
+    lp = policy.learning
+    if not lp.enabled:
+        violations.append("Self-learning mutations are disabled by active policy.")
+    if lp.block_learning_from_quarantine and from_quarantine:
+        violations.append("Positive learning from quarantined/untrusted runs is forbidden by policy.")
+    if lp.monthly_usd_cap > 0 and current_month_usd >= lp.monthly_usd_cap:
+        violations.append(
+            f"Monthly self-learning USD cap reached (${current_month_usd:.2f} / ${lp.monthly_usd_cap:.2f})."
+        )
+    return violations
 
 
 def enforce_policy_violations(violations: list[str]) -> None:

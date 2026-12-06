@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Brain,
   CheckCircle2,
   ExternalLink,
   GitBranch,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Trash2,
   Wrench,
+  XCircle,
 } from "lucide-react";
 import { api } from "../api";
 import type { AttentionInboxItem, AttentionInboxResponse, AttentionItemKind } from "../types";
@@ -22,6 +24,7 @@ interface Props {
   onOpenRun: (runId: string) => void;
   onOpenSecurity: () => void;
   onOpenRouter?: (tab?: "router" | "subscriptions" | "mcp_guard") => void;
+  onOpenLearning?: () => void;
   onChanged: () => void;
 }
 
@@ -37,10 +40,18 @@ function kindLabel(k: AttentionItemKind): string {
   if (k === "install_approval") return "Install Gate";
   if (k === "run_input") return "Awaiting Reply";
   if (k === "router_ticket") return "Mandate Ticket";
+  if (k === "learning_proposal") return "Evolution Proposal";
   return "Verified Diff";
 }
 
-export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOpenRouter, onChanged }: Props) {
+export function AttentionInboxView({
+  onOpenGoal,
+  onOpenRun,
+  onOpenSecurity,
+  onOpenRouter,
+  onOpenLearning,
+  onChanged,
+}: Props) {
   const [data, setData] = useState<AttentionInboxResponse | null>(null);
   const [filter, setFilter] = useState<"all" | AttentionItemKind>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -145,6 +156,7 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOp
             ["install_approval", `Install Gates (${data?.counts_by_kind.install_approval ?? 0})`],
             ["run_input", `Awaiting Reply (${data?.counts_by_kind.run_input ?? 0})`],
             ["worktree_ready", `Ready Diffs (${data?.counts_by_kind.worktree_ready ?? 0})`],
+            ["learning_proposal", `Evolution Proposals (${data?.counts_by_kind.learning_proposal ?? 0})`],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -196,6 +208,7 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOp
                       {it.kind === "install_approval" && <AlertTriangle className="h-3 w-3 text-amber-400" />}
                       {it.kind === "run_input" && <MessageSquare className="h-3 w-3 text-sky-400" />}
                       {it.kind === "worktree_ready" && <GitBranch className="h-3 w-3 text-emerald-400" />}
+                      {it.kind === "learning_proposal" && <Brain className="h-3 w-3 text-cyan-400" />}
                       {kindLabel(it.kind)}
                     </span>
                     <span className="font-semibold text-white">{it.title}</span>
@@ -206,6 +219,13 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOp
                       Immutable Mandate Verified ✓ (sha256:{it.meta.mandate_hash}…)
                     </div>
                   )}
+                  {it.kind === "learning_proposal" &&
+                    typeof it.meta.diff_preview === "string" &&
+                    it.meta.diff_preview && (
+                      <pre className="mt-1.5 max-h-36 overflow-auto rounded-lg border border-slate-800 bg-slate-950/90 p-2 font-mono text-[10px] text-slate-300 whitespace-pre-wrap">
+                        {it.meta.diff_preview}
+                      </pre>
+                    )}
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -371,6 +391,47 @@ export function AttentionInboxView({ onOpenGoal, onOpenRun, onOpenSecurity, onOp
                       >
                         Dismiss
                       </button>
+                    </>
+                  )}
+
+                  {it.kind === "learning_proposal" && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(it.id, async () => {
+                            await api.approveLearningProposal(it.subject_id);
+                            return `Approved & applied learning proposal ${it.subject_id}.`;
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+                      >
+                        {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                        Approve &amp; Apply
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runAction(it.id, async () => {
+                            await api.rejectLearningProposal(it.subject_id, "Rejected from Attention Inbox");
+                            return `Rejected learning proposal ${it.subject_id}.`;
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-900/40 disabled:opacity-45"
+                      >
+                        <XCircle className="h-3 w-3" /> Reject
+                      </button>
+                      {onOpenLearning && (
+                        <button
+                          type="button"
+                          onClick={onOpenLearning}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800"
+                        >
+                          Open Learning Lab <ExternalLink className="h-3 w-3" />
+                        </button>
+                      )}
                     </>
                   )}
 

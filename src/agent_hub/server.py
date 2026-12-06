@@ -44,8 +44,11 @@ from agent_hub.models import (
     WorkspaceRootsUpdateRequest,
 )
 from agent_hub.policy import PolicyViolationError
+from agent_hub.learning import record_human_verdict, record_routing_outcome
 from agent_hub.routers.automation import router as automation_router
 from agent_hub.routers.goals import router as goals_router
+from agent_hub.routers.inventory import router as inventory_router
+from agent_hub.routers.learning import router as learning_router
 from agent_hub.routers.mcp import router as mcp_router
 from agent_hub.routers.pro import router as pro_router
 from agent_hub.routers.security_lab import router as security_lab_router
@@ -103,11 +106,25 @@ def create_app(config: HubConfig) -> FastAPI:
     event_router = EventRouterService(config)
 
     async def do_scan() -> dict[str, int]:
+        from agent_hub.inventory_tagger import fingerprint_workspace
+
         async with scan_lock:
             repos, assets = await asyncio.to_thread(scan_workspace, config)
             await db.replace_catalog(repos, assets)
-        await broadcast_event({"type": "catalog_updated", "repos": len(repos), "assets": len(assets)})
-        return {"repos": len(repos), "assets": len(assets)}
+            mcp_servers = await db.list_mcp_servers()
+            inv_tags, inv_comps = await asyncio.to_thread(
+                fingerprint_workspace, repos, assets, mcp_servers
+            )
+            await db.replace_auto_inventory(inv_tags, inv_comps)
+        await broadcast_event(
+            {
+                "type": "catalog_updated",
+                "repos": len(repos),
+                "assets": len(assets),
+                "components": len(inv_comps),
+            }
+        )
+        return {"repos": len(repos), "assets": len(assets), "components": len(inv_comps)}
 
     watcher_ref: dict[str, WorkspaceWatcher | None] = {"instance": None}
 
@@ -189,6 +206,8 @@ def create_app(config: HubConfig) -> FastAPI:
 
     app.include_router(automation_router)
     app.include_router(goals_router)
+    app.include_router(inventory_router)
+    app.include_router(learning_router)
     app.include_router(mcp_router)
     app.include_router(pro_router)
     app.include_router(security_lab_router)
@@ -382,8 +401,8 @@ def create_app(config: HubConfig) -> FastAPI:
 
     # --- Repositories ---
     @app.get("/api/repos")
-    async def list_repos():
-        return await db.list_repos()
+    async def list_repos(tag: str | None = Query(default=None)):
+        return await db.list_repos(tag=tag)
 
     @app.get("/api/repos/{repo_id}")
     async def get_repo_detail(repo_id: str):
@@ -391,8 +410,9 @@ def create_app(config: HubConfig) -> FastAPI:
         if repo is None:
             raise HTTPException(status_code=404, detail="Repository not found")
         assets = await db.list_assets(repo_id=repo_id)
+        components = await db.list_inventory_components(subject_kind="repo", subject_id=repo_id)
         runs = [r for r in await db.list_runs(limit=50) if r.target_repo_id == repo_id]
-        return {"repo": repo, "assets": assets, "runs": runs}
+        return {"repo": repo, "assets": assets, "components": components, "runs": runs}
 
     @app.post("/api/repos/bootstrap")
     async def bootstrap_new_repo(req: BootstrapRepoRequest):
@@ -417,8 +437,9 @@ def create_app(config: HubConfig) -> FastAPI:
         repo_id: str | None = Query(default=None),
         scope: str | None = Query(default=None),
         q: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
     ):
-        return await db.list_assets(kind=kind, repo_id=repo_id, scope=scope, q=q)
+        return await db.list_assets(kind=kind, repo_id=repo_id, scope=scope, q=q, tag=tag)
 
     @app.get("/api/assets/{asset_id}")
     async def get_asset_detail(asset_id: str):
@@ -692,6 +713,24 @@ def create_app(config: HubConfig) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            await record_human_verdict(
+                db, run_id=run_id, verdict="applied", data_dir=config.data_dir
+            )
+            run_rec = await db.get_run(run_id)
+            if run_rec is not None and run_rec.brain_id:
+                await record_routing_outcome(
+                    db,
+                    task_text=run_rec.asset_name or run_rec.prompt or run_rec.id,
+                    brain_id=run_rec.brain_id,
+                    succeeded=True,
+                    repo_id=run_rec.repo_id,
+                    asset_id=run_rec.asset_id,
+                    human_verdict="applied",
+                    cost_usd=float(run_rec.total_cost_usd or 0.0),
+                )
+        except Exception:
+            pass
         await do_scan()
         return {"applied": applied}
 
@@ -701,6 +740,24 @@ def create_app(config: HubConfig) -> FastAPI:
             await orchestrator.discard_worktree(run_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            await record_human_verdict(
+                db, run_id=run_id, verdict="discarded", data_dir=config.data_dir
+            )
+            run_rec = await db.get_run(run_id)
+            if run_rec is not None and run_rec.brain_id:
+                await record_routing_outcome(
+                    db,
+                    task_text=run_rec.asset_name or run_rec.prompt or run_rec.id,
+                    brain_id=run_rec.brain_id,
+                    succeeded=False,
+                    repo_id=run_rec.repo_id,
+                    asset_id=run_rec.asset_id,
+                    human_verdict="discarded",
+                    cost_usd=float(run_rec.total_cost_usd or 0.0),
+                )
+        except Exception:
+            pass
         return {"discarded": True}
 
     @app.get("/api/runs/{run_id}/artifacts")

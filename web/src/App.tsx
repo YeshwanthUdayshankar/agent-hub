@@ -33,6 +33,7 @@ import {
   Layers,
   Radio,
   Shield,
+  Brain,
 } from "lucide-react";
 import { api, wsUrl } from "./api";
 import type {
@@ -55,6 +56,8 @@ import { AttentionInboxView } from "./components/AttentionInboxView";
 import { BootstrapModal } from "./components/BootstrapModal";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
+import { InventoryDrawerModal, tagChipStyle } from "./components/InventoryDrawerModal";
+import { LearningLabView } from "./components/LearningLabView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
 import { SecurityLabView } from "./components/SecurityLabView";
 import { SuperAgentRouterView } from "./components/SuperAgentRouterView";
@@ -74,6 +77,7 @@ type Section =
   | "goals"
   | "router"
   | "security"
+  | "learning"
   | "graph"
   | "repos"
   | "library"
@@ -99,6 +103,7 @@ export function App() {
   const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
   const [attentionCount, setAttentionCount] = useState<number>(0);
   const [routerBadgeCount, setRouterBadgeCount] = useState<number>(0);
+  const [learningBadgeCount, setLearningBadgeCount] = useState<number>(0);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [costs, setCosts] = useState<CostAnalyticsResponse | null>(null);
   const [licenseKeyInput, setLicenseKeyInput] = useState("");
@@ -115,6 +120,13 @@ export function App() {
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
   const [libraryKindFilter, setLibraryKindFilter] = useState<LibraryKindFilter>("all");
+  const [inventoryModalCtx, setInventoryModalCtx] = useState<{
+    kind: "repo" | "asset";
+    id: string;
+    name: string;
+    tags: string[];
+    customTags: string[];
+  } | null>(null);
   const [bundleRepoOverrides, setBundleRepoOverrides] = useState<Record<string, string>>({});
   const [runStatusFilter, setRunStatusFilter] = useState<
     "all" | "active" | "awaiting_input" | "failed" | "succeeded"
@@ -167,6 +179,7 @@ export function App() {
       setAttentionCount(inb.total_decisions);
       const mcpAlerts = inb.items.filter((i) => i.meta?.alert_subtype === "mcp_rug_pull").length;
       setRouterBadgeCount((inb.counts_by_kind.router_ticket || 0) + mcpAlerts);
+      setLearningBadgeCount(inb.counts_by_kind.learning_proposal || 0);
     }
     setHealth(h);
     setRepos(r);
@@ -201,6 +214,7 @@ export function App() {
         "goals",
         "router",
         "security",
+        "learning",
         "graph",
         "repos",
         "library",
@@ -220,6 +234,8 @@ export function App() {
         templates: "bundles",
         "mcp-guard": "router",
         subscriptions: "router",
+        "learning-lab": "learning",
+        playbooks: "learning",
       };
       const rawSec = parts[0] ? aliases[parts[0]] || parts[0] : "";
       if (parts[0] === "mcp-guard") setRouterTab("mcp_guard");
@@ -454,7 +470,8 @@ export function App() {
       (r) =>
         r.name.toLowerCase().includes(q) ||
         (r.readme_excerpt || "").toLowerCase().includes(q) ||
-        r.stack.some((s) => s.toLowerCase().includes(q))
+        r.stack.some((s) => s.toLowerCase().includes(q)) ||
+        (r.tags || []).some((t) => t.toLowerCase().includes(q))
     );
   }, [repos, query]);
 
@@ -476,6 +493,7 @@ export function App() {
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
     { id: "router", label: "Event Router", icon: Radio, count: routerBadgeCount || undefined },
     { id: "security", label: "Security Lab", icon: Shield },
+    { id: "learning", label: "Learning Lab", icon: Brain, count: learningBadgeCount || undefined },
     { id: "graph", label: "Relationship Map", icon: Network },
     { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
     { id: "library", label: "Library", icon: Layers, count: totalLibraryCount },
@@ -513,6 +531,7 @@ export function App() {
                   setSelectedRunId(null);
                   setSelectedRepoId(null);
                   if (item.id === "goals") setSelectedGoalId(null);
+                  window.history.replaceState(null, "", `#/${item.id}`);
                 }}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
                   active
@@ -529,6 +548,10 @@ export function App() {
                     className={`rounded-full px-1.5 py-0.5 text-[10px] ${
                       item.id === "inbox" && (item.count || 0) > 0
                         ? "bg-amber-500/25 text-amber-200 font-semibold"
+                        : item.id === "learning" && (item.count || 0) > 0
+                        ? "bg-sky-500/20 text-sky-200 font-semibold"
+                        : item.id === "router" && (item.count || 0) > 0
+                        ? "bg-violet-500/25 text-violet-200 font-semibold"
                         : item.id === "runs" && awaitingInputCount > 0
                         ? "bg-violet-500/25 text-violet-200"
                         : item.id === "runs" && activeRunsCount > 0
@@ -824,6 +847,7 @@ export function App() {
                 if (tab) setRouterTab(tab);
                 setSection("router");
               }}
+              onOpenLearning={() => setSection("learning")}
               onChanged={() => void refreshAll()}
             />
           ) : section === "router" ? (
@@ -856,6 +880,12 @@ export function App() {
                 setSection("runs");
               }}
               onCatalogUpdated={() => void refreshAll()}
+            />
+          ) : section === "learning" ? (
+            <LearningLabView
+              repos={repos}
+              brains={brains}
+              onChanged={() => void refreshAll()}
             />
           ) : section === "graph" ? (
             <Suspense
@@ -1079,18 +1109,47 @@ export function App() {
                       {r.readme_excerpt || r.path}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-1">
-                      {r.stack.map((s) => (
-                        <span key={s} className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
-                          {s}
+                      {(r.tags && r.tags.length > 0 ? r.tags.slice(0, 6) : r.stack).map((t) => (
+                        <span
+                          key={t}
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                            t.includes(":")
+                              ? tagChipStyle(t)
+                              : "border-slate-700/60 bg-slate-800/80 text-slate-300"
+                          }`}
+                        >
+                          {t}
                         </span>
                       ))}
+                      {r.tags && r.tags.length > 6 && (
+                        <span className="rounded bg-slate-800/70 px-1.5 py-0.5 text-[10px] text-slate-400">
+                          +{r.tags.length - 6}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-3 flex items-center justify-between border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
-                      <span>
-                        Skills: <strong className="text-slate-200">{r.asset_counts.skill || 0}</strong> · Agents:{" "}
-                        <strong className="text-slate-200">{r.asset_counts.subagent || 0}</strong> · Engines:{" "}
-                        <strong className="text-slate-200">{r.asset_counts["cli-engine"] || 0}</strong>
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span>
+                          Skills: <strong className="text-slate-200">{r.asset_counts.skill || 0}</strong> · Engines:{" "}
+                          <strong className="text-slate-200">{r.asset_counts["cli-engine"] || 0}</strong>
+                        </span>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInventoryModalCtx({
+                              kind: "repo",
+                              id: r.id,
+                              name: r.name,
+                              tags: r.tags || [],
+                              customTags: r.custom_tags || [],
+                            });
+                          }}
+                          className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300 hover:bg-sky-500/20"
+                          title="Inspect SBOM dependencies & edit custom tags"
+                        >
+                          {r.component_count || 0} deps · Tags
+                        </button>
+                      </div>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1313,8 +1372,34 @@ export function App() {
                         <p className="mt-1 font-mono text-[11px] text-slate-400 break-all">
                           {selectedAsset.path}
                         </p>
+                        {selectedAsset.tags && selectedAsset.tags.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {selectedAsset.tags.map((t) => (
+                              <span
+                                key={t}
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${tagChipStyle(t)}`}
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() =>
+                            setInventoryModalCtx({
+                              kind: "asset",
+                              id: selectedAsset.id,
+                              name: selectedAsset.name,
+                              tags: selectedAsset.tags || [],
+                              customTags: selectedAsset.custom_tags || [],
+                            })
+                          }
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                        >
+                          Tags &amp; SBOM
+                        </button>
                         {(selectedAsset.kind === "skill" || selectedAsset.kind === "subagent") && (
                           <button
                             onClick={() => setAttachAsset(selectedAsset)}
@@ -2315,6 +2400,17 @@ export function App() {
             setSection("runs");
             setSelectedRunId(run.id);
           }}
+        />
+      )}
+      {inventoryModalCtx && (
+        <InventoryDrawerModal
+          subjectKind={inventoryModalCtx.kind}
+          subjectId={inventoryModalCtx.id}
+          subjectName={inventoryModalCtx.name}
+          initialTags={inventoryModalCtx.tags}
+          initialCustomTags={inventoryModalCtx.customTags}
+          onClose={() => setInventoryModalCtx(null)}
+          onTagsSaved={() => void refreshAll()}
         />
       )}
     </div>

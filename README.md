@@ -234,7 +234,9 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 
 ## Documentation Index
 
+- **[Complete Product & Technical Learning Guide (`docs/learning/`)](docs/learning/README.md)** — Structured 8-chapter handbook covering the full product model, backend architecture & 26-table SQLite schema, Execution Engine & ARTEX Goal Orchestrator, 4-Tier Sandboxing & Governance, 5-Phase Self-Learning Engine, Event Router & Automation, all 14 UI Journeys, and Developer/Ops Operations.
 - **[docs/ARCHITECTURE_AND_CAPABILITIES.md](docs/ARCHITECTURE_AND_CAPABILITIES.md)** — Complete architecture diagram, module map, security invariants, and full API reference.
+- **[docs/SELF_LEARNING_ARCHITECTURE.md](docs/SELF_LEARNING_ARCHITECTURE.md)** — Implementation status & design spec for Phases 1–5 (Scoped Playbook Memory, GEPA Pareto Evolution, Contextual Bandit Routing, Auto-Skill Synthesis & Learning Lab UI).
 - **[docs/SUPER_AGENT_ARCHITECTURE.md](docs/SUPER_AGENT_ARCHITECTURE.md)** — Next-level Super-Agent design (DeepSeek Router–Worker synthesis, 5-layer agent vs. skill analysis, and 3-level evolution roadmap).
 - **[docs/ROADMAP_AND_PENDING.md](docs/ROADMAP_AND_PENDING.md)** — v0.2.0 launch checklist, optional host/UI refinements, and deferred Team/Enterprise roadmap.
 - **[docs/MONETIZATION_AND_SELF_HOSTING.md](docs/MONETIZATION_AND_SELF_HOSTING.md)** — Self-contained wheel/Docker release guide, offline Ed25519 licensing, checkout webhook setup, Policy-as-Code reference, and Signed Audit Bundle verification.
@@ -250,6 +252,10 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
   - [08 — Unified SARIF 2.1.0 Findings Hub & 22-Item Security Arsenal](docs/journeys/08-sarif-findings-hub-and-security-arsenal.md)
   - [09 — Goal Orchestrator, Formatted Report & Ed25519 Signed Audit](docs/journeys/09-goal-orchestrator-report-and-signed-audit.md)
   - [10 — Control Plane Overview, Tier-4 MicroVM Run Modal & Policy-as-Code](docs/journeys/10-isolation-tiers-policy-as-code-and-control-plane.md)
+  - [11 — Unified Human Attention Inbox & Kernel-Enforced Immutable Mandates](docs/journeys/11-attention-inbox-and-immutable-mandates.md)
+  - [12 — Live Sandbox Self-Test, Red-Team Gauntlet & Skill A/B Ablation](docs/journeys/12-sandbox-selftest-gauntlet-and-skill-ablation.md)
+  - [13 — Event Router, Pass-Through PR Subscriptions & MCP Rug-Pull Guard](docs/journeys/13-event-router-pr-subscriptions-and-mcp-guard.md)
+  - [14 — Learning Lab, Evolution Proposals & Shared Context Pack](docs/journeys/14-learning-lab-evolution-and-context-pack.md)
 - **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — Complete functional, non-functional, security, and API specification.
 - **[docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md)** — `agent-hub.yaml` schema and template variable reference.
 

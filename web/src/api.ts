@@ -782,4 +782,238 @@ export const api = {
     request<import("./types").McpRugPullAlert>(`/api/security/mcp-guard/alerts/${alertId}/resolve`, {
       method: "POST",
     }),
+  inventorySummary: () =>
+    request<import("./types").InventorySummaryResponse>("/api/inventory/summary"),
+  inventoryTags: (params?: { subject_kind?: string; subject_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.subject_kind) sp.set("subject_kind", params.subject_kind);
+    if (params?.subject_id) sp.set("subject_id", params.subject_id);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").InventoryTagCount[]>(`/api/inventory/tags${qs}`);
+  },
+  inventoryComponents: (params?: {
+    subject_kind?: string;
+    subject_id?: string;
+    ecosystem?: string;
+    q?: string;
+    direct_only?: boolean;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.subject_kind) sp.set("subject_kind", params.subject_kind);
+    if (params?.subject_id) sp.set("subject_id", params.subject_id);
+    if (params?.ecosystem) sp.set("ecosystem", params.ecosystem);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.direct_only) sp.set("direct_only", "true");
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").InventoryComponentRecord[]>(`/api/inventory/components${qs}`);
+  },
+  updateRepoTags: (repoId: string, custom_tags: string[]) =>
+    request<{ repo_id: string; custom_tags: string[]; tags: string[] }>(
+      `/api/repos/${repoId}/tags`,
+      { method: "PUT", body: JSON.stringify({ custom_tags }) }
+    ),
+  updateAssetTags: (assetId: string, custom_tags: string[]) =>
+    request<{ asset_id: string; custom_tags: string[]; tags: string[] }>(
+      `/api/assets/${assetId}/tags`,
+      { method: "PUT", body: JSON.stringify({ custom_tags }) }
+    ),
+  rescanInventory: () =>
+    request<import("./types").InventorySummaryResponse>("/api/inventory/rescan", {
+      method: "POST",
+    }),
+  learningMemories: (params?: {
+    scope_type?: string;
+    scope_id?: string;
+    kind?: string;
+    trust_status?: string;
+    q?: string;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope_type) sp.set("scope_type", params.scope_type);
+    if (params?.scope_id) sp.set("scope_id", params.scope_id);
+    if (params?.kind) sp.set("kind", params.kind);
+    if (params?.trust_status) sp.set("trust_status", params.trust_status);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").LearningMemoryRecord[]>(`/api/learning/memories${qs}`);
+  },
+  createLearningMemory: (payload: {
+    scope_type?: import("./types").LearningScope;
+    scope_id?: string;
+    kind?: import("./types").LearningMemoryKind;
+    title: string;
+    rule_text: string;
+    anchor_id?: string | null;
+    tags?: string[];
+    trust_status?: import("./types").LearningTrustStatus;
+  }) =>
+    request<import("./types").LearningMemoryCreateResponse>("/api/learning/memories", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  voteLearningMemory: (memoryId: string, vote: "helpful" | "harmful") =>
+    request<import("./types").LearningMemoryRecord>(`/api/learning/memories/${memoryId}/vote`, {
+      method: "POST",
+      body: JSON.stringify({ vote }),
+    }),
+  setLearningMemoryStatus: (memoryId: string, trust_status: import("./types").LearningTrustStatus) =>
+    request<import("./types").LearningMemoryRecord>(`/api/learning/memories/${memoryId}/status`, {
+      method: "POST",
+      body: JSON.stringify({ trust_status }),
+    }),
+  learningEpisodes: (params?: { repo_id?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.repo_id) sp.set("repo_id", params.repo_id);
+    if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").LearningEpisodeRecord[]>(`/api/learning/episodes${qs}`);
+  },
+  learningContextPack: (payload: {
+    task: string;
+    repo_id?: string | null;
+    anchor?: string | null;
+    token_budget?: number;
+    include_untrusted?: boolean;
+  }) =>
+    request<import("./types").ContextPackResponse>("/api/learning/context-pack", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  learningEvals: (params?: { scope_type?: string; scope_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.scope_type) sp.set("scope_type", params.scope_type);
+    if (params?.scope_id) sp.set("scope_id", params.scope_id);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").EvalSuiteRecord[]>(`/api/learning/evals${qs}`);
+  },
+  createLearningEval: (payload: {
+    name: string;
+    scope_type?: import("./types").LearningScope;
+    scope_id?: string;
+    cases: Record<string, unknown>[];
+  }) =>
+    request<import("./types").EvalSuiteRecord>("/api/learning/evals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  learningCoverage: (params?: { repo_id?: string; include_expired?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.repo_id) sp.set("repo_id", params.repo_id);
+    if (params?.include_expired) sp.set("include_expired", "true");
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").CoverageRecord[]>(`/api/learning/coverage${qs}`);
+  },
+  learningLeases: (active_only = true) =>
+    request<import("./types").WorkLeaseRecord[]>(
+      `/api/learning/leases?active_only=${active_only ? "true" : "false"}`
+    ),
+  releaseLearningLease: (leaseId: string) =>
+    request<{ released: boolean; lease_id: string }>(`/api/learning/leases/${leaseId}`, {
+      method: "DELETE",
+    }),
+  learningEvalRuns: (suiteId: string) =>
+    request<import("./types").EvalRunRecord[]>(`/api/learning/evals/${suiteId}/runs`),
+  learningProposals: (params?: { status?: string; suite_id?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set("status", params.status);
+    if (params?.suite_id) sp.set("suite_id", params.suite_id);
+    if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").EvolutionProposalRecord[]>(`/api/learning/proposals${qs}`);
+  },
+  approveLearningProposal: (proposalId: string, force = false) =>
+    request<Record<string, unknown>>(`/api/learning/proposals/${proposalId}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  rejectLearningProposal: (proposalId: string, feedback = "") =>
+    request<import("./types").EvolutionProposalRecord>(
+      `/api/learning/proposals/${proposalId}/reject`,
+      {
+        method: "POST",
+        body: JSON.stringify({ feedback }),
+      }
+    ),
+  rollbackLearningProposal: (proposalId: string) =>
+    request<Record<string, unknown>>(`/api/learning/proposals/${proposalId}/rollback`, {
+      method: "POST",
+    }),
+  learningProposalAuditBundle: (proposalId: string) =>
+    request<Record<string, unknown>>(`/api/learning/proposals/${proposalId}/audit-bundle`),
+  learningRoutingStats: (params?: {
+    task_cluster?: string;
+    repo_id?: string;
+    brain_id?: string;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.task_cluster) sp.set("task_cluster", params.task_cluster);
+    if (params?.repo_id) sp.set("repo_id", params.repo_id);
+    if (params?.brain_id) sp.set("brain_id", params.brain_id);
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").RoutingStatRecord[]>(`/api/learning/routing/stats${qs}`);
+  },
+  learningRecommendBrain: (payload: {
+    task_text: string;
+    repo_id?: string | null;
+    candidate_brain_ids: string[];
+    local_parity_threshold?: number;
+  }) =>
+    request<import("./types").RoutingRecommendResponse>("/api/learning/routing/recommend", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  learningPruningCandidates: (params?: { min_votes?: number; max_net_score?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.min_votes !== undefined) sp.set("min_votes", String(params.min_votes));
+    if (params?.max_net_score !== undefined) sp.set("max_net_score", String(params.max_net_score));
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<import("./types").NegativeLiftResponse>(`/api/learning/pruning/candidates${qs}`);
+  },
+  retireLearningMemories: (memory_ids: string[]) =>
+    request<{ retired_ids: string[]; count: number }>("/api/learning/pruning/retire", {
+      method: "POST",
+      body: JSON.stringify({ memory_ids }),
+    }),
+  learningPolicy: () => request<import("./types").LearningPolicyInfo>("/api/learning/policy"),
+  learningSkillPatterns: (min_occurrences = 2) =>
+    request<import("./types").SkillPatternCandidate[]>(
+      `/api/learning/skills/patterns?min_occurrences=${min_occurrences}`
+    ),
+  synthesizeSkill: (payload: {
+    name: string;
+    task_cluster: string;
+    description: string;
+    steps: string[];
+    repo_id?: string | null;
+    guardrails?: string[];
+  }) =>
+    request<Record<string, unknown>>("/api/learning/skills/synthesize", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  learningSecurityProbes: () =>
+    request<import("./types").GauntletProbeRecord[]>("/api/learning/security/probes"),
+  hardenSecurityIncident: (payload: {
+    incident_kind: string;
+    title: string;
+    detail: string;
+    repo_id?: string | null;
+    target_host?: string | null;
+    file_path?: string | null;
+  }) =>
+    request<import("./types").SecurityHardenResponse>("/api/learning/security/harden", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  evaluateGraphTriggers: (payload: {
+    repo_name: string;
+    repo_id?: string | null;
+    failure_threshold?: number;
+  }) =>
+    request<import("./types").GraphTriggerEvaluateResponse>("/api/learning/events/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

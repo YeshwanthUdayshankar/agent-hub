@@ -322,6 +322,36 @@ async def build_attention_inbox(
     except Exception:
         pass
 
+    # 6. Phase 2: Pending Self-Learning Evolution Proposals
+    try:
+        proposals = await db.list_evolution_proposals(status="pending_review", limit=15)
+        for p in proposals:
+            pm = p.pareto_metrics or {}
+            delta_acc = float(pm.get("delta_accuracy") or 0.0)
+            items.append(
+                {
+                    "id": f"learning_proposal:{p.id}",
+                    "kind": "learning_proposal",
+                    "priority": "medium",
+                    "title": f"Self-Learning Proposal ({p.target_kind}): {Path(p.target_path).name}",
+                    "summary": f"{p.summary or 'Candidate improvement'} (accuracy {delta_acc:+.2f})"[:240],
+                    "created_at": p.created_at,
+                    "subject_type": "evolution_proposal",
+                    "subject_id": p.id,
+                    "meta": {
+                        "proposal_id": p.id,
+                        "suite_id": p.suite_id,
+                        "target_kind": p.target_kind,
+                        "target_path": p.target_path,
+                        "delta_accuracy": delta_acc,
+                        "pareto_optimal": bool(pm.get("pareto_optimal", True)),
+                        "diff_preview": p.diff_text[:600],
+                    },
+                }
+            )
+    except Exception:
+        pass
+
     # Filter out explicitly acknowledged historical incidents
     if acked_ids:
         items = [it for it in items if it["id"] not in acked_ids]
@@ -338,6 +368,7 @@ async def build_attention_inbox(
         "run_input": 0,
         "worktree_ready": 0,
         "router_ticket": 0,
+        "learning_proposal": 0,
     }
     for it in items:
         p = it["priority"]
