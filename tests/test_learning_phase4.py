@@ -26,7 +26,6 @@ from agent_hub.models import LearningEpisodeRecord
 from agent_hub.policy import (
     LearningPolicy,
     OrgPolicy,
-    PolicyViolationError,
     evaluate_learning_policy,
     save_policy,
 )

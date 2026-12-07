@@ -1,0 +1,111 @@
+# Standardized Multi-Product Operating Contract (v1)
+# Read automatically by the shared Hermes Product-OS specialist profiles:
+#   product-pm, feature-eng, qa-verifier, sec-guardian,
+#   support-concierge, rev-ops, release-growth
+
+schema_version: 1
+
+product:
+  slug: agent-hub
+  name: "Agent Hub"
+  package_name: agent-hub-local
+  repo: YeshwanthUdayshankar/agent-hub
+  local_path: /data/projects/agent-hub
+  tagline: "Local-first, sandboxed goal runner & multi-repo control plane for AI agents, SKILL.md skills, CLI engines, and MCP servers."
+  landing_url: "https://yeshwanthudayshankar.github.io/agent-hub/"
+  pypi_url: "https://pypi.org/project/agent-hub-local/"
+  docker_image: "ghcr.io/yeshwanthudayshankar/agent-hub"
+  kanban_board: agent-hub
+
+monetization:
+  model: open_core_offline_license
+  free_tier: "MIT Open-Core (local control plane, discovery, Safe Sandbox)"
+  paid_tiers:
+    - id: founding_pro
+      label: "Founding Pro"
+      price: "$79/yr"
+      seats: 1
+      validity_days: 365
+    - id: pro
+      label: "Indie Pro"
+      price: "$15/mo or $149/yr"
+      seats: 1
+      validity_days: 35
+    - id: team
+      label: "Team"
+      price: "$299/mo"
+      seats: 10
+      validity_days: 365
+    - id: enterprise
+      label: "Enterprise"
+      price: "Custom"
+      seats: 25
+      validity_days: 365
+  merchant_of_record: polar.sh
+  license_format: "Offline RFC 8032 Ed25519 (AHPRO-...)"
+  license_public_key_location: "src/agent_hub/licensing.py"
+  license_issuer_cli: "scripts/issue_license.py"
+  webhook_server: "scripts/license_webhook_server.py"
+  launch_runbook: "docs/LAUNCH_CHECKLIST.md"
+
+support:
+  inbox_filter_label: "product/agent-hub"
+  inbox_plus_alias: "support+agent-hub"
+  mode: read_and_draft_only_hitl
+  knowledge_sources:
+    - README.md
+    - docs/USER_JOURNEY.md
+    - docs/MONETIZATION_AND_SELF_HOSTING.md
+    - docs/ARCHITECTURE_AND_CAPABILITIES.md
+    - docs/REQUIREMENTS.md
+  escalation_triggers:
+    - refund_or_chargeback
+    - license_key_reissue_or_seat_override
+    - enterprise_quote_or_custom_terms
+    - security_vulnerability_report
+    - legal_or_compliance_questionnaire
+
+verification:
+  full_gate_command: "./scripts/verify_all.sh"
+  quick_gate_command: "./scripts/verify_all.sh --quick"
+  layers:
+    - id: L1_static_and_types
+      name: "Backend Ruff Lint & Frontend TypeScript Check"
+      touched_paths: ["src/**", "tests/**", "web/src/**"]
+      command: "uv run ruff check src tests && (cd web && ./node_modules/.bin/tsc -b)"
+    - id: L2_backend_and_api
+      name: "FastAPI, Orchestrator, Scanner & Licensing Unit/Integration Suite"
+      touched_paths: ["src/agent_hub/**", "tests/**"]
+      test_update_rule: "Every new/modified endpoint, orchestrator phase, CLI flag, or licensing rule MUST add or update tests in tests/test_*.py."
+      command: "uv run pytest -q"
+    - id: L3_sandbox_and_security
+      name: "OS Sandbox, Immutable Mandates, Canary & MCP Rug-Pull Suite"
+      touched_paths: ["src/agent_hub/*sandbox*", "src/agent_hub/*mandate*", "src/agent_hub/*mcp*", "src/agent_hub/*security*"]
+      test_update_rule: "Any sandbox, mandate, policy.yaml, or MCP change MUST add regression coverage in tests/test_security_sandbox.py or tests/test_security_lab.py."
+      command: "uv run pytest tests/test_security_sandbox.py tests/test_security_lab.py tests/test_phase_a_hardening.py -q"
+    - id: L4_frontend_playwright_e2e
+      name: "React SPA Build & 22-Flow Real Chromium Playwright E2E"
+      touched_paths: ["web/**", "src/agent_hub/api*", "src/agent_hub/server*"]
+      test_update_rule: "Any UI route, tab, modal, button, or API contract change MUST update web/e2e/ui.e2e.mjs and pass real Chromium E2E."
+      command: "npm --prefix web run build && npm --prefix web run test:ui"
+    - id: L5_packaging_and_wheel_runtime
+      name: "Self-Contained PyPI Wheel Build, Bundled UI & Live HTTP Health Boot"
+      touched_paths: ["pyproject.toml", "Dockerfile", "scripts/build_release.py", "web/**", "src/**"]
+      test_update_rule: "Wheel archive must bundle agent_hub/_web_dist/index.html, pass uvx doctor, and answer HTTP 200 on /api/health and /."
+      command: "uv run python scripts/build_release.py --skip-npm-install"
+    - id: L6_revenue_and_launch_surface
+      name: "Landing Site Checkout Links, Ed25519 Licensing & MoR Webhook Verification"
+      touched_paths: ["site/**", "scripts/issue_license.py", "scripts/license_webhook_server.py", "deploy/**", "docs/**"]
+      test_update_rule: "Checkout tiers in site/index.html must carry valid HTTPS MoR links, and webhook HMAC/tier parsing must pass tests/test_pro_features.py."
+      command: "uv run pytest tests/test_pro_features.py tests/test_cross_platform_packaging.py -q"
+
+hitl_gates:
+  never_autonomous:
+    - send_outbound_email
+    - push_or_merge_to_main
+    - push_release_git_tags_v_star
+    - sign_production_license_keys
+    - issue_refunds_or_change_live_pricing
+    - post_to_public_social_or_forums
+    - publish_security_advisories
+  approval_channel: "Hermes Kanban board 'agent-hub' (Blocked / Review column) + Founder digest"

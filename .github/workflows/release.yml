@@ -33,19 +33,19 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install Python dependencies
-        run: uv sync --extra dev
-
-      - name: Lint & test backend
+      - name: Ensure Chrome/Chromium for Playwright UI E2E
         run: |
-          uv run ruff check src tests
-          uv run pytest -q
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends chromium-browser || sudo apt-get install -y --no-install-recommends chromium
+          fi
 
-      - name: Build self-contained wheel & verify bundled UI
-        run: uv run python scripts/build_release.py
+      - name: Install Python & Frontend dependencies
+        run: |
+          uv sync --extra dev
+          npm --prefix web ci
 
-      - name: Smoke-test installed wheel via uvx
-        run: uvx --from dist/agent_hub_local-*.whl agent-hub-local --help
+      - name: Run full 6-layer verification gate (Ruff, TSC, Pytest, Sandbox, Playwright UI E2E, Wheel HTTP Boot, Revenue Surface)
+        run: chmod +x scripts/verify_all.sh && ./scripts/verify_all.sh
 
       - name: Upload dist artifacts
         uses: actions/upload-artifact@v4

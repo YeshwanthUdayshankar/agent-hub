@@ -17,6 +17,7 @@ src/agent_hub/_web_dist/
 
 # Local runtime state & secrets
 .agent-hub/
+.worktrees/
 *.db
 *.sqlite*
 .env

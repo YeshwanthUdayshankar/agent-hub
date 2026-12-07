@@ -148,12 +148,12 @@ async def build_context_pack(
     leases = await db.list_work_leases(active_only=True, anchor_id=anchor)
     active_leases = [
         {
-            "id": l.id,
-            "anchor_id": l.anchor_id,
-            "owner_agent": l.owner_agent,
-            "expires_at": l.expires_at,
+            "id": lease.id,
+            "anchor_id": lease.anchor_id,
+            "owner_agent": lease.owner_agent,
+            "expires_at": lease.expires_at,
         }
-        for l in leases[:10]
+        for lease in leases[:10]
     ]
 
     # 4. Trusted Learning Memories + Workspace Knowledge
@@ -261,8 +261,8 @@ async def build_context_pack(
             lines.append(f"- [{f['kind']}] ({f['anchor']}) {f['title']}: {f['detail']}")
         for c in coverage[:5]:
             lines.append(f"- [coverage] ({c['anchor_id']}) {c['tool_or_agent']} -> {c['status']} (sha={c['git_sha'] or 'n/a'})")
-        for l in active_leases[:5]:
-            lines.append(f"- [active_lease] ({l['anchor_id']}) held by `{l['owner_agent']}` until {l['expires_at']}")
+        for lease in active_leases[:5]:
+            lines.append(f"- [active_lease] ({lease['anchor_id']}) held by `{lease['owner_agent']}` until {lease['expires_at']}")
         sections.append("\n".join(lines))
 
     if recent_episodes:
