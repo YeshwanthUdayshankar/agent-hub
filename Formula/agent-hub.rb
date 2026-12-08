@@ -242,6 +242,6 @@ class AgentHub < Formula
 
   test do
     assert_match "Agent Hub v#{version}", shell_output("#{bin}/agent-hub doctor --root #{testpath}")
-    assert_match repos, shell_output("#{bin}/agent-hub scan --root #{testpath} --json")
+    assert_match "repos", shell_output("#{bin}/agent-hub scan --root #{testpath} --json")
   end
 end
