@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
-import pty
 import re
-import resource
 import shlex
 import signal
 import struct
-import termios
 import time
+
+try:
+    import fcntl
+    import pty
+    import resource
+    import termios
+except ImportError:  # pragma: no cover - Windows native fallback
+    fcntl = None  # type: ignore[assignment]
+    pty = None  # type: ignore[assignment]
+    resource = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
 import traceback
 import uuid
 from collections.abc import Awaitable, Callable
@@ -123,9 +130,32 @@ def sanitize_pty_output(text: str) -> str:
     return ANSI_DANGEROUS_OSC_RE.sub("", text)
 
 
+def _kill_process_tree(pid: int, sig: int) -> None:
+    """Send `sig` to `pid`'s POSIX process group, falling back cleanly on Windows."""
+    killpg_fn = getattr(os, "killpg", None)
+    if killpg_fn is not None:
+        try:
+            killpg_fn(pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
 def _make_child_preexec(apply_fsize_cap: bool):
+    if os.name == "nt":
+        return None
+
     def _setup() -> None:
-        os.setsid()
+        if hasattr(os, "setsid"):
+            os.setsid()
+        if resource is None:
+            return
         try:
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         except (ValueError, OSError):
@@ -1141,13 +1171,7 @@ class RunOrchestrator:
                     active.cancel_reason = full_reason
                     # Kill the hostile process group FIRST so nothing can keep running
                     if active.pid is not None:
-                        try:
-                            os.killpg(active.pid, signal.SIGKILL)
-                        except OSError:
-                            try:
-                                os.kill(active.pid, signal.SIGKILL)
-                            except OSError:
-                                pass
+                        _kill_process_tree(active.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
                     if audit_collector is not None:
                         oe = audit_collector.record_security_kill(full_reason, target_hint)
                         active.publish({"type": "os_event", "event": oe.model_dump()})
@@ -1529,6 +1553,10 @@ class RunOrchestrator:
         on_kill_switch: Callable[[str, str], None] | None = None,
         apply_fsize_cap: bool = False,
     ) -> int:
+        posix_kwargs: dict[str, Any] = {}
+        if os.name != "nt":
+            posix_kwargs["preexec_fn"] = _make_child_preexec(apply_fsize_cap)
+            posix_kwargs["pass_fds"] = pass_fds
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -1537,8 +1565,7 @@ class RunOrchestrator:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                preexec_fn=_make_child_preexec(apply_fsize_cap),
-                pass_fds=pass_fds,
+                **posix_kwargs,
             )
         except Exception:
             for fd in (trace_write_fd, trace_read_fd):
@@ -1710,12 +1737,17 @@ class RunOrchestrator:
         *,
         pass_fds: tuple[int, ...] = (),
     ) -> int:
+        if pty is None:
+            raise RuntimeError(
+                "Interactive PTY mode requires POSIX (Linux, macOS, or WSL2); use stream mode on native Windows."
+            )
         master_fd, slave_fd = pty.openpty()
         # Set default terminal window size (28 rows x 110 cols)
-        try:
-            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 110, 0, 0))
-        except OSError:
-            pass
+        if fcntl is not None and termios is not None:
+            try:
+                fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 110, 0, 0))
+            except OSError:
+                pass
 
         env_pty = dict(env)
         env_pty.setdefault("TERM", "xterm-256color")
@@ -1791,16 +1823,14 @@ class RunOrchestrator:
 
     def resize_pty(self, run_id: str, rows: int, cols: int) -> bool:
         active = self._active.get(run_id)
-        if active is None or active.master_fd is None:
+        if active is None or active.master_fd is None or fcntl is None or termios is None:
             return False
         try:
             winsize = struct.pack("HHHH", max(5, rows), max(20, cols), 0, 0)
             fcntl.ioctl(active.master_fd, termios.TIOCSWINSZ, winsize)
-            if active.pid:
-                try:
-                    os.killpg(active.pid, signal.SIGWINCH)
-                except OSError:
-                    pass
+            sigwinch = getattr(signal, "SIGWINCH", None)
+            if active.pid and sigwinch is not None:
+                _kill_process_tree(active.pid, sigwinch)
             return True
         except OSError:
             return False
@@ -1808,15 +1838,9 @@ class RunOrchestrator:
     async def _terminate_pg(self, pid: int | None) -> None:
         if not pid:
             return
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
+        _kill_process_tree(pid, signal.SIGTERM)
         await asyncio.sleep(1.0)
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _kill_process_tree(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
 
     async def cancel_run(self, run_id: str, reason: str = "Cancelled by user") -> bool:
         active = self._active.get(run_id)

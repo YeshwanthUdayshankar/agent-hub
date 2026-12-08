@@ -83,6 +83,14 @@ agent-hub serve --root /path/to/your/projects
 # Open http://127.0.0.1:8765
 ```
 
+Or on macOS / Linux with **Homebrew** (`Formula/agent-hub.rb`):
+
+```bash
+brew tap-new --no-git local/agenthub && curl -fsSL https://raw.githubusercontent.com/YeshwanthUdayshankar/agent-hub/main/Formula/agent-hub.rb -o "$(brew --repository local/agenthub)/Formula/agent-hub.rb"
+brew install local/agenthub/agent-hub
+# (Or `brew tap yeshwanthudayshankar/tap && brew install agent-hub` once the standalone tap repo is mirrored)
+```
+
 ### Option B: Docker (Loopback-Bound)
 
 ```bash

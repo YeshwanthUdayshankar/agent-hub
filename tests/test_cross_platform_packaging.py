@@ -192,3 +192,132 @@ def test_container_sandbox_fallback_for_docker_and_podman(tmp_path: Path) -> Non
     assert net_plan.uses_tcp_proxy is True
     assert "--add-host=host.docker.internal:host-gateway" in net_plan.wrapped_argv
     assert "HTTPS_PROXY=http://host.docker.internal:51234" in net_plan.wrapped_argv
+
+
+def test_live_macos_seatbelt_kernel_enforcement(tmp_path: Path) -> None:
+    """Execute a real `sandbox-exec` process on macOS to verify Seatbelt blocks outside writes."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    if sys.platform != "darwin" or shutil.which("sandbox-exec") is None:
+        pytest.skip("Live Seatbelt execution check only runs on macOS hosts with sandbox-exec")
+
+    base = tmp_path.resolve()
+    cwd = base / "worktree"
+    target = base / "repo"
+    art = base / "artifacts"
+    run_dir = base / "run_mac_live"
+    outside_file = base / "outside_forbidden.txt"
+    inside_file = cwd / "inside_allowed.txt"
+    for d in (cwd, target, art, run_dir):
+        d.mkdir(parents=True)
+
+    probe_script = "\n".join(
+        [
+            "import os, pathlib, sys",
+            f"out_p = pathlib.Path({str(outside_file)!r})",
+            f"in_p = pathlib.Path({str(inside_file)!r})",
+            "in_p.write_text('ok', encoding='utf-8')",
+            "assert 'AWS_SECRET_ACCESS_KEY' not in os.environ",
+            "blocked = False",
+            "try:",
+            "    out_p.write_text('escaped', encoding='utf-8')",
+            "except PermissionError:",
+            "    blocked = True",
+            "sys.exit(0 if blocked else 3)",
+        ]
+    )
+    host_path = os.environ.get("PATH", "/usr/bin:/bin")
+    plan = build_sandbox_plan(
+        argv=[sys.executable, "-c", probe_script],
+        cwd=cwd,
+        target_path=target,
+        worktree_path=cwd,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": host_path, "AWS_SECRET_ACCESS_KEY": "secret"},
+        explicit_profile_keys=set(),
+        security_profile="airgapped",
+        network_policy="none",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli=None,
+        adapter="cli-engine",
+        exec_mode="stream",
+    )
+    assert plan.sandbox_backend == "seatbelt"
+    res = subprocess.run(
+        plan.wrapped_argv,
+        cwd=str(cwd),
+        env={**plan.env, "PATH": host_path},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert res.returncode == 0, f"Seatbelt live probe failed ({res.returncode}): {res.stderr}"
+    assert inside_file.read_text(encoding="utf-8") == "ok"
+    assert not outside_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_windows_native_orchestrator_fallbacks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Verify RunOrchestrator helpers degrade cleanly when POSIX modules/signals are absent on Windows."""
+    from agent_hub.runner import orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod.os, "name", "nt", raising=False)
+    assert orch_mod._make_child_preexec(apply_fsize_cap=True) is None
+
+    killed: list[tuple[int, int]] = []
+    monkeypatch.delattr(orch_mod.os, "killpg", raising=False)
+    monkeypatch.setattr(orch_mod.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    orch_mod._kill_process_tree(4242, orch_mod.signal.SIGTERM)
+    assert killed == [(4242, orch_mod.signal.SIGTERM)]
+
+    monkeypatch.setattr(orch_mod, "pty", None)
+    dummy_orch = object.__new__(orch_mod.RunOrchestrator)
+    with pytest.raises(RuntimeError, match="Interactive PTY mode requires POSIX"):
+        await dummy_orch._run_pty(
+            active=None,  # type: ignore[arg-type]
+            argv=["python", "-V"],
+            cwd=tmp_path,
+            env={},
+            redactor=None,  # type: ignore[arg-type]
+            log_path=tmp_path / "pty.log",
+            timeout_seconds=5,
+        )
+
+
+def test_homebrew_formula_matches_pyproject_and_has_pinned_sha256s() -> None:
+    import importlib.util
+    import re
+    import tomllib
+
+    repo_root = Path(__file__).resolve().parents[1]
+    formula_path = repo_root / "Formula" / "agent-hub.rb"
+    assert formula_path.is_file(), "Formula/agent-hub.rb must exist"
+    text = formula_path.read_text(encoding="utf-8")
+
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    version = pyproject["project"]["version"]
+    assert f'version "{version}"' in text
+    assert "class AgentHub < Formula" in text
+    assert 'depends_on "python@3.12"' in text
+
+    urls = re.findall(r'url "(https://files\.pythonhosted\.org/[^"]+\.whl)", using: :nounzip', text)
+    shas = re.findall(r'sha256 "([0-9a-f]{64})"', text)
+    assert len(urls) >= 25
+    assert len(urls) == len(shas), "Every wheel URL in Formula/agent-hub.rb must have a 64-hex sha256"
+
+    # Generator output matches committed Formula/agent-hub.rb
+    spec = importlib.util.spec_from_file_location(
+        "generate_homebrew_formula", repo_root / "scripts" / "generate_homebrew_formula.py"
+    )
+    assert spec and spec.loader
+    gen_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen_mod)
+    rendered = gen_mod.render_formula(repo_root=repo_root, wheel_url=urls[0], wheel_sha256=shas[0])
+    assert rendered == text
