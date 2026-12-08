@@ -51,13 +51,20 @@ def exported_runtime_packages(repo_root: Path) -> list[str]:
         text=True,
     )
     names: list[str] = []
+    # `watchfiles` is an optional `uvicorn[standard]` dev-reload extra (Agent Hub uses `watchdog`
+    # and never passes `reload=True`), and its PyPI macOS wheel omits `-headerpad_max_install_names`,
+    # triggering Homebrew's `MachO::HeaderPadError` during Cellar dylib relocation.
+    skip_optional = {"watchfiles"}
     for line in out.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
         if "sys_platform == 'win32'" in s:
             continue
-        names.append(s.split("==")[0].strip())
+        pkg = s.split("==")[0].strip()
+        if pkg in skip_optional:
+            continue
+        names.append(pkg)
     return sorted(set(names))
 
 

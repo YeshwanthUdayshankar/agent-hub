@@ -155,10 +155,6 @@ class AgentHub < Formula
         url "https://files.pythonhosted.org/packages/56/52/d304d39d7192b9957cb3d4ce4bf1ae24628db8d81b6d7cf0777b92134956/watchdog-7.1.1-cp312-cp312-macosx_11_0_arm64.whl", using: :nounzip
         sha256 "a785b40ecb69f7743762663aaf0d8303b9a0ea6372710f38fe390a912507fc46"
       end
-      resource "watchfiles" do
-        url "https://files.pythonhosted.org/packages/c7/8a/894799b485fe9473ad10422a0d9668e53fb78e3a2b5cc6061159572844ad/watchfiles-1.3.0-cp310-abi3-macosx_11_0_arm64.whl", using: :nounzip
-        sha256 "bbc1198edfdc90fda0600f825aa94150f428dfcbf8138746f55998e0e660d64c"
-      end
     end
     on_intel do
       resource "httptools" do
@@ -180,10 +176,6 @@ class AgentHub < Formula
       resource "watchdog" do
         url "https://files.pythonhosted.org/packages/95/85/260a4343c05965cfd21e208c1e7fa2a4dfb1b78b17cdb3fdbad87ed829c8/watchdog-7.1.1-cp312-cp312-macosx_10_13_x86_64.whl", using: :nounzip
         sha256 "0a37521b6088d81df2f4d94dc2cb10b23fe873c68f6fadadd36dd9bf83dde736"
-      end
-      resource "watchfiles" do
-        url "https://files.pythonhosted.org/packages/68/fa/c0b840d5d8bafe640925408ce11095948c8945bb61be1e67d0ab629b872a/watchfiles-1.3.0-cp310-abi3-macosx_10_12_x86_64.whl", using: :nounzip
-        sha256 "000b9688fc8133037a8b075c8ebf98f32844ff8964dda61e85c1db547dafc441"
       end
     end
   end
@@ -210,10 +202,6 @@ class AgentHub < Formula
         url "https://files.pythonhosted.org/packages/2f/8b/4492e6b3021d4f11179544afcfc746c19065c8ce3ffaf4e5753be43719f1/watchdog-7.1.1-py3-none-manylinux2014_aarch64.whl", using: :nounzip
         sha256 "6d23d2423ab0043a2aa10a758a848f4d0b36d90d9c774b168d6988c51718ba14"
       end
-      resource "watchfiles" do
-        url "https://files.pythonhosted.org/packages/5a/61/f277cd5ead05f5d37b98b41fbdd0c943ee0c04d49738f62e902cb291cf43/watchfiles-1.3.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", using: :nounzip
-        sha256 "4af9c464d410e8c44b58ddf1cbec7c3a02c1cb2c6c80df9c74659ba2fbda0ab5"
-      end
     end
     on_intel do
       resource "httptools" do
@@ -235,10 +223,6 @@ class AgentHub < Formula
       resource "watchdog" do
         url "https://files.pythonhosted.org/packages/92/42/5c077602018b6c5a2881d7044170c2bba85c2c69d518c575da4cfe39d8f4/watchdog-7.1.1-py3-none-manylinux2014_x86_64.whl", using: :nounzip
         sha256 "3bc20dfaf25567fff733f9108f74fda0a32925975ed9bc07118f153730ae5f6f"
-      end
-      resource "watchfiles" do
-        url "https://files.pythonhosted.org/packages/8a/cf/e3ad894ed5909a7c44b0707e89bc25d19a3d78b3a7aec846119443b6ae56/watchfiles-1.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", using: :nounzip
-        sha256 "b5768b49e426fd5b550b012c866db347cdf15c398ef98dc557b6e6b72fa74cd1"
       end
     end
   end
