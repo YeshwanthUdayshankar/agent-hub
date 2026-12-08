@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 permissions:
   contents: read
 
@@ -25,6 +29,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          prune-cache: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -53,8 +58,120 @@ jobs:
           name: agent-hub-dist
           path: dist/
 
+  verify-cross-platform:
+    name: Cross-Platform Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          prune-cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Python & Frontend dependencies
+        run: |
+          uv sync --extra dev
+          npm --prefix web ci
+
+      - name: Run Cross-Platform, Seatbelt, Licensing & CLI Pytest Suites
+        run: |
+          uv run pytest tests/test_cross_platform_packaging.py tests/test_pro_features.py tests/test_doctor_cli.py tests/test_scanner_and_linker.py -q
+
+      - name: Build Self-Contained Wheel & Probe Live HTTP Boot + CLI Doctor
+        shell: bash
+        run: |
+          uv run python scripts/build_release.py --skip-npm-install
+          uv run python - <<'PY'
+          import glob, json, os, socket, subprocess, tempfile, time, urllib.request
+
+          wheels = sorted(glob.glob("dist/agent_hub_local-*.whl"))
+          assert wheels, "No built wheel found in dist/"
+          wheel_path = wheels[0]
+          smoke_root = tempfile.mkdtemp(prefix="ah-xplat-")
+
+          doc = subprocess.check_output(
+              ["uvx", "--from", wheel_path, "agent-hub-local", "doctor", "--root", smoke_root, "--json"],
+              text=True,
+          )
+          parsed = json.loads(doc)
+          print("Doctor JSON sandbox capabilities:", parsed["sandbox"])
+          assert parsed["version"] == "0.2.0"
+
+          with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+              s.bind(("127.0.0.1", 0))
+              port = s.getsockname()[1]
+
+          proc = subprocess.Popen(
+              [
+                  "uvx", "--from", wheel_path, "agent-hub-local", "serve",
+                  "--root", smoke_root, "--host", "127.0.0.1", "--port", str(port),
+                  "--no-global", "--no-watch",
+              ],
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+          )
+          try:
+              base = f"http://127.0.0.1:{port}"
+              for _ in range(90):
+                  if proc.poll() is not None:
+                      out = proc.stdout.read() if proc.stdout else ""
+                      raise RuntimeError(f"Wheel server exited early ({proc.returncode}):\n{out}")
+                  try:
+                      with urllib.request.urlopen(f"{base}/api/health", timeout=1.5) as r:
+                          if r.status == 200:
+                              break
+                  except Exception:
+                      time.sleep(0.25)
+              else:
+                  raise RuntimeError("Wheel server failed /api/health within 22s")
+
+              with urllib.request.urlopen(f"{base}/", timeout=3.0) as ui:
+                  html = ui.read().decode("utf-8", errors="replace")
+                  assert ui.status == 200 and '<div id="root">' in html
+              print(f"Verified live wheel HTTP + bundled SPA on {base}")
+          finally:
+              if os.name == "nt":
+                  subprocess.run(
+                      ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                      check=False,
+                  )
+              else:
+                  proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          PY
+
+      - name: Verify Homebrew Formula Install & Test on Apple Silicon macOS
+        if: runner.os == 'macOS'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          export HOMEBREW_NO_PATH_SHADOW_CHECK=1
+          brew tap-new --no-git local/agenthub
+          cp Formula/agent-hub.rb "$(brew --repository local/agenthub)/Formula/agent-hub.rb"
+          brew install --build-from-source local/agenthub/agent-hub
+          brew test local/agenthub/agent-hub
+
   publish-pypi:
-    needs: verify
+    needs: [verify, verify-cross-platform]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
@@ -70,7 +187,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
 
   publish-docker:
-    needs: verify
+    needs: [verify, verify-cross-platform]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

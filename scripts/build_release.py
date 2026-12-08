@@ -25,8 +25,9 @@ DIST_DIR = ROOT / "dist"
 
 
 def _run(cmd: list[str], *, cwd: Path = ROOT) -> None:
+    resolved = shutil.which(cmd[0]) or cmd[0]
     print(f"+ {' '.join(cmd)}")
-    subprocess.run(cmd, cwd=str(cwd), check=True)
+    subprocess.run([resolved, *cmd[1:]], cwd=str(cwd), check=True)
 
 
 def _verify_wheel(wheel_path: Path) -> None:

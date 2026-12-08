@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:ui": "node e2e/ui.e2e.mjs"
+    "test:ui": "node e2e/ui.e2e.mjs",
+    "record:demo": "node e2e/record_demo.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

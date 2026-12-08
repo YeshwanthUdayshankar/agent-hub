@@ -51,14 +51,24 @@ def verify_webhook_hmac(
     # Format A: Standard Webhooks ("v1,<base64sig>" over "{id}.{ts}.{body}")
     if webhook_id and webhook_timestamp and "v1," in signature_header:
         signed_payload = f"{webhook_id}.{webhook_timestamp}.".encode() + raw_body
-        key_bytes = (
-            base64.b64decode(secret.removeprefix("whsec_"))
-            if secret.startswith("whsec_")
-            else secret.encode("utf-8")
-        )
-        expected = base64.b64encode(hmac.new(key_bytes, signed_payload, hashlib.sha256).digest()).decode("ascii")
-        for token in signature_header.split():
-            if token.startswith("v1,") and hmac.compare_digest(token[3:], expected):
+        candidate_keys: list[bytes] = []
+        for prefix in ("whsec_", "polar_whs_"):
+            if secret.startswith(prefix):
+                raw_b64 = secret.removeprefix(prefix)
+                padded = raw_b64 + ("=" * (-len(raw_b64) % 4))
+                try:
+                    candidate_keys.append(base64.b64decode(padded, validate=True))
+                except ValueError:
+                    pass
+        utf8_key = secret.encode("utf-8")
+        if utf8_key not in candidate_keys:
+            candidate_keys.append(utf8_key)
+        tokens = [tok[3:] for tok in signature_header.split() if tok.startswith("v1,")]
+        for key_bytes in candidate_keys:
+            expected = base64.b64encode(
+                hmac.new(key_bytes, signed_payload, hashlib.sha256).digest()
+            ).decode("ascii")
+            if any(hmac.compare_digest(tok_sig, expected) for tok_sig in tokens):
                 return True
         return False
 
@@ -187,16 +197,17 @@ def send_license_email(
 def _find_existing_order(ledger_path: Path, order_id: str) -> dict[str, Any] | None:
     if not ledger_path.is_file():
         return None
+    latest: dict[str, Any] | None = None
     try:
         for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.strip():
                 continue
             rec = json.loads(line)
             if rec.get("order_id") == order_id:
-                return rec
+                latest = rec
     except Exception:
-        return None
-    return None
+        return latest
+    return latest
 
 
 def create_webhook_app(
@@ -224,6 +235,7 @@ def create_webhook_app(
 
         sig = (
             request.headers.get("webhook-signature")
+            or request.headers.get("x-polar-signature")
             or request.headers.get("x-dodo-signature")
             or request.headers.get("x-hub-signature-256")
             or ""
@@ -250,6 +262,25 @@ def create_webhook_app(
         out_path = ledger_path or Path(os.environ.get("AGENT_HUB_ISSUED_LEDGER", "issued_licenses.jsonl"))
         existing = _find_existing_order(out_path, order["order_id"])
         if existing is not None:
+            prev_sent = bool(existing.get("email_sent"))
+            email_sent = prev_sent
+            if not prev_sent:
+                email_sent, email_note = send_license_email(
+                    to_email=existing["email"],
+                    holder_name=order["name"],
+                    tier=existing["tier"],
+                    license_key=existing["license_key"],
+                    expires_at=existing["expires_at"],
+                    resend_api_key=resend_api_key,
+                )
+                if email_sent:
+                    replay_rec = dict(existing)
+                    replay_rec["email_sent"] = True
+                    replay_rec["email_note"] = email_note
+                    replay_rec["replayed_at"] = datetime.now(UTC).isoformat()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    with out_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(replay_rec) + "\n")
             return {
                 "issued": True,
                 "duplicate": True,
@@ -258,7 +289,7 @@ def create_webhook_app(
                 "email": existing["email"],
                 "expires_at": existing["expires_at"],
                 "license_key": existing["license_key"],
-                "email_sent": False,
+                "email_sent": email_sent,
             }
 
         exp = (datetime.now(UTC) + timedelta(days=order["days"])).isoformat()

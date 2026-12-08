@@ -2,7 +2,7 @@ app = "agent-hub-license-webhook"
 primary_region = "iad"
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = "deploy/webhook/Dockerfile"
 
 [env]
   PORT = "8787"

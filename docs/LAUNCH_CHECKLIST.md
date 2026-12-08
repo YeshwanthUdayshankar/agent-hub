@@ -9,7 +9,7 @@ Everything already live vs. the exact steps to resume and finish live automated 
 | Component | Status | Live URL / Reference |
 |---|---|---|
 | **PyPI Package (OIDC Trusted Publishing)** | Live (`v0.2.0`) | `https://pypi.org/project/agent-hub-local/` (`uvx agent-hub-local serve --root ~/projects`) |
-| **GHCR Multi-Stage Docker Image** | Pushed (`v0.2.0`, `0.2`, `latest`) | `ghcr.io/yeshwanthudayshankar/agent-hub:latest` |
+| **GHCR Multi-Stage Docker Image** | Public & Live (`v0.2.0`, `0.2`, `latest`) | `ghcr.io/yeshwanthudayshankar/agent-hub:latest` (anonymous `docker pull` HTTP 200 verified) |
 | **Static Launch Site (GitHub Pages, `$0/mo`)** | Live (`HTTPS`) | `https://yeshwanthudayshankar.github.io/agent-hub/` (auto-deploys on pushes to `site/**` via `.github/workflows/pages.yml`) |
 | **Production Ed25519 Signing Keypair** | Generated & Verified | Public key `97e66cad3ea8c97c0126736204112cd1ac2b38f0aa1069ca1cbf5e2005112714` embedded in `src/agent_hub/licensing.py` (private seed stored offline in your password manager) |
 | **Polar.sh Founding Pro Checkout Link** | Live & Wired into `site/index.html` | `https://buy.polar.sh/polar_cl_3VPIPiyR1PsjLu0kba01UOlSSJFi6h0xzsJJX0vsWwZ` |
@@ -19,9 +19,8 @@ Everything already live vs. the exact steps to resume and finish live automated 
 
 ## 2. Exact Steps to Finish (Resume Here)
 
-### Step A — Make the GHCR Docker Package Public (30 sec)
-1. Open your GitHub profile → **Packages** → **`agent-hub`** → **Package settings**.
-2. Under **Danger Zone → Change package visibility**, switch it to **Public** so `docker pull ghcr.io/yeshwanthudayshankar/agent-hub:latest` works without auth.
+### Step A — Make the GHCR Docker Package Public (Completed)
+- [x] Verified public (`ghcr.io/yeshwanthudayshankar/agent-hub:latest` answers HTTP `200` on anonymous OCI manifest pull).
 
 ---
 
@@ -103,6 +102,7 @@ Tiers supported: `founding_pro`, `pro`, `team`, `enterprise` (`--days 0` for per
 
 ---
 
-### Step G — Public Launch Distribution
-1. Record a 60–90s demo video: *Quarantine untrusted repo → Live Sandbox Self-Test / Canary `SIGKILL` → Skill A/B Ablation diff → Attention Inbox + 1-Click PR with Security Scorecard*.
-2. Publish launch posts linking `https://yeshwanthudayshankar.github.io/agent-hub/`, `https://github.com/YeshwanthUdayshankar/agent-hub`, and `uvx agent-hub-local serve --root ~/projects` on **Show HN**, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, and LinkedIn/X.
+### Step G — Public Launch Distribution (Video & Drafts Ready for HITL Sign-Off)
+- [x] **60s 1440x900 H.264 Demo Video Recorded:** `dist/demo/agent-hub-v0.2.0-demo.mp4` (re-recordable anytime via `npm --prefix web run record:demo`).
+- [x] **Launch Copy & Release Kit Staged:** Review ready-to-paste drafts in **[docs/launch/LAUNCH_KIT_v0.2.0.md](launch/LAUNCH_KIT_v0.2.0.md)** (GitHub Release `v0.2.0`, Show HN, `r/LocalLLaMA`, `r/ClaudeAI`, `r/netsec`, X, LinkedIn).
+- [ ] **Human Sign-Off & Publish:** Attach `dist/demo/agent-hub-v0.2.0-demo.mp4` and publish posts once Steps B–D (Render/Fly webhook + Polar.sh `order.paid` test) return `"issued": true, "email_sent": true`.
