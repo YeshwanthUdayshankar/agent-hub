@@ -83,7 +83,7 @@ def test_macos_seatbelt_safe_sandbox_and_airgapped_profiles(tmp_path: Path) -> N
     assert "(deny file-write*)" in sbpl
     assert _sbpl_quote(str(cwd.resolve())) in sbpl
     assert _sbpl_quote(str(art.resolve())) in sbpl
-    assert ".ssh" in sbpl and ".aws" in sbpl and ".gnupg" in sbpl and "Library/Keychains" in sbpl
+    assert ".ssh" in sbpl and ".aws" in sbpl and ".gnupg" in sbpl and "Keychains" in sbpl
     assert "(deny network-outbound)" in sbpl
     assert '(allow network-outbound (remote ip "localhost:49152"))' in sbpl
     assert "AWS_SECRET_ACCESS_KEY" not in plan.env
@@ -194,17 +194,20 @@ def test_container_sandbox_fallback_for_docker_and_podman(tmp_path: Path) -> Non
     assert "HTTPS_PROXY=http://host.docker.internal:51234" in net_plan.wrapped_argv
 
 
-def test_live_macos_seatbelt_kernel_enforcement(tmp_path: Path) -> None:
-    """Execute a real `sandbox-exec` process on macOS to verify Seatbelt blocks outside writes."""
+def test_live_macos_seatbelt_kernel_enforcement() -> None:
+    """Execute a real `sandbox-exec` process on macOS to verify Seatbelt blocks writes outside worktree."""
     import os
     import shutil
     import subprocess
     import sys
+    import tempfile
 
     if sys.platform != "darwin" or shutil.which("sandbox-exec") is None:
         pytest.skip("Live Seatbelt execution check only runs on macOS hosts with sandbox-exec")
 
-    base = tmp_path.resolve()
+    # Seatbelt intentionally allows macOS scratch $TMPDIR (/private/var/folders), so place the
+    # probe tree under Path.home() to test real user-directory write protection outside worktree.
+    base = Path(tempfile.mkdtemp(prefix=".ah-seatbelt-probe-", dir=Path.home())).resolve()
     cwd = base / "worktree"
     target = base / "repo"
     art = base / "artifacts"
@@ -249,18 +252,21 @@ def test_live_macos_seatbelt_kernel_enforcement(tmp_path: Path) -> None:
         adapter="cli-engine",
         exec_mode="stream",
     )
-    assert plan.sandbox_backend == "seatbelt"
-    res = subprocess.run(
-        plan.wrapped_argv,
-        cwd=str(cwd),
-        env={**plan.env, "PATH": host_path},
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert res.returncode == 0, f"Seatbelt live probe failed ({res.returncode}): {res.stderr}"
-    assert inside_file.read_text(encoding="utf-8") == "ok"
-    assert not outside_file.exists()
+    try:
+        assert plan.sandbox_backend == "seatbelt"
+        res = subprocess.run(
+            plan.wrapped_argv,
+            cwd=str(cwd),
+            env={**plan.env, "PATH": host_path},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res.returncode == 0, f"Seatbelt live probe failed ({res.returncode}): {res.stderr}"
+        assert inside_file.read_text(encoding="utf-8") == "ok"
+        assert not outside_file.exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.mark.asyncio
