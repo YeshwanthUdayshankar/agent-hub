@@ -322,3 +322,58 @@ engines:
             assert "safe_output.txt" in rep_md.text
             rep_json = await client.get(f"/api/runs/{run_id}/audit-report?format=json")
             assert rep_json.status_code == 200 and rep_json.json()["run"]["id"] == run_id
+
+
+@pytest.mark.asyncio
+async def test_egress_proxy_shortens_overlong_af_unix_socket_path(tmp_path: Path) -> None:
+    overlong_dir = tmp_path / ("deep_" * 28)
+    overlong_sock = overlong_dir / "proxy" / "proxy.sock"
+    assert len(str(overlong_sock).encode("utf-8")) > 120
+
+    proxy = EgressAllowlistProxy(unix_socket_path=overlong_sock)
+    await proxy.start()
+    bound_path = proxy.unix_socket_path
+    try:
+        assert bound_path is not None
+        assert len(str(bound_path).encode("utf-8")) < 100
+        assert bound_path.exists()
+    finally:
+        await proxy.stop()
+    assert bound_path is not None and not bound_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_canary_trap_fifo_fallback_triggers_when_inotify_exhausted(tmp_path: Path) -> None:
+    import os
+    import platform
+
+    from agent_hub.runner.canary_trap import CanaryTrapWatcher
+
+    if platform.system().lower() != "linux":
+        pytest.skip("Linux FIFO test")
+
+    fifo = tmp_path / "id_rsa"
+    os.mkfifo(fifo, 0o600)
+    triggered: list[tuple[str, str]] = []
+    watcher = CanaryTrapWatcher([(fifo, "~/.ssh/id_rsa")], on_triggered=lambda r, t: triggered.append((r, t)))
+
+    # Simulate host fs.inotify.max_user_watches exhaustion (inotify_init1 returns -1)
+    assert watcher._libc is not None
+    orig_init = watcher._libc.inotify_init1
+    watcher._libc.inotify_init1 = lambda _flags: -1  # type: ignore[assignment]
+    try:
+        assert watcher.start(asyncio.get_running_loop()) is True
+        assert watcher.active is True
+        rfd = os.open(str(fifo), os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            for _ in range(40):
+                if triggered:
+                    break
+                await asyncio.sleep(0.01)
+            assert len(triggered) == 1
+            assert "~/.ssh/id_rsa" in triggered[0][1]
+        finally:
+            os.close(rfd)
+    finally:
+        watcher.stop()
+        watcher._libc.inotify_init1 = orig_init  # type: ignore[assignment]

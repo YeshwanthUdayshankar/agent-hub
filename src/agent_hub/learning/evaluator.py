@@ -9,8 +9,9 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, Callable
+from typing import Any
 
 from agent_hub.db import HubDatabase
 from agent_hub.models import EvalRunRecord, EvalSuiteRecord

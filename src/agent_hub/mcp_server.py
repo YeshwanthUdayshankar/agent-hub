@@ -542,7 +542,7 @@ async def _dispatch_tool(
             "facts": [f.model_dump() for f in facts],
             "memories": [m.model_dump() for m in memories],
             "coverage": [c.model_dump() for c in coverage],
-            "active_leases": [l.model_dump() for l in leases],
+            "active_leases": [lease.model_dump() for lease in leases],
         }
 
     if tool_name == "commit_fact":

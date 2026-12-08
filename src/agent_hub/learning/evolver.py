@@ -9,9 +9,10 @@ import json
 import os
 import tempfile
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from agent_hub.audit_bundle import build_signed_audit_bundle, verify_signed_audit_bundle
 from agent_hub.config import HubConfig
@@ -72,7 +73,9 @@ def _dominates(a: dict[str, Any], b: dict[str, Any]) -> bool:
         -float(b.get("avg_cost_usd", 0.0)),
         -float(b.get("avg_duration_s", 0.0)),
     )
-    return all(x >= y for x, y in zip(va, vb)) and any(x > y for x, y in zip(va, vb))
+    return all(x >= y for x, y in zip(va, vb, strict=True)) and any(
+        x > y for x, y in zip(va, vb, strict=True)
+    )
 
 
 def compute_pareto_frontier(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:

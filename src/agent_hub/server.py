@@ -17,6 +17,7 @@ from agent_hub import __version__
 from agent_hub.config import HubConfig, save_config, suggest_workspace_dirs
 from agent_hub.db import HubDatabase
 from agent_hub.event_router import EventRouterService
+from agent_hub.learning import record_human_verdict, record_routing_outcome
 from agent_hub.linker import (
     SecurityError,
     attach_asset,
@@ -44,7 +45,6 @@ from agent_hub.models import (
     WorkspaceRootsUpdateRequest,
 )
 from agent_hub.policy import PolicyViolationError
-from agent_hub.learning import record_human_verdict, record_routing_outcome
 from agent_hub.routers.automation import router as automation_router
 from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.inventory import router as inventory_router

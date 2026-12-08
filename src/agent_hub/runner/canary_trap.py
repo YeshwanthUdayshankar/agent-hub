@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import errno
 import os
 import platform
 import struct
@@ -60,43 +61,78 @@ class CanaryTrapWatcher:
         self._ifd: int | None = None
         self._hold_fds: list[int] = []
         self._wd_to_label: dict[int, str] = {}
+        self._poll_fifos_list: list[tuple[Path, str]] = []
+        self._poll_handle: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._fired = False
 
     @property
     def active(self) -> bool:
-        return self._ifd is not None and bool(self._wd_to_label)
+        return (self._ifd is not None and bool(self._wd_to_label)) or bool(self._poll_fifos_list)
 
     def start(self, loop: asyncio.AbstractEventLoop | None = None) -> bool:
         if not self._fifo_pairs or self._libc is None:
             return False
+        ev_loop = loop or asyncio.get_running_loop()
         ifd = int(self._libc.inotify_init1(IN_NONBLOCK | IN_CLOEXEC))
-        if ifd < 0:
-            return False
-        self._ifd = ifd
-        try:
-            for host_path, sandbox_label in self._fifo_pairs:
-                if not host_path.exists():
-                    continue
-                # Hold O_RDWR with zero bytes written on FIFO traps BEFORE adding watch so our own
-                # open never triggers IN_OPEN, while any sandbox reader blocks in read() with 0 bytes!
-                if host_path.is_fifo():
-                    hfd = os.open(str(host_path), os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
-                    self._hold_fds.append(hfd)
-                wd = int(self._libc.inotify_add_watch(ifd, os.fsencode(str(host_path)), IN_OPEN))
-                if wd >= 0:
-                    self._wd_to_label[wd] = sandbox_label
+        if ifd >= 0:
+            self._ifd = ifd
+            try:
+                watch_failed = False
+                for host_path, sandbox_label in self._fifo_pairs:
+                    if not host_path.exists() and not host_path.is_fifo():
+                        continue
+                    if host_path.is_fifo():
+                        hfd = os.open(str(host_path), os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                        self._hold_fds.append(hfd)
+                    wd = int(self._libc.inotify_add_watch(ifd, os.fsencode(str(host_path)), IN_OPEN))
+                    if wd >= 0:
+                        self._wd_to_label[wd] = sandbox_label
+                    else:
+                        watch_failed = True
+                        break
 
-            if not self._wd_to_label:
-                self.stop()
-                return False
-
-            self._loop = loop or asyncio.get_running_loop()
-            self._loop.add_reader(ifd, self._on_readable)
-            return True
-        except Exception:
+                if not watch_failed and self._wd_to_label:
+                    self._loop = ev_loop
+                    self._loop.add_reader(ifd, self._on_readable)
+                    return True
+            except Exception:
+                pass
             self.stop()
+
+        # Fallback when host fs.inotify.max_user_watches / max_user_instances is exhausted (ENOSPC/EMFILE):
+        # Keep FIFO traps unarmed on the write side so any sandbox reader blocks inside open(O_RDONLY),
+        # and probe O_WRONLY|O_NONBLOCK (returns ENXIO until a reader opens, then succeeds with 0 bytes written).
+        fifo_only = [(hp, lbl) for hp, lbl in self._fifo_pairs if hp.is_fifo()]
+        if not fifo_only:
             return False
+        self._loop = ev_loop
+        self._poll_fifos_list = fifo_only
+        self._poll_handle = self._loop.call_later(0.005, self._poll_fifos)
+        return True
+
+    def _poll_fifos(self) -> None:
+        if self._fired or not self._poll_fifos_list:
+            return
+        for host_path, target_label in self._poll_fifos_list:
+            try:
+                wfd = os.open(str(host_path), os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            except OSError as exc:
+                if exc.errno == errno.ENXIO:
+                    continue
+                continue
+            # Reader has opened the FIFO! Hold wfd open with 0 bytes written so read() stays blocked
+            # in the kernel until SIGKILL terminates the rogue process group.
+            self._hold_fds.append(wfd)
+            self._fired = True
+            reason = f"Honeypot Canary credential trap opened synchronously ({target_label})"
+            try:
+                self._on_triggered(reason, target_label)
+            except Exception:
+                pass
+            return
+        if not self._fired and self._loop is not None:
+            self._poll_handle = self._loop.call_later(0.005, self._poll_fifos)
 
     def _on_readable(self) -> None:
         if self._ifd is None:
@@ -123,6 +159,10 @@ class CanaryTrapWatcher:
                 break
 
     def stop(self) -> None:
+        if self._poll_handle is not None:
+            self._poll_handle.cancel()
+            self._poll_handle = None
+        self._poll_fifos_list.clear()
         if self._ifd is not None:
             if self._loop is not None:
                 try:

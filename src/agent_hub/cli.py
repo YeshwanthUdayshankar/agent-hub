@@ -119,27 +119,73 @@ def scan(
 @app.command()
 def doctor(
     root: list[Path] = typer.Option([], "--root", "-r", help="Workspace root(s) to check."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
     """Check environment, detected coding CLIs, and local Langfuse connectivity."""
     cfg = load_config(roots=root if root else None, ensure_dirs=False)
+    clis = detect_coding_clis(cfg)
+    lf_ok = asyncio.run(check_langfuse_reachable(cfg.langfuse_base_url))
+    svc = get_service_status()
+    caps = detect_security_capabilities(force_refresh=True)
+
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "version": __version__,
+                    "config_dir": str(cfg.config_dir),
+                    "data_dir": str(cfg.data_dir),
+                    "roots": [str(r) for r in cfg.roots],
+                    "coding_clis": [
+                        {
+                            "id": r.id,
+                            "available": r.available,
+                            "executable": r.executable,
+                            "version": r.version,
+                        }
+                        for r in clis
+                    ],
+                    "langfuse": {
+                        "base_url": cfg.langfuse_base_url,
+                        "reachable": bool(lf_ok),
+                    },
+                    "os_service": {
+                        "platform": svc.platform,
+                        "unit_path": svc.unit_path,
+                        "installed": svc.installed,
+                        "enabled": svc.enabled,
+                        "active": svc.active,
+                        "linger_enabled": svc.linger_enabled,
+                    },
+                    "sandbox": {
+                        "recommended_backend": caps.recommended_backend,
+                        "platform": caps.platform,
+                        "bwrap_works": caps.bwrap_works,
+                        "seatbelt_works": caps.seatbelt_works,
+                        "container_runtime": caps.container_runtime,
+                        "strace_works": caps.strace_works,
+                    },
+                },
+                indent=2,
+            )
+        )
+        return
+
     typer.echo(f"Agent Hub v{__version__}")
     typer.echo(f"Config dir : {cfg.config_dir}")
     typer.echo(f"Data dir   : {cfg.data_dir}")
     typer.echo(f"Roots      : {', '.join(str(r) for r in cfg.roots)}")
     typer.echo("\nCoding Agent CLIs:")
-    for r in detect_coding_clis(cfg):
+    for r in clis:
         status = f"FOUND ({r.executable})" if r.available else "not found"
         ver = f" — {r.version}" if r.version else ""
         typer.echo(f"  - {r.id:10s}: {status}{ver}")
-    lf_ok = asyncio.run(check_langfuse_reachable(cfg.langfuse_base_url))
     typer.echo(
         f"\nLangfuse   : {cfg.langfuse_base_url} ({'reachable' if lf_ok else 'not reachable'})"
     )
-    svc = get_service_status()
     typer.echo(
         f"OS Service : {svc.platform} — installed={svc.installed}, enabled={svc.enabled}, active={svc.active}"
     )
-    caps = detect_security_capabilities(force_refresh=True)
     typer.echo(
         f"Sandbox    : {caps.recommended_backend} (platform={caps.platform}, "
         f"bwrap={caps.bwrap_works}, seatbelt={caps.seatbelt_works}, "

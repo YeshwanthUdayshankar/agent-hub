@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import shutil
 import socket
 import ssl
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -203,6 +205,7 @@ class EgressAllowlistProxy:
         # provider -> {upstream_host, upstream_port, use_tls, auth_header, auth_prefix, real_secret, placeholder}
         self.gateway_routes: dict[str, dict[str, Any]] = dict(gateway_routes or {})
         self._server: asyncio.AbstractServer | None = None
+        self._short_sock_dir: Path | None = None
         self.listen_port: int | None = None
         self.events: list[ProxyEvent] = []
 
@@ -278,7 +281,13 @@ class EgressAllowlistProxy:
 
     async def start(self) -> None:
         if self.unix_socket_path is not None:
-            self.unix_socket_path.parent.mkdir(parents=True, exist_ok=True)
+            if len(str(self.unix_socket_path).encode("utf-8")) >= 100:
+                short_base = Path("/tmp") if Path("/tmp").is_dir() else None
+                self._short_sock_dir = Path(tempfile.mkdtemp(prefix="ahp-", dir=short_base))
+                os.chmod(self._short_sock_dir, 0o700)
+                self.unix_socket_path = self._short_sock_dir / "p.sock"
+            else:
+                self.unix_socket_path.parent.mkdir(parents=True, exist_ok=True)
             if self.unix_socket_path.exists():
                 try:
                     self.unix_socket_path.unlink()
@@ -312,6 +321,9 @@ class EgressAllowlistProxy:
                 self.unix_socket_path.unlink()
             except OSError:
                 pass
+        if self._short_sock_dir is not None:
+            shutil.rmtree(self._short_sock_dir, ignore_errors=True)
+            self._short_sock_dir = None
 
     def _record(self, ev: ProxyEvent) -> None:
         self.events.append(ev)

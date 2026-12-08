@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -24,7 +23,6 @@ from agent_hub.models import (
     GoalCampaignRecord,
     GoalFactRecord,
     LearningEpisodeRecord,
-    RepoInfo,
     RunRecord,
 )
 from agent_hub.scanner import utc_now_iso
