@@ -140,7 +140,7 @@ uv run agent-hub serve --root /path/to/your/projects
 |---|---|
 | `agent-hub serve --root <dir>` | Start the web UI and API server on `127.0.0.1:8765`. Repeatable `--root`, plus `--registry-dir`, `--host`, `--port`, `--no-global`, `--no-watch`, `--config`. |
 | `agent-hub scan --root <dir> [--json]` | Run a one-shot discovery scan and print a summary or full JSON inventory. |
-| `agent-hub doctor --root <dir>` | Print config/data paths, auto-detected coding agent CLIs, Langfuse reachability, and OS startup service status. |
+| `agent-hub doctor --root <dir> [--json]` | Print config/data paths, auto-detected coding agent CLIs, Langfuse reachability, OS startup service status, and sandbox capabilities (or full JSON output). |
 | `agent-hub service install --root <dir>` | Install and enable Agent Hub to start automatically on OS startup (`systemd --user` on Linux, `launchd` on macOS). |
 | `agent-hub service status \| uninstall \| print` | Inspect service status, remove the autostart unit, or print the generated unit file without installing. |
 
