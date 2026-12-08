@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -503,6 +504,8 @@ def _run_help_probe(cmd: list[str], cwd: Path) -> str:
     env["NO_COLOR"] = "1"
     env["TERM"] = "dumb"
     env["COLUMNS"] = "140"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     try:
         proc = subprocess.run(
             [*cmd, "--help"],
@@ -510,6 +513,8 @@ def _run_help_probe(cmd: list[str], cwd: Path) -> str:
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2.0,
             check=False,
         )
@@ -718,14 +723,22 @@ def _auto_detect_python_engines(
         if "mcp" in low_name or "mcp_server" in low_target or "mcp-server" in low_name:
             continue
 
-        # Prefer installed repo virtualenv binary for fast offline execution
-        venv_bin = repo_dir / ".venv" / "bin" / script_name
-        alt_venv_bin = repo_dir / "venv" / "bin" / script_name
-        if venv_bin.is_file():
-            base_cmd = [str(venv_bin)]
-            can_probe = True
-        elif alt_venv_bin.is_file():
-            base_cmd = [str(alt_venv_bin)]
+        # Prefer installed repo virtualenv binary for fast offline execution (POSIX bin/ + Windows Scripts/)
+        bin_candidates = [
+            repo_dir / ".venv" / "Scripts" / f"{script_name}.exe",
+            repo_dir / ".venv" / "Scripts" / f"{script_name}.cmd",
+            repo_dir / ".venv" / "Scripts" / script_name,
+            repo_dir / "venv" / "Scripts" / f"{script_name}.exe",
+            repo_dir / "venv" / "Scripts" / script_name,
+            repo_dir / ".venv" / "bin" / script_name,
+            repo_dir / "venv" / "bin" / script_name,
+        ]
+        found_bin = next((cand for cand in bin_candidates if cand.is_file()), None)
+        if found_bin is not None:
+            if os.name == "nt" and found_bin.suffix.lower() not in (".exe", ".cmd", ".bat"):
+                base_cmd = [sys.executable, str(found_bin)]
+            else:
+                base_cmd = [str(found_bin)]
             can_probe = True
         elif shutil.which("uv"):
             base_cmd = ["uv", "run", script_name]

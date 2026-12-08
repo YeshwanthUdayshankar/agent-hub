@@ -6,7 +6,7 @@ import pytest
 
 from agent_hub import server as server_mod
 from agent_hub.models import SecurityCapabilities
-from agent_hub.runner.sandbox import build_sandbox_plan, build_seatbelt_profile
+from agent_hub.runner.sandbox import _sbpl_quote, build_sandbox_plan, build_seatbelt_profile
 
 
 def test_find_web_dist_prefers_bundled_wheel_ui_when_repo_dist_missing(
@@ -81,8 +81,8 @@ def test_macos_seatbelt_safe_sandbox_and_airgapped_profiles(tmp_path: Path) -> N
     sbpl = profile_file.read_text(encoding="utf-8")
 
     assert "(deny file-write*)" in sbpl
-    assert str(cwd.resolve()) in sbpl
-    assert str(art.resolve()) in sbpl
+    assert _sbpl_quote(str(cwd.resolve())) in sbpl
+    assert _sbpl_quote(str(art.resolve())) in sbpl
     assert ".ssh" in sbpl and ".aws" in sbpl and ".gnupg" in sbpl and "Library/Keychains" in sbpl
     assert "(deny network-outbound)" in sbpl
     assert '(allow network-outbound (remote ip "localhost:49152"))' in sbpl

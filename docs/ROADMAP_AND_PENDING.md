@@ -40,8 +40,8 @@ See **[docs/LAUNCH_CHECKLIST.md](LAUNCH_CHECKLIST.md)** for the full step-by-ste
   - [x] **Level 2 (Completed):** Sandboxed local-model coding harness (`search_code`, skill injection, text tool-call fallback), Skill A/B Ablation in Arena, 1-click Live Sandbox Self-Test, and Active Honey-Repo Red-Team Gauntlet with Ed25519 Security Nutrition Labels.
   - [x] **Level 1 (Completed):** Kernel-enforced Immutable Execution Mandates (`mandate.py`, `--ro-bind` across all 4 sandbox tiers, glob guards, compliance gate, Signed Audit Bundles) + Unified Human Attention Inbox (`#/inbox`, `GET /api/attention/inbox`).
   - [x] **Level 3 (Completed):** Always-on Zero-Tool Event Router & Mandate Tickets (`event_router.py`, `#/router`), Pass-Through PR Thread Subscriptions, and Runtime MCP Tool-Poisoning ("Rug-Pull") Guard (`mcp_guard.py`) with 1-click Live Self-Test.
-- [x] **macOS & Windows CI Smoke Verification:** Automated GitHub Actions `verify-cross-platform` matrix on `macos-14` (Apple Silicon M1 arm64 with live `sandbox-exec` Seatbelt kernel write-denial probe + wheel HTTP boot) and `windows-latest` (native Windows wheel HTTP boot + POSIX fallback guards in `RunOrchestrator`).
-- [x] **Homebrew Formula (`Formula/agent-hub.rb`):** Added deterministic wheel-backed Homebrew formula and generator (`scripts/generate_homebrew_formula.py`), verified via `brew install --build-from-source` + `brew test` on Apple Silicon `macos-14` CI.
+- [x] **macOS & Windows CI Smoke Verification:** Automated GitHub Actions `verify-cross-platform` matrix on `macos-latest` (Apple Silicon arm64 with live `sandbox-exec` Seatbelt kernel write-denial probe + wheel HTTP boot) and `windows-latest` (native Windows wheel HTTP boot, Windows `.venv/Scripts` CLI discovery, and POSIX fallback guards in `RunOrchestrator`).
+- [x] **Homebrew Formula (`Formula/agent-hub.rb`):** Added deterministic wheel-backed Homebrew formula and generator (`scripts/generate_homebrew_formula.py`), verified via `brew install --build-from-source` + `brew test` on Apple Silicon `macos-latest` CI.
 
 ---
 
