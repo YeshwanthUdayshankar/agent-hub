@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 permissions:
   contents: read
 
@@ -25,6 +29,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          prune-cache: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -67,6 +72,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          prune-cache: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -89,7 +95,7 @@ jobs:
         run: |
           uv run python scripts/build_release.py --skip-npm-install
           uv run python - <<'PY'
-          import glob, json, socket, subprocess, tempfile, time, urllib.request
+          import glob, json, os, socket, subprocess, tempfile, time, urllib.request
 
           wheels = sorted(glob.glob("dist/agent_hub_local-*.whl"))
           assert wheels, "No built wheel found in dist/"
@@ -138,7 +144,15 @@ jobs:
                   assert ui.status == 200 and '<div id="root">' in html
               print(f"Verified live wheel HTTP + bundled SPA on {base}")
           finally:
-              proc.terminate()
+              if os.name == "nt":
+                  subprocess.run(
+                      ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                      check=False,
+                  )
+              else:
+                  proc.terminate()
               try:
                   proc.wait(timeout=5)
               except subprocess.TimeoutExpired:
