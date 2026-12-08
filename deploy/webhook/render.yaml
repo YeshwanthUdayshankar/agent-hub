@@ -13,5 +13,6 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
+      # Default works immediately on Resend free tier for self-test; replace with your verified domain for live buyers.
       - key: AGENT_HUB_FROM_EMAIL
-        value: "Agent Hub <licenses@agent-hub.dev>"
+        value: "Agent Hub <onboarding@resend.dev>"

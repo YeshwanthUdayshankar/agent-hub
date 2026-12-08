@@ -202,3 +202,113 @@ async def test_license_activation_analytics_and_worktree_pr_end_to_end(
             ).stdout
             assert wt_branch in refs
             assert not (repo / "feature.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_webhook_polar_whs_secrets_and_idempotent_email_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import hashlib
+    import hmac
+    import importlib.util
+    import json
+
+    repo_root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "license_webhook_server", repo_root / "scripts" / "license_webhook_server.py"
+    )
+    assert spec and spec.loader
+    wh_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wh_mod)
+
+    # 1. Unpadded whsec_ and malformed whsec_ never raise 500; Polar polar_whs_ UTF-8 secret verifies
+    body = b'{"type":"order.paid"}'
+    raw_key = b"unpadded_secret_19b"
+    unpadded_whsec = "whsec_" + base64.b64encode(raw_key).decode("ascii").rstrip("=")
+    sig_unpadded = base64.b64encode(
+        hmac.new(raw_key, b"msg_1.1700000000." + body, hashlib.sha256).digest()
+    ).decode("ascii")
+    assert (
+        wh_mod.verify_webhook_hmac(
+            body,
+            secret=unpadded_whsec,
+            signature_header=f"v1,{sig_unpadded}",
+            webhook_id="msg_1",
+            webhook_timestamp="1700000000",
+        )
+        is True
+    )
+    assert (
+        wh_mod.verify_webhook_hmac(
+            body,
+            secret="whsec_!!!not_valid_base64!!!",
+            signature_header="v1,bad==",
+            webhook_id="msg_1",
+            webhook_timestamp="1700000000",
+        )
+        is False
+    )
+
+    polar_secret = "polar_whs_live_utf8_secret_token_123"
+    polar_payload = json.dumps(
+        {
+            "type": "order.paid",
+            "data": {
+                "id": "ord_replay_01",
+                "customer": {"email": "replay@example.com", "name": "Replay Buyer"},
+                "product": {"name": "Agent Hub Founding Pro"},
+            },
+        }
+    ).encode("utf-8")
+    polar_sig = base64.b64encode(
+        hmac.new(
+            polar_secret.encode("utf-8"),
+            b"msg_2.1700000100." + polar_payload,
+            hashlib.sha256,
+        ).digest()
+    ).decode("ascii")
+
+    # 2. First delivery fails email (Resend not ready), replay retries email while keeping exact same key
+    email_attempts: list[str] = []
+    should_succeed = False
+
+    def fake_send_email(**kwargs):
+        email_attempts.append(kwargs["license_key"])
+        return (True, "HTTP 200") if should_succeed else (False, "HTTP 403 unverified domain")
+
+    monkeypatch.setattr(wh_mod, "send_license_email", fake_send_email)
+    seed = ed25519_generate_seed()
+    ledger = tmp_path / "issued.jsonl"
+    wapp = wh_mod.create_webhook_app(
+        signing_seed_hex=seed.hex(),
+        webhook_secret=polar_secret,
+        ledger_path=ledger,
+    )
+    headers = {
+        "content-type": "application/json",
+        "webhook-id": "msg_2",
+        "webhook-timestamp": "1700000100",
+        "webhook-signature": f"v1,{polar_sig}",
+    }
+    async with AsyncClient(transport=ASGITransport(app=wapp), base_url="http://127.0.0.1") as client:
+        r1 = await client.post("/webhooks/checkout", content=polar_payload, headers=headers)
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["issued"] is True and d1["duplicate"] is False and d1["email_sent"] is False
+
+        # Operator fixes Resend domain and clicks Replay in Polar.sh
+        should_succeed = True
+        r2 = await client.post("/webhooks/checkout", content=polar_payload, headers=headers)
+        assert r2.status_code == 200
+        d2 = r2.json()
+        assert d2["duplicate"] is True
+        assert d2["license_key"] == d1["license_key"]
+        assert d2["email_sent"] is True
+        assert len(email_attempts) == 2 and email_attempts[0] == email_attempts[1]
+
+        # Third replay does NOT spam a duplicate email once email_sent is True
+        r3 = await client.post("/webhooks/checkout", content=polar_payload, headers=headers)
+        assert r3.status_code == 200
+        assert r3.json()["email_sent"] is True
+        assert len(email_attempts) == 2
