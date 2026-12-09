@@ -670,10 +670,21 @@ export const api = {
     }),
   attentionInbox: () => request<import("./types").AttentionInboxResponse>("/api/attention/inbox"),
   acknowledgeAttention: (item_id: string) =>
-    request<{ acknowledged: string; total_acknowledged: number }>("/api/attention/acknowledge", {
-      method: "POST",
-      body: JSON.stringify({ item_id }),
-    }),
+    request<{ acknowledged: string; acknowledged_ids?: string[]; total_acknowledged: number }>(
+      "/api/attention/acknowledge",
+      {
+        method: "POST",
+        body: JSON.stringify({ item_id }),
+      }
+    ),
+  acknowledgeAttentionBatch: (item_ids: string[]) =>
+    request<{ acknowledged: string; acknowledged_ids: string[]; total_acknowledged: number }>(
+      "/api/attention/acknowledge",
+      {
+        method: "POST",
+        body: JSON.stringify({ item_ids }),
+      }
+    ),
   routerStatus: () => request<import("./types").EventRouterSummary>("/api/router"),
   createRouterRule: (payload: {
     name: string;

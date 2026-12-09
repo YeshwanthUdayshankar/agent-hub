@@ -1020,9 +1020,18 @@ export type AttentionItemKind =
   | "router_ticket"
   | "learning_proposal";
 
+export type AttentionCategory = "security" | "approvals" | "agent_output" | "learning";
+
 export interface AttentionInboxItem {
   id: string;
   kind: AttentionItemKind;
+  category?: AttentionCategory;
+  group_key?: string;
+  group_kind?: "goal" | "repo" | "system";
+  group_title?: string;
+  goal_id?: string | null;
+  goal_title?: string | null;
+  repo_name?: string | null;
   priority: "critical" | "high" | "medium";
   title: string;
   summary: string;
@@ -1032,15 +1041,36 @@ export interface AttentionInboxItem {
   meta: Record<string, unknown>;
 }
 
+export interface AttentionInboxGroup {
+  group_key: string;
+  group_kind: "goal" | "repo" | "system";
+  category: AttentionCategory;
+  categories: AttentionCategory[];
+  title: string;
+  subtitle: string;
+  goal_id: string | null;
+  goal_title: string | null;
+  repo_name: string | null;
+  highest_priority: "critical" | "high" | "medium";
+  latest_at: string;
+  item_count: number;
+  total_occurrences: number;
+  counts_by_kind: Record<string, number>;
+  items: AttentionInboxItem[];
+}
+
 export interface AttentionInboxResponse {
   total_decisions: number;
+  total_groups?: number;
   counts_by_priority: { critical: number; high: number; medium: number };
+  counts_by_category?: Record<AttentionCategory, number>;
   counts_by_kind: Record<AttentionItemKind, number>;
   background_activity: {
     active_runs: number;
     active_goals: number;
     succeeded_runs_recent: number;
   };
+  groups?: AttentionInboxGroup[];
   items: AttentionInboxItem[];
 }
 
@@ -1088,10 +1118,21 @@ export interface RouterEventRecord {
   title: string;
   body: string;
   severity: string;
+  goal_id?: string | null;
+  finding_id?: string | null;
   disposition: "filtered_noise" | "ticket_issued" | "pass_through_routed" | "unmatched";
   disposition_detail: string;
   ticket_id: string | null;
+  coalesced_into_ticket_id?: string | null;
   subscription_id: string | null;
+  created_at: string;
+}
+
+export interface MandateTicketOccurrence {
+  event_id: string;
+  title: string;
+  thread_ref: string;
+  severity: string;
   created_at: string;
 }
 
@@ -1102,6 +1143,12 @@ export interface MandateTicketRecord {
   event_id: string;
   event_kind: string;
   repo_name: string;
+  dedupe_key?: string;
+  goal_id?: string | null;
+  finding_ids?: string[];
+  occurrence_count?: number;
+  event_ids?: string[];
+  recent_occurrences?: MandateTicketOccurrence[];
   title: string;
   summary: string;
   prompt: string;
@@ -1111,6 +1158,19 @@ export interface MandateTicketRecord {
   dispatched_run_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface RouterEventGroup {
+  group_key: string;
+  repo_name: string;
+  goal_id: string | null;
+  kind: string;
+  disposition: RouterEventRecord["disposition"];
+  count: number;
+  latest_at: string;
+  latest_title: string;
+  latest_detail: string;
+  events: RouterEventRecord[];
 }
 
 export interface ThreadSubscriptionDelivery {
@@ -1151,10 +1211,12 @@ export interface EventRouterSummary {
     tickets_dispatched: number;
     active_subscriptions: number;
     pass_through_messages: number;
+    event_groups_count?: number;
   };
   rules: RouterRule[];
   tickets: MandateTicketRecord[];
   subscriptions: ThreadSubscriptionRecord[];
+  event_groups?: RouterEventGroup[];
   events: RouterEventRecord[];
 }
 

@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
   GitBranch,
   GitPullRequest,
-  Play,
+  Inbox,
   Plus,
   Radio,
   RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Target,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -20,6 +24,7 @@ import type {
   McpGuardSelftestResult,
   McpGuardStatus,
   RepoInfo,
+  RouterEventGroup,
   RunRecord,
 } from "../types";
 
@@ -28,6 +33,7 @@ interface Props {
   runs: RunRecord[];
   goals: GoalCampaignRecord[];
   initialTab?: "router" | "subscriptions" | "mcp_guard";
+  onOpenInbox?: () => void;
   onOpenGoal: (goalId: string) => void;
   onOpenRun: (runId: string) => void;
   onRefreshGlobal: () => void;
@@ -38,6 +44,7 @@ export function SuperAgentRouterView({
   runs,
   goals,
   initialTab = "router",
+  onOpenInbox,
   onOpenGoal,
   onOpenRun,
   onRefreshGlobal,
@@ -48,6 +55,8 @@ export function SuperAgentRouterView({
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [dispFilter, setDispFilter] = useState<"all" | "ticket_issued" | "pass_through_routed" | "filtered_noise">("all");
+  const [expandedEvtGroups, setExpandedEvtGroups] = useState<Record<string, boolean>>({});
 
   // New Rule form state
   const [showNewRule, setShowNewRule] = useState(false);
@@ -134,6 +143,44 @@ export function SuperAgentRouterView({
   };
 
   const stats = routerData?.stats;
+
+  const eventGroups: RouterEventGroup[] = useMemo(() => {
+    if (!routerData) return [];
+    const base: RouterEventGroup[] =
+      routerData.event_groups && routerData.event_groups.length > 0
+        ? routerData.event_groups
+        : (() => {
+            const map = new Map<string, RouterEventGroup>();
+            for (const e of routerData.events || []) {
+              const scope = e.goal_id ? `goal:${e.goal_id}` : `repo:${e.repo_name}`;
+              const gk = `${scope}:${e.kind}:${e.disposition}`;
+              const ex = map.get(gk);
+              if (!ex) {
+                map.set(gk, {
+                  group_key: gk,
+                  repo_name: e.repo_name,
+                  goal_id: e.goal_id || null,
+                  kind: e.kind,
+                  disposition: e.disposition,
+                  count: 1,
+                  latest_at: e.created_at,
+                  latest_title: e.title,
+                  latest_detail: e.disposition_detail,
+                  events: [e],
+                });
+              } else {
+                ex.count += 1;
+                if (ex.events.length < 15) ex.events.push(e);
+              }
+            }
+            return Array.from(map.values());
+          })();
+    if (dispFilter === "all") return base;
+    if (dispFilter === "filtered_noise") {
+      return base.filter((g) => g.disposition === "filtered_noise" || g.disposition === "unmatched");
+    }
+    return base.filter((g) => g.disposition === dispFilter);
+  }, [routerData, dispFilter]);
 
   return (
     <div className="space-y-4">
@@ -234,7 +281,7 @@ export function SuperAgentRouterView({
           }`}
         >
           <Radio className="w-3.5 h-3.5" />
-          Event Router &amp; Mandate Tickets ({stats?.tickets_pending ?? 0})
+          Routing Rules &amp; Telemetry ({stats?.rules_enabled ?? 0})
         </button>
         <button
           onClick={() => setTab("subscriptions")}
@@ -256,7 +303,7 @@ export function SuperAgentRouterView({
           }`}
         >
           <ShieldAlert className="w-3.5 h-3.5" />
-          MCP Rug-Pull Guard ({mcpGuard?.open_alerts_count ?? 0})
+          MCP Rug-Pull Guard ({mcpGuard?.servers.length ?? 0})
         </button>
       </div>
 
@@ -523,90 +570,27 @@ export function SuperAgentRouterView({
             </div>
           )}
 
-          {/* Mandate Tickets */}
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5">
-            <h3 className="text-sm font-semibold text-white">
-              Mandate Tickets ({routerData.tickets.length})
-            </h3>
-            {routerData.tickets.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                No Mandate Tickets yet. Routine noise is filtered silently; actionable commits, SARIF regressions, or unmatched PR events generate SHA-256 scoped tickets here and in your Attention Inbox.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {routerData.tickets.map((t) => (
-                  <div
-                    key={t.id}
-                    className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 flex flex-wrap items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border ${
-                            t.status === "pending_approval"
-                              ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                              : t.status === "dispatched"
-                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                                : "bg-slate-800 text-slate-400 border-slate-700"
-                          }`}
-                        >
-                          {t.status.replace("_", " ")}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-400">
-                          sha256:{t.mandate?.mandate_hash?.slice(0, 12)}
-                        </span>
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                          {t.mandate?.allow_edits ? "Scoped Edits" : "Kernel RO (--ro-bind)"}
-                        </span>
-                        <span className="text-xs font-semibold text-white">{t.title}</span>
-                      </div>
-                      <p className="text-xs text-slate-400">{t.summary}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {t.status === "pending_approval" && (
-                        <>
-                          <button
-                            disabled={busyKey !== null}
-                            onClick={() =>
-                              runAction(`dispatch:${t.id}`, async () => {
-                                const res = await api.dispatchRouterTicket(t.id);
-                                if (res.goal?.id) onOpenGoal(res.goal.id);
-                                return `Dispatched scoped Goal ${res.goal?.id || ""} under Mandate sha256:${t.mandate?.mandate_hash?.slice(0, 12)}.`;
-                              })
-                            }
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1"
-                          >
-                            <Play className="w-3 h-3" />
-                            Dispatch Worker
-                          </button>
-                          <button
-                            disabled={busyKey !== null}
-                            onClick={() =>
-                              runAction(`dismiss:${t.id}`, async () => {
-                                await api.dismissRouterTicket(t.id);
-                                return "Ticket dismissed.";
-                              })
-                            }
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs"
-                          >
-                            Dismiss
-                          </button>
-                        </>
-                      )}
-                      {t.dispatched_goal_id && (
-                        <button
-                          onClick={() => onOpenGoal(t.dispatched_goal_id!)}
-                          className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 border border-sky-500/40 text-sky-200 text-xs"
-                        >
-                          Open Goal
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+          {/* Option A Single-Inbox Handoff Strip (no duplicate decision queue here) */}
+          {(stats?.tickets_pending ?? 0) > 0 && (
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-amber-100">
+                <Inbox className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>
+                  <strong>{stats?.tickets_pending}</strong> pending Mandate Ticket(s) (bursts coalesced by rule &amp;
+                  repo) are queued in <strong>Attention Inbox</strong> for approval.
+                </span>
               </div>
-            )}
-          </div>
+              {onOpenInbox && (
+                <button
+                  type="button"
+                  onClick={onOpenInbox}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium inline-flex items-center gap-1.5"
+                >
+                  Triage in Attention Inbox <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Router Rules Table */}
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5">
@@ -674,38 +658,126 @@ export function SuperAgentRouterView({
             </div>
           </div>
 
-          {/* Recent Event Log */}
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
-            <h3 className="text-sm font-semibold text-white">
-              Recent Event Dispositions ({routerData.events.length})
-            </h3>
-            {routerData.events.length === 0 ? (
-              <p className="text-xs text-slate-500">No events recorded yet.</p>
-            ) : (
-              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
-                {routerData.events.map((e) => (
-                  <div
-                    key={e.id}
-                    className="rounded border border-slate-800/80 bg-slate-950/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+          {/* Consolidated Event Telemetry Rollup Log */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-white">
+                  Consolidated Event Telemetry ({eventGroups.length} stream(s) · {routerData.events.length} raw)
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Bursty commits, SARIF scans, and PR events roll up by Goal / Repository and category so one noisy task never floods the log.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {(
+                  [
+                    ["all", "All"],
+                    ["ticket_issued", "Ticket Issued"],
+                    ["pass_through_routed", "Pass-Through"],
+                    ["filtered_noise", "Noise Filtered"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setDispFilter(key)}
+                    className={`rounded-md border px-2 py-0.5 font-medium transition ${
+                      dispFilter === key
+                        ? "border-violet-500/50 bg-violet-500/15 text-violet-200"
+                        : "border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-200"
+                    }`}
                   >
-                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                      <span
-                        className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border ${
-                          e.disposition === "ticket_issued"
-                            ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                            : e.disposition === "pass_through_routed"
-                              ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
-                              : "bg-slate-800 text-slate-400 border-slate-700"
-                        }`}
-                      >
-                        {e.disposition.replace(/_/g, " ")}
-                      </span>
-                      <span className="text-slate-300 font-medium">{e.repo_name}</span>
-                      <span className="text-white truncate">{e.title}</span>
-                    </div>
-                    <span className="text-[11px] text-slate-500">{e.disposition_detail}</span>
-                  </div>
+                    {label}
+                  </button>
                 ))}
+              </div>
+            </div>
+
+            {eventGroups.length === 0 ? (
+              <p className="text-xs text-slate-500">No events recorded for this filter yet.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                {eventGroups.map((g) => {
+                  const expanded = Boolean(expandedEvtGroups[g.group_key]);
+                  return (
+                    <div
+                      key={g.group_key}
+                      className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span
+                            className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border ${
+                              g.disposition === "ticket_issued"
+                                ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                : g.disposition === "pass_through_routed"
+                                  ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                  : "bg-slate-800 text-slate-400 border-slate-700"
+                            }`}
+                          >
+                            {g.disposition.replace(/_/g, " ")}
+                          </span>
+                          {g.count > 1 && (
+                            <span className="rounded-full border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+                              x{g.count}
+                            </span>
+                          )}
+                          <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                            {g.kind}
+                          </span>
+                          {g.goal_id ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenGoal(g.goal_id!)}
+                              className="inline-flex items-center gap-1 text-violet-300 hover:underline font-medium"
+                            >
+                              <Target className="w-3 h-3" /> {g.goal_id}
+                            </button>
+                          ) : (
+                            <span className="text-slate-300 font-medium">{g.repo_name}</span>
+                          )}
+                          <span className="text-white truncate">{g.latest_title}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-slate-500">{g.latest_detail}</span>
+                          {g.count > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedEvtGroups((prev) => ({ ...prev, [g.group_key]: !prev[g.group_key] }))
+                              }
+                              className="inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                            >
+                              {expanded ? (
+                                <>
+                                  <ChevronDown className="w-3 h-3" /> Hide
+                                </>
+                              ) : (
+                                <>
+                                  <ChevronRight className="w-3 h-3" /> Show ({g.events.length})
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {expanded && g.count > 1 && (
+                        <div className="space-y-1 border-t border-slate-800/80 pt-2 pl-2">
+                          {g.events.map((ev) => (
+                            <div
+                              key={ev.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300"
+                            >
+                              <span className="truncate">• {ev.title}</span>
+                              <span className="text-[10px] text-slate-500">{ev.disposition_detail}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -981,73 +1053,25 @@ export function SuperAgentRouterView({
             </div>
           )}
 
-          {/* Open / Recent Rug-Pull Alerts */}
-          {mcpGuard.alerts.length > 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-2.5">
-              <h3 className="text-sm font-semibold text-white">
-                MCP Schema Drift &amp; Rug-Pull Alerts ({mcpGuard.alerts.length})
-              </h3>
-              {mcpGuard.alerts.map((a) => (
-                <div
-                  key={a.id}
-                  className="rounded-lg border border-rose-500/30 bg-slate-950/70 p-3 space-y-2 text-xs"
+          {/* Option A Single-Inbox Handoff for Open MCP Alerts */}
+          {mcpGuard.open_alerts_count > 0 && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-rose-100">
+                <Inbox className="w-4 h-4 text-rose-300 shrink-0" />
+                <span>
+                  <strong>{mcpGuard.open_alerts_count}</strong> open MCP schema-drift alert(s) escalated to{" "}
+                  <strong>Attention Inbox</strong> with inline schema diff, Re-Pin, and Disable controls.
+                </span>
+              </div>
+              {onOpenInbox && (
+                <button
+                  type="button"
+                  onClick={onOpenInbox}
+                  className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 font-medium inline-flex items-center gap-1.5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold uppercase">
-                        {a.status} · {a.change_kind}
-                      </span>
-                      <span className="font-semibold text-white">
-                        {a.server_name} / {a.tool_name}
-                      </span>
-                      {a.poisoning_indicators.map((ind) => (
-                        <span
-                          key={ind}
-                          className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]"
-                        >
-                          {ind}
-                        </span>
-                      ))}
-                    </div>
-                    {a.status === "open" && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          disabled={busyKey !== null}
-                          onClick={() =>
-                            runAction(`repin:${a.server_id}`, async () => {
-                              await api.repinMcpServer(a.server_id);
-                              return `Approved and re-pinned MCP server '${a.server_name}'.`;
-                            })
-                          }
-                          className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-xs"
-                        >
-                          Approve &amp; Re-Pin
-                        </button>
-                        <button
-                          disabled={busyKey !== null}
-                          onClick={() =>
-                            runAction(`disable:${a.server_id}`, async () => {
-                              await api.disableMcpServer(a.server_id);
-                              return `Disabled MCP server '${a.server_name}'.`;
-                            })
-                          }
-                          className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs"
-                        >
-                          Disable Server
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[11px]">
-                    <div className="rounded bg-slate-900 p-2 border border-slate-800 text-slate-300">
-                      Before: {a.before_description || "(empty)"}
-                    </div>
-                    <div className="rounded bg-slate-900 p-2 border border-rose-500/30 text-rose-300">
-                      After: {a.after_description || "(empty)"}
-                    </div>
-                  </div>
-                </div>
-              ))}
+                  Triage in Attention Inbox <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
             </div>
           )}
 

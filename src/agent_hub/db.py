@@ -1703,6 +1703,13 @@ class HubDatabase:
         )
         return [self._row_to_intent(r) for r in await cur.fetchall()]
 
+    async def map_runs_to_goals(self) -> dict[str, str]:
+        """Return {run_id: campaign_id} across goal_intents so runs and findings roll up to their Goal."""
+        cur = await self.conn.execute(
+            "SELECT run_id, campaign_id FROM goal_intents WHERE run_id IS NOT NULL AND run_id != ''"
+        )
+        return {str(r["run_id"]): str(r["campaign_id"]) for r in await cur.fetchall()}
+
     async def get_goal_intent(self, intent_id: str) -> GoalIntentRecord | None:
         cur = await self.conn.execute("SELECT * FROM goal_intents WHERE id = ?", (intent_id,))
         r = await cur.fetchone()

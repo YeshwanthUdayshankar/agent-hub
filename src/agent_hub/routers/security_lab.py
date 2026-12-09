@@ -15,7 +15,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_hub.arena import build_arena_scorecard, launch_arena_match
-from agent_hub.attention import acknowledge_attention_item, build_attention_inbox
+from agent_hub.attention import (
+    acknowledge_attention_item,
+    acknowledge_attention_items,
+    build_attention_inbox,
+)
 from agent_hub.audit_bundle import build_signed_audit_bundle
 from agent_hub.config import save_config
 from agent_hub.gauntlet import run_honey_repo_gauntlet, run_live_sandbox_selftest
@@ -905,12 +909,13 @@ async def api_honey_repo_gauntlet(
 
 
 class AttentionAcknowledgeRequest(BaseModel):
-    item_id: str = Field(min_length=3, max_length=200)
+    item_id: str | None = Field(default=None, max_length=200)
+    item_ids: list[str] = Field(default_factory=list)
 
 
 @router.get("/api/attention/inbox")
 async def api_attention_inbox(request: Request) -> dict[str, Any]:
-    """Return ONLY items requiring human judgment (Approvals, Ready Diffs, Awaiting Input, Security Alerts)."""
+    """Return ONLY items requiring human judgment, consolidated by Goal Campaign and Category."""
     return await build_attention_inbox(
         request.app.state.config,
         request.app.state.db,
@@ -922,12 +927,24 @@ async def api_attention_inbox(request: Request) -> dict[str, Any]:
 async def api_attention_acknowledge(
     request: Request, req: AttentionAcknowledgeRequest
 ) -> dict[str, Any]:
-    """Acknowledge/dismiss a reviewed security alert so the user can reach Inbox Zero."""
-    acked = acknowledge_attention_item(request.app.state.config, req.item_id)
+    """Acknowledge/dismiss one or a batch of reviewed alerts so the user can reach Inbox Zero."""
+    targets = [s.strip() for s in req.item_ids if s and len(s.strip()) >= 3]
+    if req.item_id and len(req.item_id.strip()) >= 3:
+        targets.insert(0, req.item_id.strip())
+    if not targets:
+        raise HTTPException(status_code=422, detail="item_id or item_ids required")
+    if len(targets) == 1:
+        acked = acknowledge_attention_item(request.app.state.config, targets[0])
+    else:
+        acked = acknowledge_attention_items(request.app.state.config, targets)
     fn = getattr(request.app.state, "broadcast_event", None)
     if fn is not None:
         try:
-            await fn({"type": "run_updated", "run_id": req.item_id, "status": "inbox:acknowledged"})
+            await fn({"type": "run_updated", "run_id": targets[0], "status": "inbox:acknowledged"})
         except Exception:
             pass
-    return {"acknowledged": req.item_id, "total_acknowledged": len(acked)}
+    return {
+        "acknowledged": targets[0],
+        "acknowledged_ids": targets,
+        "total_acknowledged": len(acked),
+    }

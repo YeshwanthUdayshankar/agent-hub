@@ -84,6 +84,8 @@ class RouterEventIngestRequest(BaseModel):
     title: str = Field(min_length=1, max_length=240)
     body: str = ""
     severity: Literal["critical", "high", "medium", "low", "info"] = "medium"
+    goal_id: str | None = None
+    finding_id: str | None = None
 
 
 class RouterEventRecord(BaseModel):
@@ -96,9 +98,12 @@ class RouterEventRecord(BaseModel):
     title: str
     body: str = ""
     severity: str = "medium"
+    goal_id: str | None = None
+    finding_id: str | None = None
     disposition: Literal["filtered_noise", "ticket_issued", "pass_through_routed", "unmatched"]
     disposition_detail: str = ""
     ticket_id: str | None = None
+    coalesced_into_ticket_id: str | None = None
     subscription_id: str | None = None
     created_at: str = Field(default_factory=_utc_now)
 
@@ -110,6 +115,12 @@ class MandateTicketRecord(BaseModel):
     event_id: str
     event_kind: str
     repo_name: str
+    dedupe_key: str = ""
+    goal_id: str | None = None
+    finding_ids: list[str] = Field(default_factory=list)
+    occurrence_count: int = 1
+    event_ids: list[str] = Field(default_factory=list)
+    recent_occurrences: list[dict[str, Any]] = Field(default_factory=list)
     title: str
     summary: str
     prompt: str
@@ -539,6 +550,8 @@ class EventRouterService:
                         title=req.title,
                         body=req.body[:800],
                         severity=req.severity,
+                        goal_id=req.goal_id or (matched_sub.owner_id if matched_sub.owner_kind == "goal" else None),
+                        finding_id=req.finding_id,
                         disposition="pass_through_routed",
                         disposition_detail=delivery["detail"],
                         subscription_id=matched_sub.id,
@@ -602,7 +615,89 @@ class EventRouterService:
                     self._record_event(ev)
                     return {"event": ev.model_dump(), "ticket": None, "pass_through": None}
 
-                # Actionable event -> compile Immutable Mandate + emit Mandate Ticket!
+                # Actionable event -> coalesce into open pending Mandate Ticket or mint a new one!
+                dedupe_scope = req.goal_id or req.branch or "*"
+                dedupe_key = f"{rule.id}:{req.repo_name}:{req.kind}:{dedupe_scope}"
+                tickets = self.list_tickets()
+                existing_ticket = next(
+                    (
+                        t
+                        for t in tickets
+                        if t.status == "pending_approval"
+                        and (
+                            t.dedupe_key == dedupe_key
+                            or (
+                                not t.dedupe_key
+                                and t.rule_id == rule.id
+                                and t.repo_name == req.repo_name
+                                and t.event_kind == req.kind
+                                and (t.goal_id or "") == (req.goal_id or "")
+                            )
+                        )
+                    ),
+                    None,
+                )
+
+                if existing_ticket is not None:
+                    ev = RouterEventRecord(
+                        kind=req.kind,
+                        repo_name=req.repo_name,
+                        branch=req.branch,
+                        thread_ref=req.thread_ref,
+                        author=req.author,
+                        title=req.title,
+                        body=req.body[:800],
+                        severity=req.severity,
+                        goal_id=req.goal_id,
+                        finding_id=req.finding_id,
+                        disposition="ticket_issued",
+                        ticket_id=existing_ticket.id,
+                        coalesced_into_ticket_id=existing_ticket.id,
+                    )
+                    existing_ticket.dedupe_key = dedupe_key
+                    existing_ticket.occurrence_count = max(1, existing_ticket.occurrence_count) + 1
+                    if ev.id not in existing_ticket.event_ids:
+                        existing_ticket.event_ids = (existing_ticket.event_ids + [ev.id])[-50:]
+                    if req.finding_id and req.finding_id not in existing_ticket.finding_ids:
+                        existing_ticket.finding_ids.append(req.finding_id)
+                    existing_ticket.recent_occurrences.insert(
+                        0,
+                        {
+                            "event_id": ev.id,
+                            "title": req.title[:180],
+                            "thread_ref": req.thread_ref,
+                            "severity": req.severity,
+                            "created_at": ev.created_at,
+                        },
+                    )
+                    existing_ticket.recent_occurrences = existing_ticket.recent_occurrences[:20]
+                    existing_ticket.summary = (
+                        f"{existing_ticket.occurrence_count} coalesced {req.kind} events — latest: {(req.body or req.title)[:160]}"
+                    )[:240]
+                    append_note = f"\n- [{ev.created_at}] {req.title}: {(req.body or '')[:200]}"
+                    if len(existing_ticket.prompt) + len(append_note) <= 6000:
+                        existing_ticket.prompt = existing_ticket.prompt + append_note
+                    existing_ticket.updated_at = _utc_now()
+                    ev.disposition_detail = (
+                        f"Coalesced into pending Mandate Ticket {existing_ticket.id} "
+                        f"(x{existing_ticket.occurrence_count}) via rule '{rule.name}'."
+                    )
+                    self._record_event(ev)
+                    self._save_tickets(tickets)
+                    if broadcast_event is not None:
+                        try:
+                            await broadcast_event(
+                                {"type": "run_updated", "run_id": existing_ticket.id, "status": "router:ticket"}
+                            )
+                        except Exception:
+                            pass
+                    return {
+                        "event": ev.model_dump(),
+                        "ticket": existing_ticket.model_dump(),
+                        "pass_through": None,
+                        "coalesced": True,
+                    }
+
                 prompt = (
                     rule.prompt_template.replace("{{event_kind}}", req.kind)
                     .replace("{{repo}}", req.repo_name)
@@ -632,6 +727,8 @@ class EventRouterService:
                     title=req.title,
                     body=req.body[:800],
                     severity=req.severity,
+                    goal_id=req.goal_id,
+                    finding_id=req.finding_id,
                     disposition="ticket_issued",
                     disposition_detail=f"Issued Mandate Ticket via rule '{rule.name}' (sha256:{compiled.mandate_hash[:12]}).",
                 )
@@ -641,6 +738,20 @@ class EventRouterService:
                     event_id=ev.id,
                     event_kind=req.kind,
                     repo_name=req.repo_name,
+                    dedupe_key=dedupe_key,
+                    goal_id=req.goal_id,
+                    finding_ids=[req.finding_id] if req.finding_id else [],
+                    occurrence_count=1,
+                    event_ids=[ev.id],
+                    recent_occurrences=[
+                        {
+                            "event_id": ev.id,
+                            "title": req.title[:180],
+                            "thread_ref": req.thread_ref,
+                            "severity": req.severity,
+                            "created_at": ev.created_at,
+                        }
+                    ],
                     title=f"[{req.kind}] {req.repo_name}: {req.title}"[:180],
                     summary=(req.body or req.title)[:240],
                     prompt=prompt,
@@ -648,7 +759,6 @@ class EventRouterService:
                 )
                 ev.ticket_id = ticket.id
                 self._record_event(ev)
-                tickets = self.list_tickets()
                 tickets.insert(0, ticket)
                 self._save_tickets(tickets)
 
@@ -658,7 +768,12 @@ class EventRouterService:
                     except Exception:
                         pass
 
-                return {"event": ev.model_dump(), "ticket": ticket.model_dump(), "pass_through": None}
+                return {
+                    "event": ev.model_dump(),
+                    "ticket": ticket.model_dump(),
+                    "pass_through": None,
+                    "coalesced": False,
+                }
 
             ev = RouterEventRecord(
                 kind=req.kind,
@@ -760,6 +875,7 @@ class EventRouterService:
 
         repos = await db.list_repos()
         findings = await db.list_security_findings(status="open", limit=200)
+        run_to_goal = await db.map_runs_to_goals() if hasattr(db, "map_runs_to_goals") else {}
 
         new_events: list[dict[str, Any]] = []
 
@@ -820,6 +936,8 @@ class EventRouterService:
             is_new = fid not in seen_findings
             seen_findings.add(fid)
             if initialized and is_new and sev in ("critical", "high"):
+                src_run_id = str(f.get("source_run_id") or "")
+                owner_goal_id = run_to_goal.get(src_run_id) if src_run_id else None
                 res = await self.ingest_event(
                     RouterEventIngestRequest(
                         kind="sarif_regression",
@@ -830,6 +948,8 @@ class EventRouterService:
                         title=f"[{sev.upper()}] {f.get('rule_id', 'SARIF')} in {f.get('file_path', '')}",
                         body=str(f.get("message") or "")[:500],
                         severity="critical" if sev == "critical" else "high",
+                        goal_id=owner_goal_id,
+                        finding_id=fid,
                     ),
                     db=db,
                     orchestrator=orchestrator,
@@ -855,10 +975,35 @@ class EventRouterService:
 
     def summary(self) -> dict[str, Any]:
         rules = self.list_rules()
-        events = self.list_events(limit=80)
+        events = self.list_events(limit=120)
         tickets = self.list_tickets()
         subs = self.list_subscriptions()
         cursors = self._load_cursors()
+
+        grouped_events: dict[str, dict[str, Any]] = {}
+        for e in events[:80]:
+            scope = f"goal:{e.goal_id}" if e.goal_id else f"repo:{e.repo_name}"
+            gkey = f"{scope}:{e.kind}:{e.disposition}"
+            edump = e.model_dump()
+            bucket = grouped_events.get(gkey)
+            if bucket is None:
+                grouped_events[gkey] = {
+                    "group_key": gkey,
+                    "repo_name": e.repo_name,
+                    "goal_id": e.goal_id,
+                    "kind": e.kind,
+                    "disposition": e.disposition,
+                    "count": 1,
+                    "latest_at": e.created_at,
+                    "latest_title": e.title,
+                    "latest_detail": e.disposition_detail,
+                    "events": [edump],
+                }
+            else:
+                bucket["count"] += 1
+                if len(bucket["events"]) < 15:
+                    bucket["events"].append(edump)
+
         return {
             "active": True,
             "repos_watched": len(cursors.get("git_heads") or {}),
@@ -872,9 +1017,11 @@ class EventRouterService:
                 "tickets_dispatched": sum(1 for t in tickets if t.status == "dispatched"),
                 "active_subscriptions": sum(1 for s in subs if s.active),
                 "pass_through_messages": sum(s.messages_routed for s in subs),
+                "event_groups_count": len(grouped_events),
             },
             "rules": [r.model_dump() for r in rules],
             "tickets": [t.model_dump() for t in tickets[:50]],
             "subscriptions": [s.model_dump() for s in subs[:50]],
+            "event_groups": list(grouped_events.values()),
             "events": [e.model_dump() for e in events[:50]],
         }

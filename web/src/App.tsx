@@ -102,7 +102,6 @@ export function App() {
   const [brains, setBrains] = useState<BrainInfo[]>([]);
   const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
   const [attentionCount, setAttentionCount] = useState<number>(0);
-  const [routerBadgeCount, setRouterBadgeCount] = useState<number>(0);
   const [learningBadgeCount, setLearningBadgeCount] = useState<number>(0);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [costs, setCosts] = useState<CostAnalyticsResponse | null>(null);
@@ -177,8 +176,6 @@ export function App() {
     ]);
     if (inb) {
       setAttentionCount(inb.total_decisions);
-      const mcpAlerts = inb.items.filter((i) => i.meta?.alert_subtype === "mcp_rug_pull").length;
-      setRouterBadgeCount((inb.counts_by_kind.router_ticket || 0) + mcpAlerts);
       setLearningBadgeCount(inb.counts_by_kind.learning_proposal || 0);
     }
     setHealth(h);
@@ -289,8 +286,7 @@ export function App() {
           void api.health().then(setHealth).catch(() => {});
           void api.attentionInbox().then((ib) => {
             setAttentionCount(ib.total_decisions);
-            const mcpAlerts = ib.items.filter((i) => i.meta?.alert_subtype === "mcp_rug_pull").length;
-            setRouterBadgeCount((ib.counts_by_kind.router_ticket || 0) + mcpAlerts);
+            setLearningBadgeCount(ib.counts_by_kind.learning_proposal || 0);
           }).catch(() => {});
           if (msgStatus === "goal:worker" || msgStatus === "goal:fact" || msgStatus === "goal:complete") {
             void api.runs().then(setRuns).catch(() => {});
@@ -300,8 +296,7 @@ export function App() {
           void api.health().then(setHealth).catch(() => {});
           void api.attentionInbox().then((ib) => {
             setAttentionCount(ib.total_decisions);
-            const mcpAlerts = ib.items.filter((i) => i.meta?.alert_subtype === "mcp_rug_pull").length;
-            setRouterBadgeCount((ib.counts_by_kind.router_ticket || 0) + mcpAlerts);
+            setLearningBadgeCount(ib.counts_by_kind.learning_proposal || 0);
           }).catch(() => {});
         } else if (msgType === "catalog_updated" || msgStatus === "catalog_updated") {
           void Promise.all([api.repos(), api.assets(), api.links()])
@@ -491,7 +486,7 @@ export function App() {
     { id: "dashboard", label: "Overview", icon: Boxes },
     { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
-    { id: "router", label: "Event Router", icon: Radio, count: routerBadgeCount || undefined },
+    { id: "router", label: "Event Router", icon: Radio },
     { id: "security", label: "Security Lab", icon: Shield },
     { id: "learning", label: "Learning Lab", icon: Brain, count: learningBadgeCount || undefined },
     { id: "graph", label: "Relationship Map", icon: Network },
@@ -856,6 +851,7 @@ export function App() {
               runs={runs}
               goals={goals}
               initialTab={routerTab}
+              onOpenInbox={() => setSection("inbox")}
               onOpenGoal={(goalId) => {
                 setSelectedGoalId(goalId);
                 setSection("goals");

@@ -811,16 +811,31 @@ engines:
     await page.getByText("Kernel RO (--ro-bind)").first().waitFor({ timeout: 10000 });
     console.log("✓ Flow 20: Composable Agent Bundle (Starter Preset + Skills + Kernel RO Mandate) verified");
 
-    // 21. Super-Agent Event Router (Noise Filter + Mandate Ticket), Pass-Through PR Subscription & MCP Rug-Pull Guard
+    // 21. Super-Agent Event Router (Option A Config/Telemetry + Event Rollup + Coalescing), Pass-Through PR Subscription & MCP Rug-Pull Guard
     await page.locator("aside").getByRole("button", { name: /Event Router/i }).click();
     await page.getByText(/Super-Agent Event Router & MCP Guard/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Routing Rules & Telemetry/i }).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Simulate \/ Ingest Event/i }).click();
+    // Burst of 2 noisy commits rolls up into 1 x2 stream row in Consolidated Event Telemetry
     await page.getByRole("button", { name: /Noise \(\[skip ci\]\)/i }).click();
     await page.getByRole("button", { name: /^Ingest Event$/i }).click();
     await page.getByText(/filtered_noise/i).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Noise \(\[skip ci\]\)/i }).click();
+    await page.getByRole("button", { name: /^Ingest Event$/i }).click();
+    await page.getByText("x2").first().waitFor({ timeout: 10000 });
+    // Burst of 2 actionable commits coalesces into 1 Mandate Ticket & shows single-inbox handoff strip (no duplicate Dispatch queue)
     await page.getByRole("button", { name: /Actionable Commit/i }).click();
     await page.getByRole("button", { name: /^Ingest Event$/i }).click();
     await page.getByText(/ticket_issued/i).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Actionable Commit/i }).click();
+    await page.getByRole("button", { name: /^Ingest Event$/i }).click();
+    await page.getByText(/Coalesced into pending Mandate Ticket/i).first().waitFor({ timeout: 10000 });
+    assert.equal(
+      await page.getByRole("button", { name: /Dispatch Worker/i }).count(),
+      0,
+      "Event Router should delegate pending Mandate Ticket decisions strictly to Attention Inbox"
+    );
+    await page.getByRole("button", { name: /Triage in Attention Inbox/i }).waitFor({ timeout: 10000 });
     // Pass-Through PR Thread Subscription
     await page.getByRole("button", { name: /PR Thread Subscriptions/i }).click();
     await page.locator('input[placeholder*="PR URL or thread ref"]').fill("https://github.com/example/beta-app/pull/77");
@@ -834,16 +849,19 @@ engines:
     await page.getByRole("button", { name: /MCP Rug-Pull Guard/i }).click();
     await page.getByRole("button", { name: /Run Live Rug-Pull Self-Test/i }).click();
     await page.getByText("Live MCP Rug-Pull Self-Test: PASSED").waitFor({ timeout: 15000 });
-    console.log("✓ Flow 21: Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard verified");
+    console.log("✓ Flow 21: Event Router (Option A telemetry rollup, burst coalescing, PR Subscriptions & MCP Guard) verified");
 
-    // 22. Unified Human Attention Inbox (Mandate Ticket surfacing + 1-click Dismiss)
+    // 22. Unified Human Attention Inbox (By Goal & Category consolidation + Coalesced Mandate Ticket triage & 1-click Dismiss)
     await page.locator("aside").getByRole("button", { name: /Attention Inbox/i }).click();
     await page.getByText("Human Attention Inbox").waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /By Goal & Category/i }).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Mandate Tickets \(1\)/i }).click();
     await page.getByText(/harden JWT signature verification middleware/i).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /x2 coalesced events/i }).click();
+    await page.getByText(/Coalesced Event Burst/i).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /^Dismiss$/i }).first().click();
     await page.getByText(/Dismissed Mandate Ticket/i).waitFor({ timeout: 10000 });
-    console.log("✓ Flow 22: Unified Human Attention Inbox (Router Mandate Ticket triage & dismiss) verified");
+    console.log("✓ Flow 22: Unified Human Attention Inbox (Goal/Category consolidation & coalesced Mandate Ticket triage) verified");
 
     // 23. Phase 5 Learning Lab (#/learning), Evolution Proposals in Inbox, Audit Bundle, Rollback, Routing & Context Pack + Multi-Viewport Audit
     await page.locator("aside").getByRole("button", { name: /Learning Lab/i }).click();
