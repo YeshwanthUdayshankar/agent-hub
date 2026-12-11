@@ -1,6 +1,6 @@
 # Agent Hub — End-to-End User Journey
 
-This guide walks through the full **Agent Hub** user experience—from discovering existing repositories, skills, subagents, and CLI engines, to sharing assets across repositories, bootstrapping a brand-new repository, and executing isolated runs with live logs, unified diffs, artifacts, and an interactive browser PTY terminal.
+This guide walks through the full **Agent Hub** experience—the **Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents**—from discovering repositories, skills, subagents, and CLI engines, to governing LLM quotas, launching multi-stage Goals & Playbooks inside isolated OS/MicroVM sandboxes, triaging decisions in the Attention Inbox, and supervising upgrades through the Control Plane.
 
 All screenshots below are captured directly from the automated headless Chrome Playwright end-to-end test suite (`cd web && CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui`).
 
@@ -13,7 +13,7 @@ When you launch `uv run agent-hub serve --root /path/to/projects`, Agent Hub sca
 The **Overview** dashboard shows:
 - Counts of discovered **Repositories**, **Skills (`SKILL.md`)**, **Subagents**, and **CLI Engines**.
 - Auto-detected local coding agent CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`) and their readiness status.
-- Live **Langfuse** connectivity status in the sidebar footer for optional trace deep-linking.
+- Live **LLM Quota** health pill (clickable jump to `#/control-plane`) and **Langfuse** connectivity status in the sidebar footer for quota awareness and optional trace deep-linking.
 
 ![Overview Dashboard](screenshots/01-overview.png)
 
@@ -158,6 +158,23 @@ Replying in the inline composer resumes the exact native CLI conversation (`--co
 When any CLI engine or coding agent exits non-zero or hits a runtime/tool error, Agent Hub surfaces a prominent **Run Failed** diagnostic banner with exit-code explanation, extracted error lines (with line numbers), 1-click **Filter Errors**, full startup/exit metadata, and downloadable `.log` files:
 
 ![Failed Run Error Diagnostics](screenshots/18-failed-run-diagnostics.png)
+
+---
+
+## 15. Goal Playbooks & Pinned Default Methodologies (`#/goals`)
+
+Paste any workflow or skill repository URL (such as `https://github.com/github/spec-kit`) directly in the **Active Goal Methodology** bar on **Goals** — or click **Pin to All Goals** on any skill/subagent/CLI engine in **Library**:
+- Agent Hub runs Zero-Trust Quarantine scanning (with structured 422 findings preview and explicit override if needed), extracts ordered workflow stages (e.g., `constitution → specify → plan → tasks → implement`), and pins it as the default methodology for every new Goal.
+- When launching a Goal against a selected **Target Repository**, already-initialized setup stages (such as an existing `.specify/memory/constitution.md`) are automatically skipped, edit steps are strictly verified to produce real file changes, and completed Goals surface a prominent **Deliverables Ready** banner with direct Docs/Code links and **1-Click Create PR**.
+
+---
+
+## 16. Always-On Control Plane, LLM Quota Governor & Upgrade Reasoning Gate (`#/control-plane`)
+
+Open **Control Plane** to supervise Agent Hub's continuous **Main Orchestrator Conductor**:
+- **LLM Quota & Exhaustion Governor:** Tracks live `agy usage` 5h/7d windows, API rate-limit telemetry, and 5h/24h token & USD spend across every configured brain—automatically soft-rerouting background traffic at `25%` remaining and enforcing a `15%` hard reserve floor so automation never drains your interactive quota.
+- **Expandable Core Goals & Spawnable Specialist Agents:** Inspect every agent's execution mode (`Deterministic ($0)`, `Hybrid ($0 → LLM)`, `LLM-Driven`), capability chips, bound Library skills/tools, trigger cadence, and autonomy level—or spawn new specialists from 5 one-click blueprints wired to 7 built-in `$0` deterministic probes and click **Run Now**.
+- **Goal-Driven Upgrade Reasoning Gate:** Click **Scan User Goals** (or **Propose Upgrade** + **Evaluate Gate**) to evaluate capability gaps on a strict 4-criterion `0–100` rubric (Goal Demand, Gap & Layer Fit, Safety/HITL with Hard Policy Vetoes, ROI/Quota). Only proposals scoring `>=75` with zero vetoes enter **Pending Review** and **Attention Inbox**, while redundant, vague, or policy-violating ideas are transparently logged under **Evaluated / Filtered**.
 
 ---
 

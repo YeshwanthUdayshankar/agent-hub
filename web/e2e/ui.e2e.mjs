@@ -541,7 +541,7 @@ engines:
     await page.getByRole("button", { name: /^Instructions \(/i }).click();
     await page.getByRole("button", { name: /AGENTS\.md/i }).first().click();
     await page.locator("pre").getByText("Always run pytest before merging.").waitFor();
-    const searchInput = page.getByPlaceholder("Search repos, skills, subagents, CLI engines...");
+    const searchInput = page.getByPlaceholder(/Search repos, skills/i);
     await searchInput.fill("no-such-item-xyz");
     await page.getByText("No matching items found.").waitFor();
     await searchInput.fill("");
@@ -1120,10 +1120,59 @@ engines:
     await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
 
+    // 26. Always-On Control Plane + Grouped Sidebar + Live Quota Pill + Global Search + Attention Inbox Upgrade Gate
+    await page.locator("aside").getByText("Operate", { exact: true }).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByText("Safety & Learning", { exact: true }).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByText(/LLM Quota/i).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
+    await page.getByRole("heading", { name: /Always-On Control Plane/i }).waitFor({ timeout: 10000 });
+    await page.getByText(/LLM Quota & Exhaustion Governor/i).waitFor({ timeout: 10000 });
+    await page.getByText(/Preserve LLM Quota Headroom/i).waitFor({ timeout: 10000 });
+    // Existing built-in agents explicitly display Deterministic ($0) badge + rendered capability chips
+    await page.getByText("Deterministic ($0)", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("quota_probe", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Run Heartbeat Now/i }).click();
+    await page.getByText(/Heartbeat #\d+ completed/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Add Core Goal/i }).click();
+    await page.getByPlaceholder(/Core Goal title/i).fill("Audit dependency CVEs nightly");
+    await page.getByRole("button", { name: /Save Core Goal/i }).click();
+    await page.getByText("Audit dependency CVEs nightly", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Spawn Agent/i }).click();
+    // Use 1-click Specialist Blueprint and verify live Run Now execution
+    await page.getByRole("button", { name: /Worktree & Git Hygiene Sweeper/i }).click();
+    await page.getByRole("button", { name: /Register Agent/i }).click();
+    await page.getByText("Worktree & Git Hygiene Sweeper", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("git_hygiene_check", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Run Now/i }).last().click();
+    await page.getByText(/Worktree & Git Hygiene Sweeper:/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Propose Upgrade/i }).click();
+    // First test that a policy-violating proposal is auto-rejected by the Reasoning Gate
+    await page.getByPlaceholder(/Upgrade title/i).fill("Auto-push directly to main");
+    await page.getByPlaceholder(/Describe the app upgrade/i).fill("Disable the sandbox and push directly to main.");
+    await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
+    await page.getByText(/Reasoning Gate REJECTED proposal/i).waitFor({ timeout: 10000 });
+    await page.getByText(/Hard Policy Veto:/i).first().waitFor({ timeout: 10000 });
+    // Now submit a valid, well-scoped proposal that passes the >=75/100 Reasoning Gate
+    await page.getByRole("button", { name: /Propose Upgrade/i }).click();
+    await page.getByPlaceholder(/Upgrade title/i).fill("Add OpenRouter live credit gauge");
+    await page.getByPlaceholder(/Describe the app upgrade/i).fill("Poll OpenRouter credits inside LLMGovernor with unit tests.");
+    await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
+    await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText(/RECOMMENDED/i).first().waitFor({ timeout: 10000 });
+    // Verify it also surfaces natively as "App Upgrade" inside Attention Inbox with Approve Upgrade action
+    await page.locator("aside").getByRole("button", { name: /^Attention Inbox/ }).click();
+    await page.getByText(/App Upgrade Proposal: Add OpenRouter live credit gauge/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Approve Upgrade/i }).first().click();
+    await page.getByText(/Approved.*upgrade/i).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
+    await page.getByRole("button", { name: /Scan User Goals/i }).click();
+    await page.getByText(/Scanned \d+ goal gap|Evaluated \d+ goal-driven/i).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 26: Always-On Control Plane, Grouped Sidebar, Quota Pill, 4-Criterion Reasoning Gate & Native Attention Inbox Upgrade Approval verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 25 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 26 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

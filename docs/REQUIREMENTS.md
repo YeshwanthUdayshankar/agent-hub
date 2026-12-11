@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > **Package / CLI:** `agent-hub` (`agent-hub-local` v0.2.0 on PyPI).
-> **Architecture Scope:** Foundational local-first web application specification (zero hardcoded personal paths; fully configurable via CLI flags and config files). For the complete v0.2.0+ implemented subsystem reference (Goal Orchestrator, 4-Tier OS/MicroVM Sandboxing, 5-Phase Self-Learning Engine, Security Lab, Event Router, and all 188 API routes), see **[docs/ARCHITECTURE_AND_CAPABILITIES.md](ARCHITECTURE_AND_CAPABILITIES.md)** and **[docs/learning/README.md](learning/README.md)**.
+> **Architecture Scope:** Foundational local-first web application specification (zero hardcoded personal paths; fully configurable via CLI flags and config files). For the complete v0.2.0+ implemented subsystem reference (Always-On Control Plane & LLM Quota Governor, Goal Orchestrator & Playbooks, 4-Tier OS/MicroVM Sandboxing, 5-Phase Self-Learning Engine, Security Lab, Event Router, and all 217 API routes across 33 SQLite tables), see **[docs/ARCHITECTURE_AND_CAPABILITIES.md](ARCHITECTURE_AND_CAPABILITIES.md)** and **[docs/learning/README.md](learning/README.md)**.
 
 ---
 

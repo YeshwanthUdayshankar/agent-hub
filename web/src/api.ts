@@ -1161,4 +1161,194 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // Always-On Control Plane: Main Orchestrator, LLM Quota Governor & App Upgrades
+  controlPlaneOverview: () =>
+    request<import("./types").ControlPlaneOverviewResponse>("/api/control-plane"),
+  updateControlPlaneConfig: (payload: {
+    enabled?: boolean;
+    paused?: boolean;
+    tick_interval_seconds?: number;
+    soft_reserve_pct?: number;
+    hard_reserve_pct?: number;
+    auto_spawn_upgrades?: boolean;
+    max_concurrent_upgrades?: number;
+  }) =>
+    request<import("./types").ControlPlaneStateRecord>("/api/control-plane/config", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  triggerControlPlaneTick: (forceLiveProbe = false) =>
+    request<{
+      state: import("./types").ControlPlaneStateRecord;
+      decisions: string[];
+      quotas: import("./types").ControlPlaneQuotaPolicyRecord[];
+      anomalies: Record<string, unknown>[];
+    }>(`/api/control-plane/tick?force_live_probe=${forceLiveProbe ? "true" : "false"}`, {
+      method: "POST",
+    }),
+  pauseControlPlane: () =>
+    request<import("./types").ControlPlaneStateRecord>("/api/control-plane/pause", {
+      method: "POST",
+    }),
+  resumeControlPlane: () =>
+    request<import("./types").ControlPlaneStateRecord>("/api/control-plane/resume", {
+      method: "POST",
+    }),
+  updateControlPlaneQuota: (
+    brainId: string,
+    payload: {
+      enabled?: boolean;
+      daily_token_limit?: number | null;
+      rolling_5h_token_limit?: number | null;
+      daily_cost_limit_usd?: number | null;
+      soft_reserve_pct?: number;
+      hard_reserve_pct?: number;
+    }
+  ) =>
+    request<import("./types").ControlPlaneQuotaPolicyRecord>(
+      `/api/control-plane/quotas/${encodeURIComponent(brainId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  checkControlPlaneQuota: (payload: {
+    brain_id: string;
+    candidate_brain_ids?: string[];
+    priority?: "interactive" | "background" | "control_plane";
+    allow_reroute?: boolean;
+  }) =>
+    request<import("./types").ControlPlaneQuotaDecision>("/api/control-plane/quotas/check", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createControlPlaneGoal: (payload: {
+    title: string;
+    description?: string;
+    category?: import("./types").ControlPlaneGoalCategory;
+    priority?: number;
+    assigned_agent_id?: string | null;
+  }) =>
+    request<import("./types").ControlPlaneGoalRecord>("/api/control-plane/goals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateControlPlaneGoal: (
+    goalId: string,
+    payload: {
+      title?: string;
+      description?: string;
+      priority?: number;
+      status?: import("./types").ControlPlaneGoalStatus;
+      assigned_agent_id?: string | null;
+    }
+  ) =>
+    request<import("./types").ControlPlaneGoalRecord>(`/api/control-plane/goals/${goalId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteControlPlaneGoal: (goalId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/control-plane/goals/${goalId}`, {
+      method: "DELETE",
+    }),
+  controlPlaneCatalog: () =>
+    request<import("./types").ControlPlaneCatalogResponse>("/api/control-plane/catalog"),
+  spawnControlPlaneAgent: (payload: {
+    name: string;
+    role?: import("./types").ControlPlaneAgentRole;
+    description?: string;
+    execution_mode?: import("./types").ControlPlaneExecutionMode;
+    brain_preference?: "deterministic" | "local-first" | "auto";
+    trigger_mode?: import("./types").ControlPlaneTriggerMode;
+    interval_minutes?: number;
+    autonomy_level?: import("./types").ControlPlaneAutonomyLevel;
+    capabilities?: string[];
+    bound_asset_ids?: string[];
+    target_repo_ids?: string[];
+  }) =>
+    request<import("./types").ControlPlaneAgentRecord>("/api/control-plane/agents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateControlPlaneAgent: (
+    agentId: string,
+    payload: {
+      name?: string;
+      enabled?: boolean;
+      description?: string;
+      execution_mode?: import("./types").ControlPlaneExecutionMode;
+      brain_preference?: "deterministic" | "local-first" | "auto";
+      trigger_mode?: import("./types").ControlPlaneTriggerMode;
+      interval_minutes?: number;
+      autonomy_level?: import("./types").ControlPlaneAutonomyLevel;
+      capabilities?: string[];
+      bound_asset_ids?: string[];
+      target_repo_ids?: string[];
+    }
+  ) =>
+    request<import("./types").ControlPlaneAgentRecord>(`/api/control-plane/agents/${agentId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  runControlPlaneAgent: (agentId: string) =>
+    request<{
+      agent_id: string;
+      agent_name: string;
+      execution_mode: string;
+      summary: string;
+      findings?: Record<string, unknown>[];
+    }>(`/api/control-plane/agents/${agentId}/run`, {
+      method: "POST",
+    }),
+  deleteControlPlaneAgent: (agentId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/control-plane/agents/${agentId}`, {
+      method: "DELETE",
+    }),
+  proposeControlPlaneUpgrade: (payload: {
+    title: string;
+    objective: string;
+    goal_id?: string | null;
+    target_repo_id?: string | null;
+    launch_campaign?: boolean;
+    force_queue?: boolean;
+    use_llm_critic?: boolean;
+  }) =>
+    request<import("./types").ControlPlaneActionRecord>("/api/control-plane/upgrades", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  evaluateControlPlaneUpgrade: (payload: {
+    title: string;
+    objective: string;
+    use_llm_critic?: boolean;
+  }) =>
+    request<import("./types").UpgradeReasoningScorecard>("/api/control-plane/upgrades/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  discoverControlPlaneUpgrades: (useLlmCritic = false) =>
+    request<{
+      candidates_scanned: number;
+      created: {
+        id: string;
+        title: string;
+        status: string;
+        reasoning: import("./types").UpgradeReasoningScorecard;
+      }[];
+      skipped_duplicates: number;
+    }>(`/api/control-plane/upgrades/discover?use_llm_critic=${useLlmCritic ? "true" : "false"}`, {
+      method: "POST",
+    }),
+  resolveControlPlaneAction: (
+    actionId: string,
+    payload: { decision: "approved" | "rejected"; notes?: string; launch_campaign?: boolean }
+  ) =>
+    request<import("./types").ControlPlaneActionRecord>(
+      `/api/control-plane/actions/${actionId}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
 };

@@ -1,6 +1,8 @@
 # Agent Hub
 
-**A local-first, sandboxed goal runner that drives the AI agents, CLI tools, `SKILL.md` skills, and MCP servers you already have—with reviewable plans, human permission gates, durable checkpoints, and full audit trails.**
+**The Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents.**
+
+*Kubernetes + Vault + Datadog for your local AI engineering stack* — govern LLM quotas so automation never drains your headroom, run multi-stage Goals & Playbooks inside kernel-enforced sandboxes, triage only high-signal decisions in one Attention Inbox, and evolve your capabilities through a strict Upgrade Reasoning Gate.
 
 ![Agent Hub Overview](docs/screenshots/01-overview.png)
 
@@ -10,12 +12,12 @@
 
 ## Why Agent Hub?
 
-When you build across multiple repositories, AI assets scatter quickly:
-- Reusable skills (`SKILL.md`) live inside `.agents/skills/`, `.claude/skills/`, `skills/`, or standalone skill-pack repos.
-- Subagents (`.claude/agents/*.md`, `.agents/agents/*.md`) and instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) get copy-pasted and drift out of sync.
-- Standalone multi-agent CLI engines (security scanners, triage engines, code-repair harnesses) have to be invoked manually from different virtual environments and terminals.
+Running multiple autonomous coding agents across local repositories quickly breaks down without a control plane:
+- **Quota & spend blind spots:** Background agents silently drain 5-hour/weekly CLI limits or cloud API budgets with no reserve floor or local-model spillover.
+- **Unconfined host access:** Untrusted skills, MCP servers, and coding CLIs run with access to `~/.ssh`, `~/.aws`, host keyrings, and arbitrary outbound networks.
+- **Scattered assets & noisy terminals:** Reusable `SKILL.md` skills, subagents, `AGENTS.md` instructions, and standalone CLI engines drift across repos while terminal tabs flood you with noise.
 
-**Agent Hub** unifies all of them in a single local web UI while keeping **your filesystem as the single source of truth** (zero cloud lock-in, zero secrets in SQLite).
+**Agent Hub** unifies all of them into one local-first Control Plane (`127.0.0.1`) while keeping **your filesystem as the single source of truth** (zero cloud lock-in, zero token markup, zero secrets in SQLite).
 
 ---
 
@@ -27,6 +29,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Interactive Relationship Map** | Visual 3-column SVG dependency graph connecting **Schedules & Coding CLIs** → **Skills, Subagents & CLI Engines** → **Repositories**, showing ownership, symlink/copy sharing, scheduled runs, and click-to-trace inspection. |
 | **Cross-Repo Sharing & Drift Sync** | Attach any skill or subagent from Repo A to Repo B (or globally) via **Symlink** (live sync), **Copy / Pin** (portable snapshot with SHA-256 drift detection and 1-click **Sync**), or **Ephemeral run-time attach** (zero repo mutation). |
 | **New Repo Bootstrapping** | Guided wizard to initialize a new repository (`python-uv`, `node-ts`, `go`, `empty`) with `git init`, `AGENTS.md`, and pre-wired skills/subagents. |
+| **Always-On Control Plane & LLM Quota Governor (`#/control-plane`)** | Continuous **Main Orchestrator Conductor** running in hybrid mode (`$0`-token deterministic probes on every heartbeat, escalating to LLM reasoning only on anomalies or new goals). Delegates to the **LLM Quota & Exhaustion Governor** (tracks live `agy usage` 5h/7d windows, API rate-limit headers, and 5h/24h token & USD spend across every configured brain; soft-reroutes at 25% remaining and enforces a 15% hard reserve floor so background automation never drains your quota), **Health & Failure Sentinel**, **App Upgrade Agent** with a strict **4-Criterion Upgrade Reasoning Gate** (Goal Demand, Capability Gap & Multi-Layer Fit, Feasibility & Safety/HITL with Hard Policy Vetoes, ROI & Quota; `>=75` promoted to Human Attention Inbox, `60–74` deferred, `<60`/vetoed rejected + optional local Ollama Devil's Advocate critic + **Goal-Driven Upgrade Discovery**), **Expandable Core Goals**, and **Spawnable Specialist Agents** (5 one-click blueprints, 7 built-in `$0` deterministic probes, Library Skill/CLI binding, `Run Now`, and scheduled triggers). |
 | **Goal Orchestrator (ARTEX-Style Autonomy)** | Dedicated **Goals** tab for high-level objectives across all discovered Agents, CLI Engines, Skills, and MCP tools: a zero-tool **Strategist Planner** builds a reviewable Intent DAG with acceptance criteria and pauses for your permission (**Plan → Approve → Execute**), runs isolated sandboxed **Workers** + **Verifier** checks backed by SQLite **Dual-Graph Memory**, **Token/Time Budgets**, **Durable Auto-Resume**, **Workspace Knowledge Store**, **Saved Phase Checkpoints & Follow-Up Continuation**, and **`ModelPool` automatic 429/quota failover**. |
 | **Goal Playbooks & Pinned Methodologies** | Paste any GitHub workflow/skill repo URL (e.g., `https://github.com/github/spec-kit`) directly in **Goals** (`POST /api/goal-playbooks/from-github`) or click **Pin to All Goals** on any Library skill/subagent/CLI engine to set it as your default methodology for every new Goal. Auto-extracts ordered stages (`constitution → specify → plan → tasks → implement`), enforces them first-class in the Strategist Planner, and automatically skips already-initialized setup stages (e.g., existing `.specify/memory/constitution.md`) with 1-click per-goal override or disable. |
 | **MCP Consumer & Producer** | Register external stdio or HTTP **MCP servers** (sandboxed via `bwrap` for stdio) so their tools join the Planner's capability pool, AND expose Agent Hub itself as an **MCP Server** (`POST /api/mcp` and `agent-hub mcp` stdio bridge) so Claude Code, `agy`, and Gemini CLI can delegate long-horizon goals directly to Agent Hub. |
@@ -35,7 +38,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Run Any CLI as an Agent (Model-Agnostic)** | Toggle any CLI Engine or ad-hoc local binary (`ruff`, `pytest`, `eslint`, `trivy`, `repo-linter`) from **Direct CLI** to **Run as Agent (Goal-Driven)**: auto-probes `--help`, enforces strict single-CLI discrete `argv` (with optional companion CLI allowlist), and runs with **any available brain**—Anthropic, OpenAI, Gemini, OpenRouter, Ollama/OpenAI-compatible endpoints, or installed Coding CLIs—inside `Safe Sandbox`. |
 | **Multi-Turn Context & User Input** | Captures each coding CLI's native conversation/session ID (`agy --conversation`, `claude --resume`, `gemini --resume`, with transcript context-carry fallback), pauses in `awaiting_input` when the agent asks questions or finishes a turn, and lets you reply inline while preserving full LLM context, isolated worktree state, and artifacts across turns. |
 | **Git Worktree Isolation** | Mutating runs execute in isolated Git worktrees (`agent-hub/<run-id>`) with ephemeral skill staging excluded cleanly from diffs, a built-in unified diff viewer, and 1-click **Apply to Target Repo** or **Discard Worktree**. |
-| **4-Tier OS & MicroVM Sandbox** | Test untrusted or new agents safely across Linux, macOS, containers, and MicroVMs with 4 security profiles (**Safe Sandbox**, **Air-Gapped**, **Monitored**, **Unrestricted**) and selectable backends: Linux `bwrap --unshare-net` + **cBPF `seccomp` syscall filter** + UDS allowlist proxy + **Synchronous FIFO+`inotify` Honeypot Canary `SIGKILL` traps** + **Zero-Key HTTP-to-HTTPS LLM Gateway** (real API keys never enter sandbox memory), **macOS Seatbelt (`sandbox-exec`)**, **Docker/Podman** containers, and **Tier-4 MicroVMs** (zero-sudo **rootless gVisor KVM Sentry**, **gVisor Systrap**, **Firecracker KVM**, **Kata Containers**, or **macOS Lima**, fail-closed if explicitly requested without VM assets). |
+| **4-Tier OS & MicroVM Sandbox** | Test untrusted or new agents safely across Linux, macOS, containers, and MicroVMs with 4 security profiles (**Safe Sandbox**, **Air-Gapped**, **Monitored**, **Unrestricted**) and selectable backends: Linux `bwrap --unshare-net` + **cBPF `seccomp` syscall filter** + UDS allowlist proxy + **Scoped `xdg-dbus-proxy` (`org.freedesktop.secrets` ONLY) keyring auth exception for all LLM calls in `safe_sandbox`** (host session bus & `systemd1` remain isolated) + **Synchronous FIFO+`inotify` Honeypot Canary `SIGKILL` traps** + **Zero-Key HTTP-to-HTTPS LLM Gateway** (real API keys never enter sandbox memory), **macOS Seatbelt (`sandbox-exec`)**, **Docker/Podman** containers, and **Tier-4 MicroVMs** (zero-sudo **rootless gVisor KVM Sentry**, **gVisor Systrap**, **Firecracker KVM**, **Kata Containers**, or **macOS Lima**, fail-closed if explicitly requested without VM assets). |
 | **Security Lab, Quarantine, Playbooks & A/B Arena** | Dedicated **Security Lab** (`#/security`) featuring an **Agent Quarantine Lab** (hardened zero-hook Git clone + static supply-chain/prompt-injection/stealth-Unicode Trust Scorecard + 1-click **Safe Probe**), **Side-by-Side Multi-Agent A/B Arena** (compare 2–4 agents in parallel isolated worktrees with 1-click **Pick & Apply Diff**), **1-Click Security Playbooks & Ephemeral Git URL Audits** (clone → scan → Ed25519 signed report → wipe), **Slack/Discord/Webhook Security Alerts**, **Unified SARIF 2.1.0 Findings Hub** (deduplicated triage + 1-click **Fix & Verify** Goals), and a **22-item vetted Security Arsenal** (Semgrep, Gitleaks, Trivy, OSV-Scanner, Bandit, Checkov, pip-audit, Promptfoo, MCP/Skill Auditor, 6 Security Subagents & 7 Security Skills). |
 | **OS Interactions & Data-Shared Provenance** | Every run captures kernel syscall telemetry (`strace`: processes, file reads/writes/deletes, chmod, socket connects) plus allowlist proxy egress into the **OS Interactions** tab, and builds a **Data Shared** provenance ledger showing exact prompts/SHA-256, RO/RW mounts, exposed vs. withheld host env vars, files read, mutations, artifacts, and outbound hosts—exportable as Markdown Audit Reports (`.md`) and JSON ledgers. |
 | **Activity & Chat + Live Diagnostics + PTY** | Streams real-time `stream-json` events into a structured **Activity & Chat** timeline (collapsible tool calls, outputs, errors, token usage, cost) alongside a line-numbered, error-highlighted, filterable, downloadable **Raw Log** (`.log`) with Failure Diagnostic Banners—plus an embedded **`xterm.js` PTY** terminal for interactive TUIs. |
@@ -55,14 +58,15 @@ When you build across multiple repositories, AI assets scatter quickly:
 
 ```mermaid
 flowchart LR
-    UI["React 18 + Vite + Tailwind + xterm.js SPA"] <-->|"HTTP / WebSocket (127.0.0.1)"| API["FastAPI Daemon (server.py + 9 Routers)"]
+    UI["React 18 + Vite + Tailwind + xterm.js SPA"] <-->|"HTTP / WebSocket (127.0.0.1)"| API["FastAPI Daemon (server.py + 10 Routers · 217 Routes)"]
     MCPExt["External MCP Clients (POST /api/mcp & stdio)"] <-->|"19 Tools + 3 Resources"| API
     API --> Scanner["Scanner, Inventory Tagger & CycloneDX SBOM"]
     API --> Linker["Cross-Repo Linker & GitHub Skill Importer"]
-    API --> Runner["Goal & Run Orchestrator + 4-Tier Sandbox + Mandates"]
+    API --> Runner["Goal & Run Orchestrator + Playbooks + 4-Tier Sandbox + Mandates"]
     API --> Security["Security Lab, Event Router & MCP Rug-Pull Guard"]
     API --> Learning["5-Phase Self-Learning Engine & Context Pack"]
-    API --> DB["SQLite (27 Tables, v6 Migrations)"]
+    API --> CP["Always-On Control Plane (Conductor + LLM Quota Governor + Upgrade Reasoning Gate)"]
+    API --> DB["SQLite (33 Tables, v9 Migrations)"]
     Scanner & Linker --> FS["Local Filesystem (Source of Truth)"]
     Runner --> Redactor["Env Profiles (0600) & Secret Redactor"]
     Runner -.->|"Session Trace URL"| Langfuse["Optional Local Langfuse"]

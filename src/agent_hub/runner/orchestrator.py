@@ -278,6 +278,7 @@ class RunOrchestrator:
         self._on_run_event = on_run_event
         self._active: dict[str, ActiveRun] = {}
         self._semaphore = asyncio.Semaphore(config.max_concurrent_runs)
+        self.llm_governor: Any = None
 
     @property
     def active_count(self) -> int:
@@ -530,9 +531,28 @@ class RunOrchestrator:
                 load_target_dotenv=req.load_target_dotenv,
                 env_profile=req.env_profile,
             )
+            effective_brain_id = req.brain_id
+            if self.llm_governor is not None and (not effective_brain_id or effective_brain_id == "auto"):
+                try:
+                    admit = await self.llm_governor.admit_brain_call(
+                        requested_brain_id=effective_brain_id or "auto",
+                        priority="background" if campaign_context else "interactive",
+                        allow_reroute=True,
+                        record_action=True,
+                    )
+                    if not admit.allowed:
+                        raise ValueError(f"LLM Quota Governor blocked call: {admit.reason}")
+                    if admit.selected_brain_id:
+                        effective_brain_id = admit.selected_brain_id
+                        if admit.rerouted:
+                            startup_notes.append(f"LLM Quota Governor: {admit.reason}")
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
             brain = resolve_brain(
                 self.config,
-                brain_id=req.brain_id,
+                brain_id=effective_brain_id,
                 env=preview_env,
                 env_profile=req.env_profile,
                 model_override=req.model,

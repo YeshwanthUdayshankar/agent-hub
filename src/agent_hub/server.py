@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from agent_hub import __version__
 from agent_hub.config import HubConfig, save_config, suggest_workspace_dirs
+from agent_hub.control_plane import ControlPlaneConductor
 from agent_hub.db import HubDatabase
 from agent_hub.event_router import EventRouterService
 from agent_hub.learning import record_human_verdict, record_routing_outcome
@@ -46,6 +47,7 @@ from agent_hub.models import (
 )
 from agent_hub.policy import PolicyViolationError
 from agent_hub.routers.automation import router as automation_router
+from agent_hub.routers.control_plane import router as control_plane_router
 from agent_hub.routers.github_skills import router as github_skills_router
 from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.inventory import router as inventory_router
@@ -58,6 +60,7 @@ from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable
 from agent_hub.runner.goal_orchestrator import GoalOrchestrator
+from agent_hub.runner.llm_client import set_rate_limit_hook
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import detect_brains, probe_cli_binary, register_cli_tool
 from agent_hub.runner.sandbox import detect_security_capabilities
@@ -103,6 +106,20 @@ def create_app(config: HubConfig) -> FastAPI:
 
     orchestrator = RunOrchestrator(config, db, on_run_event=broadcast_event)
     goal_orchestrator = GoalOrchestrator(config, db, orchestrator)
+    control_plane = ControlPlaneConductor(
+        config, db, goal_orchestrator, on_event=broadcast_event
+    )
+    orchestrator.llm_governor = control_plane.governor
+    goal_orchestrator.llm_governor = control_plane.governor
+    set_rate_limit_hook(
+        lambda telem: control_plane.governor.record_provider_rate_limit(
+            telem["brain_id"],
+            remaining_pct=telem.get("remaining_pct"),
+            reset_at=telem.get("reset_at"),
+            label=str(telem.get("label") or ""),
+            cooldown_seconds=telem.get("cooldown_seconds"),
+        )
+    )
     scheduler = ScheduleRunner(db, orchestrator)
     event_router = EventRouterService(config)
 
@@ -147,6 +164,10 @@ def create_app(config: HubConfig) -> FastAPI:
         await do_scan()
         await restart_watcher()
         scheduler.start()
+        if config.watch_filesystem:
+            await control_plane.start()
+        else:
+            await control_plane.bootstrap()
 
         router_task: asyncio.Task[None] | None = None
         if config.watch_filesystem:
@@ -183,6 +204,7 @@ def create_app(config: HubConfig) -> FastAPI:
                 except Exception:
                     pass
             await broadcast_event(None)
+            await control_plane.stop()
             await scheduler.stop()
             if watcher_ref["instance"] is not None:
                 watcher_ref["instance"].stop()
@@ -199,6 +221,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.db = db
     app.state.orchestrator = orchestrator
     app.state.goal_orchestrator = goal_orchestrator
+    app.state.control_plane = control_plane
     app.state.scheduler = scheduler
     app.state.event_router = event_router
     app.state.broadcast_event = broadcast_event
@@ -206,6 +229,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.do_scan = do_scan
 
     app.include_router(automation_router)
+    app.include_router(control_plane_router)
     app.include_router(github_skills_router)
     app.include_router(goals_router)
     app.include_router(inventory_router)

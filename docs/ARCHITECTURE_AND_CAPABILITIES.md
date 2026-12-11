@@ -1,6 +1,6 @@
 # Agent Hub — Architecture & Capabilities Reference
 
-This document is the complete, up-to-date technical reference for everything implemented in **Agent Hub**—from its local-first core and ARTEX-style Goal Orchestrator to its cross-platform OS sandboxes, bidirectional MCP bridge, offline Ed25519 licensing, Policy-as-Code guardrails, and tamper-evident signed audit bundles.
+This document is the complete, up-to-date technical reference for **Agent Hub — the Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents**—covering its Always-On Control Plane & LLM Quota Governor, 4-Criterion Upgrade Reasoning Gate, ARTEX-style Goal Orchestrator & Playbooks, 4-tier OS/MicroVM sandboxes, bidirectional MCP bridge, offline Ed25519 licensing, Policy-as-Code guardrails, and tamper-evident signed audit bundles.
 
 ---
 
@@ -10,7 +10,8 @@ This document is the complete, up-to-date technical reference for everything imp
 flowchart TB
     subgraph UI["React + Vite + Tailwind + xterm.js SPA (Code-Split, Hash Deep-Links)"]
         Dash["Overview & Attention Inbox (#/inbox)"]
-        GoalsUI["Goals (#/goals: Plan -> Gate -> Execute -> Report -> PR)"]
+        CPUI["Control Plane (#/control-plane: Conductor / LLM Governor / Core Goals / Upgrade Gate)"]
+        GoalsUI["Goals (#/goals: Playbooks -> Plan -> Gate -> Execute -> Report -> PR)"]
         RouterUI["Event Router, PR Subs & MCP Guard (#/router)"]
         SecUI["Security Lab (#/security: Quarantine / A/B Arena / SARIF Hub / Arsenal)"]
         LearnUI["Learning Lab (#/learning: Memories / Evals / Evolution / Routing / Context Pack)"]
@@ -19,9 +20,10 @@ flowchart TB
         SettingsUI["Runners & Config (Env / Budget / License / Policy)"]
     end
 
-    subgraph API["FastAPI Local Control Plane (127.0.0.1:8765 — server.py + 9 Routers)"]
+    subgraph API["FastAPI Local Control Plane (127.0.0.1:8765 — server.py + 10 Routers · 217 Routes)"]
         Core["server.py (Catalog, Runs, WS /api/events)"]
-        GoalsR["routers/goals.py (Campaigns, Installs, Knowledge, WS)"]
+        CpR["routers/control_plane.py (Conductor, LLM Quotas, Core Goals, Agents, Upgrade Gate)"]
+        GoalsR["routers/goals.py (Campaigns, Playbooks, Installs, Knowledge, WS)"]
         SecR["routers/security_lab.py (Attention Inbox, Quarantine, A/B Arena, SARIF, Arsenal)"]
         AutoR["routers/automation.py (Templates, Schedules)"]
         McpR["routers/mcp.py (MCP Consumer + Rug-Pull Guard + POST /api/mcp Producer)"]
@@ -34,22 +36,24 @@ flowchart TB
 
     subgraph Engine["Execution, Security & Persistence Layer"]
         Policy["Policy-as-Code Gate (policy.py)"]
-        GO["Goal Orchestrator (Dual-Graph Planner + Workers + Verifier + Checkpoints)"]
+        GO["Goal Orchestrator (Playbooks + Dual-Graph Planner + Workers + Verifier + Checkpoints)"]
+        CP["Always-On Control Plane (Conductor + LLM Quota Governor + Probes + Upgrade Reasoning Gate)"]
         RO["Run Orchestrator & A/B Arena (CLI Engines / Coding CLIs / CLI-as-Agent / ModelPool)"]
         LearnEng["5-Phase Self-Learning Engine & ARTEX Context Pack"]
-        SB["4-Tier Cross-OS Sandbox (bwrap+strace | macOS Seatbelt | Docker/Podman | Tier-4 MicroVM)"]
+        SB["4-Tier Cross-OS Sandbox (bwrap+strace+xdg-dbus-proxy | macOS Seatbelt | Docker/Podman | Tier-4 MicroVM)"]
         Proxy["Egress Domain-Allowlist Proxy (UDS / TCP + Loopback SSRF Lock + Honeypot Canaries)"]
         WT["Git Worktree Manager & 1-Click PR Creator"]
         Audit["Ed25519 Signed Audit Bundles & Data-Shared Ledger"]
-        DB["SQLite (27 Tables, schema_migrations v6)"]
+        DB["SQLite (33 Tables, schema_migrations v9)"]
     end
 
     UI <-->|"Loopback HTTP + CSRF + WebSocket"| API
     API --> Policy
-    Policy --> GO & RO & LearnEng
+    Policy --> GO & RO & LearnEng & CP
+    CP --> GO & RO
     GO --> RO
     RO --> SB & Proxy & WT
-    RO & GO & LearnEng --> Audit & DB
+    RO & GO & LearnEng & CP --> Audit & DB
 ```
 
 ---
@@ -58,12 +62,13 @@ flowchart TB
 
 | Module | File | Responsibility |
 |---|---|---|
-| **Config, Persistence & Agent Bundles** | `src/agent_hub/config.py`, `src/agent_hub/db.py`, `src/agent_hub/routers/automation.py` | Multi-root YAML config, `monthly_usd_budget`, `cloned_repos_dir` (`<data_dir>/repos`), SQLite (`hub.db`) with versioned `schema_migrations` (v6, 27 tables), rebuildable asset index, durable run/goal/knowledge/learning tables, and composable **Agent Bundles** (`POST/PUT /api/templates`, `POST /api/templates/{id}/run`) persisting Agent Brain (`brain_id`/`runner_cli`) + 1..N Skills (`ephemeral_asset_ids`) + Sandbox Profile + Immutable Execution Mandate. |
+| **Config, Persistence & Agent Bundles** | `src/agent_hub/config.py`, `src/agent_hub/db.py`, `src/agent_hub/routers/automation.py` | Multi-root YAML config, `monthly_usd_budget`, `cloned_repos_dir` (`<data_dir>/repos`), SQLite (`hub.db`) with versioned `schema_migrations` (v9, 33 tables), rebuildable asset index, durable run/goal/playbook/knowledge/learning/control-plane tables, and composable **Agent Bundles** (`POST/PUT /api/templates`, `POST /api/templates/{id}/run`) persisting Agent Brain (`brain_id`/`runner_cli`) + 1..N Skills (`ephemeral_asset_ids`) + Sandbox Profile + Immutable Execution Mandate. |
+| **Always-On Control Plane, LLM Quota Governor & Upgrade Reasoning Gate** | `src/agent_hub/control_plane/{conductor,llm_governor,probes,upgrade_evaluator}.py`, `src/agent_hub/routers/control_plane.py`, `web/src/components/ControlPlaneView.tsx` | Continuous background **Main Orchestrator Conductor** (`#/control-plane`) running hybrid `$0`-first heartbeats. Coordinates the **LLM Quota Governor** (live `agy usage` 5h/7d windows, API rate-limit headers, rolling 5h/24h token & USD spend; soft-reroutes at 25% remaining and enforces a 15% hard reserve floor wired into `RunOrchestrator` and `GoalOrchestrator`), **Health & Failure Sentinel**, **Expandable Core Goals**, **Spawnable Specialist Agents** (5 one-click blueprints, 7 built-in `$0` deterministic probes, Library Skill/Subagent/CLI Engine bindings, Target Repo scoping, `Run Now`, and scheduled triggers), and the **4-Criterion Upgrade Reasoning Gate** (Goal Demand, Capability Gap & Multi-Layer Fit, Feasibility & Safety/HITL with Hard Policy Vetoes, ROI & Quota; `>=75` promoted to Attention Inbox, `60–74` deferred, `<60`/vetoed rejected + optional local Ollama Devil's Advocate critic + Goal-driven capability gap discovery). |
 | **Multi-Format Scanner, Linker & GitHub Skill Search** | `src/agent_hub/scanner.py`, `src/agent_hub/linker.py`, `src/agent_hub/github_skills.py`, `src/agent_hub/routers/github_skills.py` | Auto-discovers Git repos (including `<data_dir>/repos`), `SKILL.md`, Markdown subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, and CLI engines; symlink/copy/ephemeral cross-repo attach with SHA-256 drift detection and repo bootstrapping; plus GitHub Skill & Agent Repository Search (`GET /api/github/skills/search`, `preview`, `file`, `POST /api/github/skills/import`, `POST /api/github/skills/clone`) with README preview, Zero-Trust prompt-injection vetting, native multi-file `SKILL.md` pack import, README-to-Skill/Subagent synthesis, hardened repo cloning (`wrapper_kind`: `auto\|skill\|subagent\|mcp`), and frontmatter `local_repo_path` / `mcp_server_id` auto-mounting in `adapters.py` and `cli_agent_runner.py`. |
 | **Unified LLM Client & ModelPool** | `src/agent_hub/runner/llm_client.py`, `src/agent_hub/runner/providers.py` | Zero-dependency stdlib OpenAI-compatible/Anthropic/Gemini client; detects local Ollama, cloud APIs, and coding CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`); automatic 429/quota cooldown & failover. |
-| **Goal Orchestrator (ARTEX)** | `src/agent_hub/runner/goal_orchestrator.py`, `src/agent_hub/runner/goal_planner.py` | Zero-tool Strategist Planner generating minimal reviewable Intent DAGs, human permission gates, selective wake-ups, read-only worktree skipping, `verify_intent_outcome` Verifier, `trust="untrusted"` fact tagging, immutable checkpoints (`state.json`, `execution_plan.md`), Phase `N → N+1` continuation/forking, durable auto-resume, and Workspace Knowledge Store. |
+| **Goal Orchestrator (ARTEX) & Goal Playbooks** | `src/agent_hub/runner/goal_orchestrator.py`, `src/agent_hub/runner/goal_planner.py`, `src/agent_hub/routers/goals.py` | Zero-tool Strategist Planner generating minimal reviewable Intent DAGs, first-class **Goal Playbooks & Pinned Default Methodologies** (`POST /api/goal-playbooks/from-github` e.g. `github/spec-kit` SDD stages, repo-aware setup-stage skipping, Target Repo picker, strict deliverables verification, and Docs/Code/1-Click PR Deliverables banner), human permission gates, selective wake-ups, read-only worktree skipping, `verify_intent_outcome` Verifier, `trust="untrusted"` fact tagging, immutable checkpoints (`state.json`, `execution_plan.md`), Phase `N → N+1` continuation/forking, durable auto-resume, and Workspace Knowledge Store. |
 | **Permission-Gated Capability Installer** | `src/agent_hub/runner/capability_installer.py`, `src/agent_hub/builtin_tools/web_search_agent.py` | Proposes missing built-in agents (e.g., SSRF-hardened zero-dependency Web Search Agent), skills, subagents, CLI packages, or external `github_repo` capabilities (GitHub candidate search, Trust Scorecard, hardened local clone & wrapper build on approval); requires explicit approval + typed confirmation for unvetted packages, enforced by `policy.yaml`; installs packages in isolated per-tool venvs. |
-| **4-Tier Cross-Platform OS & MicroVM Sandbox** | `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/seccomp.py`, `src/agent_hub/runner/microvm.py`, `src/agent_hub/runner/canary_trap.py`, `src/agent_hub/runner/proxy.py`, `src/agent_hub/runner/os_audit.py`, `src/agent_hub/runner/data_ledger.py` | **Tier 1–2 (OS Native):** Linux `bwrap --unshare-net` + pure-Python **cBPF `seccomp` filter** (blocking 22 kernel-escape syscalls including `io_uring`, `bpf`, `mount`, `kexec`, module load with `EPERM`) + UDS allowlist proxy + `strace` syscall audit (noise-filtered so clean agents score 0 alerts) + tmpfs size caps + `RLIMIT_CORE=0`/`RLIMIT_FSIZE=512MB`; macOS Apple Seatbelt (`sandbox-exec` SBPL) blocking writes outside approved dirs, blocking `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, and locking network to `none` or loopback proxy. **Tier 3 (Container):** `docker`/`podman` (`--read-only`, `--cap-drop=ALL`, `--network=none`). **Tier 4 (MicroVM):** Hardware-virtualized **rootless gVisor KVM Sentry** (`runsc --rootless --platform=kvm`, zero-sudo, ~225ms cold boot with read-only OCI rootfs & `--network=none --host-uds=open`), **gVisor Systrap**, **Firecracker KVM**, **Kata Containers** (`--runtime=kata`), and **macOS Lima** (`limactl`), failing closed when `sandbox_backend="microvm"` is requested without ready VM assets. |
+| **4-Tier Cross-Platform OS & MicroVM Sandbox** | `src/agent_hub/runner/sandbox.py`, `src/agent_hub/runner/seccomp.py`, `src/agent_hub/runner/microvm.py`, `src/agent_hub/runner/canary_trap.py`, `src/agent_hub/runner/proxy.py`, `src/agent_hub/runner/os_audit.py`, `src/agent_hub/runner/data_ledger.py` | **Tier 1–2 (OS Native):** Linux `bwrap --unshare-net` + pure-Python **cBPF `seccomp` filter** (blocking 22 kernel-escape syscalls including `io_uring`, `bpf`, `mount`, `kexec`, module load with `EPERM`) + UDS allowlist proxy + **Scoped `xdg-dbus-proxy --filter --talk=org.freedesktop.secrets`** keyring auth exception for all LLM calls in `safe_sandbox` (`llm_dbus_services_for_run`, leaving host session bus & `systemd1` isolated, never enabled in `airgapped` or non-LLM tools) + `strace` syscall audit (noise-filtered so clean agents score 0 alerts) + tmpfs size caps + `RLIMIT_CORE=0`/`RLIMIT_FSIZE=512MB`; macOS Apple Seatbelt (`sandbox-exec` SBPL) blocking writes outside approved dirs, blocking `~/.ssh`/`~/.aws`/`~/.gnupg`/`Library/Keychains`/browsers, and locking network to `none` or loopback proxy. **Tier 3 (Container):** `docker`/`podman` (`--read-only`, `--cap-drop=ALL`, `--network=none`). **Tier 4 (MicroVM):** Hardware-virtualized **rootless gVisor KVM Sentry** (`runsc --rootless --platform=kvm`, zero-sudo, ~225ms cold boot with read-only OCI rootfs & `--network=none --host-uds=open`), **gVisor Systrap**, **Firecracker KVM**, **Kata Containers** (`--runtime=kata`), and **macOS Lima** (`limactl`), failing closed when `sandbox_backend="microvm"` is requested without ready VM assets. |
 | **Bidirectional MCP & Runtime Rug-Pull Guard** | `src/agent_hub/runner/mcp_client.py`, `src/agent_hub/mcp_guard.py`, `src/agent_hub/mcp_server.py`, `src/agent_hub/routers/mcp.py` | Consumes external stdio (sandboxed via `bwrap`) and HTTP MCP servers into the Goal Planner catalog; exposes Agent Hub itself via `POST /api/mcp` and `agent-hub mcp` stdio bridge with **19 MCP tools + 3 live MCP resources** (`hub://context/workspace`, `hub://findings/open`, `hub://memories/trusted`); **pins canonical SHA-256 digests of every tool schema/description** and re-verifies live `tools/list` BEFORE any `tools/call` executes, hard-blocking dynamic tool-poisoning ("rug-pull") mutations with HTTP `403`, Attention Inbox critical alerts, and a 1-click Live Rug-Pull Self-Test. |
 | **Always-On Zero-Tool Event Router & Pass-Through PR Subscriptions** | `src/agent_hub/event_router.py`, `src/agent_hub/routers/super_agent.py`, `web/src/components/SuperAgentRouterView.tsx` | Persistent background watcher & event router (`#/router`) monitoring local Git commits, SARIF regressions, and inbound PR/CI events—silently filtering noise, issuing SHA-256 **Mandate Tickets** for actionable triggers, and routing follow-up PR comments/CI failures via **Pass-Through Thread Subscriptions** directly to the owning Run or Goal worktree worker without waking the Router. |
 | **Policy-as-Code & Immutable Mandates** | `src/agent_hub/policy.py`, `src/agent_hub/mandate.py` | Declarative `policy.yaml` enforced at runtime before runs, goals, and capability installs, PLUS per-run & Goal Worker **Immutable Execution Mandates** (canonical SHA-256 hash, kernel `--ro-bind`/`EROFS` when `allow_edits=False` across all 4 sandbox tiers, inline glob write guards, egress domain/duration caps, post-turn compliance gate blocking `apply_worktree`, and inclusion inside Ed25519 Signed Audit Bundles). |
@@ -96,7 +101,8 @@ flowchart TB
 
 - **Catalog, Workspace & GitHub Skill Search:** `GET /api/health`, `GET /api/repos`, `GET /api/assets`, `POST /api/scan`, `POST /api/repos/bootstrap`, `POST /api/links`, `GET /api/security/capabilities`, `GET /api/brains`, `GET /api/github/skills/search`, `GET /api/github/skills/preview`, `GET /api/github/skills/file`, `POST /api/github/skills/import`, `POST /api/github/skills/clone`
 - **Runs & Provenance:** `POST /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/input`, `GET /api/runs/{id}/os-audit`, `GET /api/runs/{id}/data-shared`, `GET /api/runs/{id}/diff`, `POST /api/runs/{id}/worktree/apply|discard`, `POST /api/runs/{id}/pr`, `GET /api/runs/{id}/audit-bundle`
-- **Goal Orchestrator:** `POST /api/goals`, `GET /api/goals/{id}`, `POST /api/goals/{id}/approve|replan|pause|resume|cancel|continue|checkpoint`, `POST /api/goals/{id}/installs/{iid}/approve|reject`, `GET /api/goals/{id}/state|plan.md|audit-bundle`, `POST /api/goals/{id}/worktree/apply|discard|pr`, `GET /api/knowledge`
+- **Always-On Control Plane (`routers/control_plane.py`):** `GET /api/control-plane`, `GET /api/control-plane/catalog`, `PATCH /api/control-plane/config`, `POST /api/control-plane/tick|pause|resume`, `GET /api/control-plane/quotas`, `PUT /api/control-plane/quotas/{brain_id}`, `POST /api/control-plane/quotas/check`, `GET/POST/PATCH/DELETE /api/control-plane/goals`, `GET/POST/PATCH/DELETE /api/control-plane/agents`, `POST /api/control-plane/agents/{id}/run`, `POST /api/control-plane/upgrades`, `POST /api/control-plane/upgrades/evaluate|discover`, `POST /api/control-plane/actions/{id}/resolve`
+- **Goal Orchestrator & Playbooks (`routers/goals.py`):** `POST /api/goals`, `GET /api/goals/{id}`, `POST /api/goals/{id}/approve|replan|pause|resume|cancel|continue|checkpoint`, `POST /api/goals/{id}/installs/{iid}/approve|reject`, `GET /api/goals/{id}/state|plan.md|audit-bundle`, `POST /api/goals/{id}/worktree/apply|discard|pr`, `GET /api/knowledge`, `GET/POST/PATCH/DELETE /api/goal-playbooks`, `POST /api/goal-playbooks/from-github`, `POST /api/goal-playbooks/{id}/default`
 - **Automation (`routers/automation.py`):** `GET /api/env-profiles`, `GET/POST/PUT/DELETE /api/templates`, `POST /api/templates/{id}/run`, `GET/POST/PUT/DELETE /api/schedules`, `POST /api/schedules/preview`, `POST /api/schedules/{id}/toggle|run-now`
 - **MCP & Runtime Rug-Pull Guard:** `GET/POST/DELETE /api/mcp-servers`, `POST /api/mcp-servers/{id}/sync|call|repin|disable`, `GET /api/security/mcp-guard`, `POST /api/security/mcp-guard/selftest`, `POST /api/security/mcp-guard/alerts/{id}/resolve`, `POST /api/mcp`
 - **Super-Agent Event Router & Pass-Through PR Subscriptions:** `GET /api/router`, `POST /api/router/rules`, `PATCH/DELETE /api/router/rules/{id}`, `POST /api/router/events`, `POST /api/router/scan`, `POST /api/router/tickets/{id}/dispatch|dismiss`, `POST /api/router/subscriptions`, `POST /api/router/subscriptions/{id}/deliver`, `DELETE /api/router/subscriptions/{id}`

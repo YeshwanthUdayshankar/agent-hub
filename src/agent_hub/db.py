@@ -13,6 +13,11 @@ import aiosqlite
 from agent_hub.models import (
     AssetInfo,
     AssetLinkInfo,
+    ControlPlaneActionRecord,
+    ControlPlaneAgentRecord,
+    ControlPlaneGoalRecord,
+    ControlPlaneQuotaPolicyRecord,
+    ControlPlaneStateRecord,
     CoverageRecord,
     EvalRunRecord,
     EvalSuiteRecord,
@@ -579,6 +584,106 @@ CREATE TABLE IF NOT EXISTS goal_playbooks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_goal_playbooks_default ON goal_playbooks(is_default, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS control_plane_state (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  paused INTEGER NOT NULL DEFAULT 0,
+  tick_interval_seconds INTEGER NOT NULL DEFAULT 60,
+  soft_reserve_pct REAL NOT NULL DEFAULT 25.0,
+  hard_reserve_pct REAL NOT NULL DEFAULT 15.0,
+  auto_spawn_upgrades INTEGER NOT NULL DEFAULT 1,
+  max_concurrent_upgrades INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'running',
+  tick_count INTEGER NOT NULL DEFAULT 0,
+  last_tick_at TEXT,
+  last_decision_summary TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS control_plane_goals (
+  id TEXT PRIMARY KEY,
+  slug TEXT UNIQUE NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'custom',
+  priority INTEGER NOT NULL DEFAULT 50,
+  status TEXT NOT NULL DEFAULT 'active',
+  assigned_agent_id TEXT,
+  config_json TEXT NOT NULL DEFAULT '{}',
+  is_core INTEGER NOT NULL DEFAULT 0,
+  last_evaluated_at TEXT,
+  last_outcome TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_cp_goals_priority ON control_plane_goals(status, priority ASC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS control_plane_agents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'custom',
+  description TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'idle',
+  execution_mode TEXT NOT NULL DEFAULT 'deterministic',
+  brain_preference TEXT NOT NULL DEFAULT 'deterministic',
+  trigger_mode TEXT NOT NULL DEFAULT 'every_tick',
+  interval_minutes INTEGER NOT NULL DEFAULT 60,
+  autonomy_level TEXT NOT NULL DEFAULT 'propose_upgrade',
+  capabilities_json TEXT NOT NULL DEFAULT '[]',
+  bound_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+  target_repo_ids_json TEXT NOT NULL DEFAULT '[]',
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  last_run_at TEXT,
+  last_summary TEXT NOT NULL DEFAULT '',
+  run_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS control_plane_quota_policies (
+  brain_id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  daily_token_limit INTEGER,
+  rolling_5h_token_limit INTEGER,
+  daily_cost_limit_usd REAL,
+  soft_reserve_pct REAL NOT NULL DEFAULT 25.0,
+  hard_reserve_pct REAL NOT NULL DEFAULT 15.0,
+  live_remaining_pct REAL,
+  live_window_label TEXT NOT NULL DEFAULT '',
+  live_reset_at TEXT,
+  tokens_used_24h INTEGER NOT NULL DEFAULT 0,
+  tokens_used_5h INTEGER NOT NULL DEFAULT 0,
+  cost_used_24h_usd REAL NOT NULL DEFAULT 0.0,
+  effective_remaining_pct REAL NOT NULL DEFAULT 100.0,
+  state TEXT NOT NULL DEFAULT 'healthy',
+  last_probed_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS control_plane_actions (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  goal_id TEXT,
+  action_kind TEXT NOT NULL DEFAULT 'heartbeat',
+  severity TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'completed',
+  campaign_id TEXT,
+  worktree_branch TEXT,
+  verification_status TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_cp_actions_created ON control_plane_actions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cp_actions_kind_status ON control_plane_actions(action_kind, status, created_at DESC);
 """
 
 
@@ -667,6 +772,24 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
             ("goal_campaigns", "playbook_id", "TEXT"),
             ("goal_campaigns", "playbook_name", "TEXT"),
             ("goal_campaigns", "pinned_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ],
+    ),
+    (
+        8,
+        "control_plane_orchestrator_quotas_and_upgrades",
+        [],
+    ),
+    (
+        9,
+        "control_plane_agent_execution_contract",
+        [
+            ("control_plane_agents", "execution_mode", "TEXT NOT NULL DEFAULT 'deterministic'"),
+            ("control_plane_agents", "trigger_mode", "TEXT NOT NULL DEFAULT 'every_tick'"),
+            ("control_plane_agents", "interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+            ("control_plane_agents", "autonomy_level", "TEXT NOT NULL DEFAULT 'propose_upgrade'"),
+            ("control_plane_agents", "bound_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("control_plane_agents", "target_repo_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("control_plane_agents", "is_builtin", "INTEGER NOT NULL DEFAULT 0"),
         ],
     ),
 ]
@@ -3580,3 +3703,537 @@ class HubDatabase:
             cur = await self.conn.execute("DELETE FROM goal_playbooks WHERE id = ?", (playbook_id,))
             await self.conn.commit()
             return (cur.rowcount or 0) > 0
+
+    # -----------------------------------------------------------------------
+    # Control Plane: State, Goals, Agents, Quota Policies & Actions
+    # -----------------------------------------------------------------------
+
+    def _row_to_cp_state(self, r: aiosqlite.Row) -> ControlPlaneStateRecord:
+        return ControlPlaneStateRecord(
+            id=r["id"],
+            enabled=bool(r["enabled"]),
+            paused=bool(r["paused"]),
+            tick_interval_seconds=int(r["tick_interval_seconds"]),
+            soft_reserve_pct=float(r["soft_reserve_pct"]),
+            hard_reserve_pct=float(r["hard_reserve_pct"]),
+            auto_spawn_upgrades=bool(r["auto_spawn_upgrades"]),
+            max_concurrent_upgrades=int(r["max_concurrent_upgrades"]),
+            status=r["status"],
+            tick_count=int(r["tick_count"]),
+            last_tick_at=r["last_tick_at"],
+            last_decision_summary=r["last_decision_summary"] or "",
+            updated_at=r["updated_at"],
+        )
+
+    async def get_control_plane_state(self) -> ControlPlaneStateRecord:
+        cur = await self.conn.execute("SELECT * FROM control_plane_state WHERE id = 'default'")
+        r = await cur.fetchone()
+        if r is not None:
+            return self._row_to_cp_state(r)
+        now = datetime.now(UTC).isoformat()
+        rec = ControlPlaneStateRecord(updated_at=now)
+        await self.upsert_control_plane_state(rec)
+        return rec
+
+    async def upsert_control_plane_state(self, rec: ControlPlaneStateRecord) -> ControlPlaneStateRecord:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO control_plane_state (
+                  id, enabled, paused, tick_interval_seconds, soft_reserve_pct, hard_reserve_pct,
+                  auto_spawn_upgrades, max_concurrent_upgrades, status, tick_count,
+                  last_tick_at, last_decision_summary, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  enabled=excluded.enabled,
+                  paused=excluded.paused,
+                  tick_interval_seconds=excluded.tick_interval_seconds,
+                  soft_reserve_pct=excluded.soft_reserve_pct,
+                  hard_reserve_pct=excluded.hard_reserve_pct,
+                  auto_spawn_upgrades=excluded.auto_spawn_upgrades,
+                  max_concurrent_upgrades=excluded.max_concurrent_upgrades,
+                  status=excluded.status,
+                  tick_count=excluded.tick_count,
+                  last_tick_at=excluded.last_tick_at,
+                  last_decision_summary=excluded.last_decision_summary,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    rec.id,
+                    int(rec.enabled),
+                    int(rec.paused),
+                    int(rec.tick_interval_seconds),
+                    float(rec.soft_reserve_pct),
+                    float(rec.hard_reserve_pct),
+                    int(rec.auto_spawn_upgrades),
+                    int(rec.max_concurrent_upgrades),
+                    rec.status,
+                    int(rec.tick_count),
+                    rec.last_tick_at,
+                    rec.last_decision_summary,
+                    rec.updated_at or datetime.now(UTC).isoformat(),
+                ),
+            )
+            await self.conn.commit()
+        return rec
+
+    def _row_to_cp_goal(self, r: aiosqlite.Row) -> ControlPlaneGoalRecord:
+        try:
+            cfg = json.loads(r["config_json"] or "{}")
+            if not isinstance(cfg, dict):
+                cfg = {}
+        except Exception:
+            cfg = {}
+        return ControlPlaneGoalRecord(
+            id=r["id"],
+            slug=r["slug"],
+            title=r["title"],
+            description=r["description"] or "",
+            category=r["category"],
+            priority=int(r["priority"]),
+            status=r["status"],
+            assigned_agent_id=r["assigned_agent_id"],
+            config=cfg,
+            is_core=bool(r["is_core"]),
+            last_evaluated_at=r["last_evaluated_at"],
+            last_outcome=r["last_outcome"] or "",
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_control_plane_goal(self, goal: ControlPlaneGoalRecord) -> ControlPlaneGoalRecord:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO control_plane_goals (
+                  id, slug, title, description, category, priority, status,
+                  assigned_agent_id, config_json, is_core, last_evaluated_at,
+                  last_outcome, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  slug=excluded.slug,
+                  title=excluded.title,
+                  description=excluded.description,
+                  category=excluded.category,
+                  priority=excluded.priority,
+                  status=excluded.status,
+                  assigned_agent_id=excluded.assigned_agent_id,
+                  config_json=excluded.config_json,
+                  is_core=excluded.is_core,
+                  last_evaluated_at=excluded.last_evaluated_at,
+                  last_outcome=excluded.last_outcome,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    goal.id,
+                    goal.slug,
+                    goal.title,
+                    goal.description,
+                    goal.category,
+                    int(goal.priority),
+                    goal.status,
+                    goal.assigned_agent_id,
+                    json.dumps(goal.config),
+                    int(goal.is_core),
+                    goal.last_evaluated_at,
+                    goal.last_outcome,
+                    goal.created_at,
+                    goal.updated_at,
+                ),
+            )
+            await self.conn.commit()
+        return goal
+
+    async def list_control_plane_goals(self) -> list[ControlPlaneGoalRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM control_plane_goals ORDER BY priority ASC, is_core DESC, updated_at DESC"
+        )
+        return [self._row_to_cp_goal(r) for r in await cur.fetchall()]
+
+    async def get_control_plane_goal(self, goal_id: str) -> ControlPlaneGoalRecord | None:
+        cur = await self.conn.execute("SELECT * FROM control_plane_goals WHERE id = ?", (goal_id,))
+        r = await cur.fetchone()
+        return self._row_to_cp_goal(r) if r else None
+
+    async def get_control_plane_goal_by_slug(self, slug: str) -> ControlPlaneGoalRecord | None:
+        cur = await self.conn.execute("SELECT * FROM control_plane_goals WHERE slug = ?", (slug,))
+        r = await cur.fetchone()
+        return self._row_to_cp_goal(r) if r else None
+
+    async def delete_control_plane_goal(self, goal_id: str) -> bool:
+        async with self._write_lock:
+            cur = await self.conn.execute("DELETE FROM control_plane_goals WHERE id = ?", (goal_id,))
+            await self.conn.commit()
+            return (cur.rowcount or 0) > 0
+
+    def _row_to_cp_agent(self, r: aiosqlite.Row) -> ControlPlaneAgentRecord:
+        def _load_list(col: str) -> list[str]:
+            try:
+                val = json.loads(r[col] or "[]")
+                return [str(x) for x in val] if isinstance(val, list) else []
+            except Exception:
+                return []
+
+        keys = set(r.keys())
+        brain_pref = r["brain_preference"] or "deterministic"
+        raw_exec = r["execution_mode"] if "execution_mode" in keys and r["execution_mode"] else (
+            "deterministic" if brain_pref == "deterministic" else "hybrid"
+        )
+        return ControlPlaneAgentRecord(
+            id=r["id"],
+            name=r["name"],
+            role=r["role"],
+            description=r["description"] or "",
+            enabled=bool(r["enabled"]),
+            status=r["status"],
+            execution_mode=raw_exec,
+            brain_preference=brain_pref,
+            trigger_mode=r["trigger_mode"] if "trigger_mode" in keys and r["trigger_mode"] else "every_tick",
+            interval_minutes=int(r["interval_minutes"]) if "interval_minutes" in keys and r["interval_minutes"] else 60,
+            autonomy_level=r["autonomy_level"] if "autonomy_level" in keys and r["autonomy_level"] else "propose_upgrade",
+            capabilities=_load_list("capabilities_json"),
+            bound_asset_ids=_load_list("bound_asset_ids_json") if "bound_asset_ids_json" in keys else [],
+            target_repo_ids=_load_list("target_repo_ids_json") if "target_repo_ids_json" in keys else [],
+            is_builtin=bool(r["is_builtin"]) if "is_builtin" in keys else (r["role"] in ("conductor", "llm_governor", "app_upgrader", "reliability")),
+            last_run_at=r["last_run_at"],
+            last_summary=r["last_summary"] or "",
+            run_count=int(r["run_count"]),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_control_plane_agent(self, agent: ControlPlaneAgentRecord) -> ControlPlaneAgentRecord:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO control_plane_agents (
+                  id, name, role, description, enabled, status, execution_mode, brain_preference,
+                  trigger_mode, interval_minutes, autonomy_level, capabilities_json,
+                  bound_asset_ids_json, target_repo_ids_json, is_builtin,
+                  last_run_at, last_summary, run_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  name=excluded.name,
+                  role=excluded.role,
+                  description=excluded.description,
+                  enabled=excluded.enabled,
+                  status=excluded.status,
+                  execution_mode=excluded.execution_mode,
+                  brain_preference=excluded.brain_preference,
+                  trigger_mode=excluded.trigger_mode,
+                  interval_minutes=excluded.interval_minutes,
+                  autonomy_level=excluded.autonomy_level,
+                  capabilities_json=excluded.capabilities_json,
+                  bound_asset_ids_json=excluded.bound_asset_ids_json,
+                  target_repo_ids_json=excluded.target_repo_ids_json,
+                  is_builtin=excluded.is_builtin,
+                  last_run_at=excluded.last_run_at,
+                  last_summary=excluded.last_summary,
+                  run_count=excluded.run_count,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    agent.id,
+                    agent.name,
+                    agent.role,
+                    agent.description,
+                    int(agent.enabled),
+                    agent.status,
+                    agent.execution_mode,
+                    agent.brain_preference,
+                    agent.trigger_mode,
+                    int(agent.interval_minutes),
+                    agent.autonomy_level,
+                    json.dumps(agent.capabilities),
+                    json.dumps(agent.bound_asset_ids),
+                    json.dumps(agent.target_repo_ids),
+                    int(agent.is_builtin),
+                    agent.last_run_at,
+                    agent.last_summary,
+                    int(agent.run_count),
+                    agent.created_at,
+                    agent.updated_at,
+                ),
+            )
+            await self.conn.commit()
+        return agent
+
+    async def list_control_plane_agents(self) -> list[ControlPlaneAgentRecord]:
+        cur = await self.conn.execute(
+            """
+            SELECT * FROM control_plane_agents
+            ORDER BY CASE role
+              WHEN 'conductor' THEN 0
+              WHEN 'llm_governor' THEN 1
+              WHEN 'app_upgrader' THEN 2
+              WHEN 'reliability' THEN 3
+              ELSE 4
+            END, created_at ASC
+            """
+        )
+        return [self._row_to_cp_agent(r) for r in await cur.fetchall()]
+
+    async def get_control_plane_agent(self, agent_id: str) -> ControlPlaneAgentRecord | None:
+        cur = await self.conn.execute("SELECT * FROM control_plane_agents WHERE id = ?", (agent_id,))
+        r = await cur.fetchone()
+        return self._row_to_cp_agent(r) if r else None
+
+    async def delete_control_plane_agent(self, agent_id: str) -> bool:
+        async with self._write_lock:
+            cur = await self.conn.execute("DELETE FROM control_plane_agents WHERE id = ?", (agent_id,))
+            await self.conn.commit()
+            return (cur.rowcount or 0) > 0
+
+    def _row_to_cp_quota(self, r: aiosqlite.Row) -> ControlPlaneQuotaPolicyRecord:
+        return ControlPlaneQuotaPolicyRecord(
+            brain_id=r["brain_id"],
+            provider=r["provider"] or "",
+            display_name=r["display_name"] or r["brain_id"],
+            enabled=bool(r["enabled"]),
+            daily_token_limit=int(r["daily_token_limit"]) if r["daily_token_limit"] is not None else None,
+            rolling_5h_token_limit=(
+                int(r["rolling_5h_token_limit"]) if r["rolling_5h_token_limit"] is not None else None
+            ),
+            daily_cost_limit_usd=(
+                float(r["daily_cost_limit_usd"]) if r["daily_cost_limit_usd"] is not None else None
+            ),
+            soft_reserve_pct=float(r["soft_reserve_pct"]),
+            hard_reserve_pct=float(r["hard_reserve_pct"]),
+            live_remaining_pct=(
+                float(r["live_remaining_pct"]) if r["live_remaining_pct"] is not None else None
+            ),
+            live_window_label=r["live_window_label"] or "",
+            live_reset_at=r["live_reset_at"],
+            tokens_used_24h=int(r["tokens_used_24h"]),
+            tokens_used_5h=int(r["tokens_used_5h"]),
+            cost_used_24h_usd=float(r["cost_used_24h_usd"]),
+            effective_remaining_pct=float(r["effective_remaining_pct"]),
+            state=r["state"],
+            last_probed_at=r["last_probed_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_control_plane_quota(
+        self, policy: ControlPlaneQuotaPolicyRecord
+    ) -> ControlPlaneQuotaPolicyRecord:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO control_plane_quota_policies (
+                  brain_id, provider, display_name, enabled, daily_token_limit,
+                  rolling_5h_token_limit, daily_cost_limit_usd, soft_reserve_pct,
+                  hard_reserve_pct, live_remaining_pct, live_window_label, live_reset_at,
+                  tokens_used_24h, tokens_used_5h, cost_used_24h_usd,
+                  effective_remaining_pct, state, last_probed_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(brain_id) DO UPDATE SET
+                  provider=excluded.provider,
+                  display_name=excluded.display_name,
+                  enabled=excluded.enabled,
+                  daily_token_limit=excluded.daily_token_limit,
+                  rolling_5h_token_limit=excluded.rolling_5h_token_limit,
+                  daily_cost_limit_usd=excluded.daily_cost_limit_usd,
+                  soft_reserve_pct=excluded.soft_reserve_pct,
+                  hard_reserve_pct=excluded.hard_reserve_pct,
+                  live_remaining_pct=excluded.live_remaining_pct,
+                  live_window_label=excluded.live_window_label,
+                  live_reset_at=excluded.live_reset_at,
+                  tokens_used_24h=excluded.tokens_used_24h,
+                  tokens_used_5h=excluded.tokens_used_5h,
+                  cost_used_24h_usd=excluded.cost_used_24h_usd,
+                  effective_remaining_pct=excluded.effective_remaining_pct,
+                  state=excluded.state,
+                  last_probed_at=excluded.last_probed_at,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    policy.brain_id,
+                    policy.provider,
+                    policy.display_name,
+                    int(policy.enabled),
+                    policy.daily_token_limit,
+                    policy.rolling_5h_token_limit,
+                    policy.daily_cost_limit_usd,
+                    float(policy.soft_reserve_pct),
+                    float(policy.hard_reserve_pct),
+                    policy.live_remaining_pct,
+                    policy.live_window_label,
+                    policy.live_reset_at,
+                    int(policy.tokens_used_24h),
+                    int(policy.tokens_used_5h),
+                    float(policy.cost_used_24h_usd),
+                    float(policy.effective_remaining_pct),
+                    policy.state,
+                    policy.last_probed_at,
+                    policy.updated_at or datetime.now(UTC).isoformat(),
+                ),
+            )
+            await self.conn.commit()
+        return policy
+
+    async def list_control_plane_quotas(self) -> list[ControlPlaneQuotaPolicyRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM control_plane_quota_policies ORDER BY effective_remaining_pct ASC, brain_id ASC"
+        )
+        return [self._row_to_cp_quota(r) for r in await cur.fetchall()]
+
+    async def get_control_plane_quota(self, brain_id: str) -> ControlPlaneQuotaPolicyRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM control_plane_quota_policies WHERE brain_id = ?", (brain_id,)
+        )
+        r = await cur.fetchone()
+        return self._row_to_cp_quota(r) if r else None
+
+    def _row_to_cp_action(self, r: aiosqlite.Row) -> ControlPlaneActionRecord:
+        try:
+            meta = json.loads(r["metadata_json"] or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
+        return ControlPlaneActionRecord(
+            id=r["id"],
+            agent_id=r["agent_id"],
+            goal_id=r["goal_id"],
+            action_kind=r["action_kind"],
+            severity=r["severity"],
+            title=r["title"],
+            detail=r["detail"] or "",
+            status=r["status"],
+            campaign_id=r["campaign_id"],
+            worktree_branch=r["worktree_branch"],
+            verification_status=r["verification_status"],
+            metadata=meta,
+            created_at=r["created_at"],
+            resolved_at=r["resolved_at"],
+        )
+
+    async def insert_control_plane_action(
+        self, action: ControlPlaneActionRecord
+    ) -> ControlPlaneActionRecord:
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                INSERT INTO control_plane_actions (
+                  id, agent_id, goal_id, action_kind, severity, title, detail,
+                  status, campaign_id, worktree_branch, verification_status,
+                  metadata_json, created_at, resolved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action.id,
+                    action.agent_id,
+                    action.goal_id,
+                    action.action_kind,
+                    action.severity,
+                    action.title,
+                    action.detail,
+                    action.status,
+                    action.campaign_id,
+                    action.worktree_branch,
+                    action.verification_status,
+                    json.dumps(action.metadata),
+                    action.created_at or datetime.now(UTC).isoformat(),
+                    action.resolved_at,
+                ),
+            )
+            await self.conn.commit()
+        return action
+
+    async def update_control_plane_action(
+        self,
+        action_id: str,
+        *,
+        status: str | None = None,
+        detail: str | None = None,
+        campaign_id: str | None = None,
+        worktree_branch: str | None = None,
+        verification_status: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        resolved_at: str | None = None,
+    ) -> ControlPlaneActionRecord | None:
+        cur_rec = await self.get_control_plane_action(action_id)
+        if cur_rec is None:
+            return None
+        new_status = status if status is not None else cur_rec.status
+        new_detail = detail if detail is not None else cur_rec.detail
+        new_campaign = campaign_id if campaign_id is not None else cur_rec.campaign_id
+        new_branch = worktree_branch if worktree_branch is not None else cur_rec.worktree_branch
+        new_ver = verification_status if verification_status is not None else cur_rec.verification_status
+        new_meta = metadata if metadata is not None else cur_rec.metadata
+        new_res = resolved_at if resolved_at is not None else cur_rec.resolved_at
+        async with self._write_lock:
+            await self.conn.execute(
+                """
+                UPDATE control_plane_actions
+                SET status = ?, detail = ?, campaign_id = ?, worktree_branch = ?,
+                    verification_status = ?, metadata_json = ?, resolved_at = ?
+                WHERE id = ?
+                """,
+                (
+                    new_status,
+                    new_detail,
+                    new_campaign,
+                    new_branch,
+                    new_ver,
+                    json.dumps(new_meta),
+                    new_res,
+                    action_id,
+                ),
+            )
+            await self.conn.commit()
+        return await self.get_control_plane_action(action_id)
+
+    async def get_control_plane_action(self, action_id: str) -> ControlPlaneActionRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM control_plane_actions WHERE id = ?", (action_id,)
+        )
+        r = await cur.fetchone()
+        return self._row_to_cp_action(r) if r else None
+
+    async def list_control_plane_actions(
+        self,
+        *,
+        limit: int = 50,
+        action_kind: str | None = None,
+        status: str | None = None,
+    ) -> list[ControlPlaneActionRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if action_kind:
+            clauses.append("action_kind = ?")
+            params.append(action_kind)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 200)))
+        cur = await self.conn.execute(
+            f"SELECT * FROM control_plane_actions {where} ORDER BY created_at DESC LIMIT ?",
+            params,
+        )
+        return [self._row_to_cp_action(r) for r in await cur.fetchall()]
+
+    async def get_brain_usage_window(self, hours: int = 24) -> dict[str, dict[str, Any]]:
+        """Aggregate token & USD usage by normalized brain_id over the past N hours."""
+        cutoff = (datetime.now(UTC) - timedelta(hours=max(1, hours))).isoformat()
+        cur = await self.conn.execute(
+            """
+            SELECT brain_id, runner_cli, COALESCE(total_tokens, 0) AS tok, COALESCE(total_cost_usd, 0.0) AS cost
+            FROM runs
+            WHERE started_at >= ?
+            """,
+            (cutoff,),
+        )
+        agg: dict[str, dict[str, Any]] = {}
+        for r in await cur.fetchall():
+            bid = (r["brain_id"] or "").strip()
+            if not bid and r["runner_cli"]:
+                bid = f"cli:{str(r['runner_cli']).strip()}"
+            if not bid:
+                continue
+            slot = agg.setdefault(bid, {"tokens": 0, "cost_usd": 0.0, "runs": 0})
+            slot["tokens"] += int(r["tok"] or 0)
+            slot["cost_usd"] += float(r["cost"] or 0.0)
+            slot["runs"] += 1
+        return agg

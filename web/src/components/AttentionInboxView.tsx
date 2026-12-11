@@ -39,6 +39,7 @@ interface Props {
   onOpenSecurity: () => void;
   onOpenRouter?: (tab?: "router" | "subscriptions" | "mcp_guard") => void;
   onOpenLearning?: () => void;
+  onOpenControlPlane?: () => void;
   onChanged: () => void;
 }
 
@@ -61,6 +62,7 @@ function kindLabel(k: AttentionItemKind): string {
   if (k === "run_input") return "Awaiting Reply";
   if (k === "router_ticket") return "Mandate Ticket";
   if (k === "learning_proposal") return "Evolution Proposal";
+  if (k === "control_plane_upgrade") return "App Upgrade";
   return "Verified Diff";
 }
 
@@ -103,6 +105,7 @@ export function AttentionInboxView({
   onOpenSecurity,
   onOpenRouter,
   onOpenLearning,
+  onOpenControlPlane,
   onChanged,
 }: Props) {
   const [data, setData] = useState<AttentionInboxResponse | null>(null);
@@ -565,6 +568,54 @@ export function AttentionInboxView({
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800"
                 >
                   Open Learning Lab <ExternalLink className="h-3 w-3" />
+                </button>
+              )}
+            </>
+          )}
+
+          {it.kind === "control_plane_upgrade" && (
+            <>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(it.id, async () => {
+                    const resolved = await api.resolveControlPlaneAction(it.subject_id, {
+                      decision: "approved",
+                    });
+                    return resolved.campaign_id
+                      ? `Approved upgrade — launched isolated-worktree campaign ${resolved.campaign_id}.`
+                      : `Approved Control Plane upgrade proposal ${it.subject_id}.`;
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-45"
+              >
+                {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                Approve Upgrade
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(it.id, async () => {
+                    await api.resolveControlPlaneAction(it.subject_id, {
+                      decision: "rejected",
+                      notes: "Rejected from Attention Inbox",
+                    });
+                    return `Rejected Control Plane upgrade proposal ${it.subject_id}.`;
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-700/60 bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-200 hover:bg-rose-900/40 disabled:opacity-45"
+              >
+                <XCircle className="h-3 w-3" /> Reject
+              </button>
+              {onOpenControlPlane && (
+                <button
+                  type="button"
+                  onClick={onOpenControlPlane}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800"
+                >
+                  Open Control Plane <ExternalLink className="h-3 w-3" />
                 </button>
               )}
             </>

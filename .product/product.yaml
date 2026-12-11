@@ -11,7 +11,7 @@ product:
   package_name: agent-hub-local
   repo: YeshwanthUdayshankar/agent-hub
   local_path: /data/projects/agent-hub
-  tagline: "Local-first, sandboxed goal runner & multi-repo control plane for AI agents, SKILL.md skills, CLI engines, and MCP servers."
+  tagline: "Local-first Control Plane & 4-Tier Sandbox for autonomous coding agents, LLM quota governance, Goal Playbooks, SKILL.md skills, and MCP servers."
   landing_url: "https://yeshwanthudayshankar.github.io/agent-hub/"
   pypi_url: "https://pypi.org/project/agent-hub-local/"
   docker_image: "ghcr.io/yeshwanthudayshankar/agent-hub"
@@ -84,7 +84,7 @@ verification:
       test_update_rule: "Any sandbox, mandate, policy.yaml, or MCP change MUST add regression coverage in tests/test_security_sandbox.py or tests/test_security_lab.py."
       command: "uv run pytest tests/test_security_sandbox.py tests/test_security_lab.py tests/test_phase_a_hardening.py -q"
     - id: L4_frontend_playwright_e2e
-      name: "React SPA Build & 22-Flow Real Chromium Playwright E2E"
+      name: "React SPA Build & 26-Flow Real Chromium Playwright E2E"
       touched_paths: ["web/**", "src/agent_hub/api*", "src/agent_hub/server*"]
       test_update_rule: "Any UI route, tab, modal, button, or API contract change MUST update web/e2e/ui.e2e.mjs and pass real Chromium E2E."
       command: "npm --prefix web run build && npm --prefix web run test:ui"

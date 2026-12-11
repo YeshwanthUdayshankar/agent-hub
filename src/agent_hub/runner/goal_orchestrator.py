@@ -238,6 +238,7 @@ class GoalOrchestrator:
         self.config = config
         self.db = db
         self.run_orchestrator = run_orchestrator
+        self.llm_governor: Any = None
         self._active: dict[str, _ActiveCampaign] = {}
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self._global_listeners: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -2250,6 +2251,40 @@ class GoalOrchestrator:
             explicit_brain_pool=bool(campaign.brain_pool),
             env=worker_env,
         )
+        # Consult Always-On Control Plane LLM Quota Governor before dispatching worker call
+        if primary_brain is not None and self.llm_governor is not None:
+            try:
+                admit = await self.llm_governor.admit_brain_call(
+                    requested_brain_id=primary_brain.id,
+                    candidate_brain_ids=[b.id for b in act.pool.brains if act.pool.is_healthy(b.id)],
+                    priority="background",
+                    allow_reroute=not bool(campaign.brain_pool),
+                    record_action=True,
+                )
+                if not admit.allowed:
+                    await self._emit_event(
+                        campaign.id,
+                        "failover",
+                        f"Step #{intent.seq} deferred by LLM Quota Governor",
+                        admit.reason,
+                        {"intent_id": intent.id, "blocked_brain": primary_brain.id},
+                    )
+                    primary_brain = None
+                elif admit.rerouted and admit.selected_brain_id and admit.selected_brain_id != primary_brain.id:
+                    rerouted_brain = next(
+                        (b for b in act.pool.brains if b.id == admit.selected_brain_id), None
+                    )
+                    if rerouted_brain is not None:
+                        await self._emit_event(
+                            campaign.id,
+                            "failover",
+                            f"LLM Quota Governor rerouted Step #{intent.seq}: {primary_brain.id} -> {rerouted_brain.id}",
+                            admit.reason,
+                            {"from_brain": primary_brain.id, "to_brain": rerouted_brain.id},
+                        )
+                        primary_brain = rerouted_brain
+            except Exception:
+                pass
         fallback_brains: list[dict[str, Any]] = []
         if primary_brain is not None and primary_brain.kind == "model-api":
             for b in act.pool.brains:
