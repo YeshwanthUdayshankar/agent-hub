@@ -60,6 +60,7 @@ from agent_hub.runner.goal_planner import (
     evaluate_graph_wakeup,
     generate_goal_plan,
     render_execution_plan_markdown,
+    resolve_playbook_for_repos,
     verify_intent_outcome,
 )
 from agent_hub.runner.mcp_client import call_mcp_tool
@@ -1013,6 +1014,22 @@ class GoalOrchestrator:
         all_repos = {r.id: r for r in await self.db.list_repos()}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
 
+        # Resolve active Goal Playbook (explicit override -> workspace/repo default -> none)
+        active_playbook = None
+        if req.playbook_id:
+            active_playbook = await self.db.get_goal_playbook(req.playbook_id)
+            if active_playbook is None:
+                raise FileNotFoundError(f"Goal playbook not found: {req.playbook_id}")
+        elif req.use_default_playbook:
+            active_playbook = await self.db.get_default_goal_playbook(valid_repo_ids)
+
+        merged_pinned: list[str] = []
+        for aid in list(req.pinned_asset_ids):
+            if aid and aid not in merged_pinned:
+                merged_pinned.append(aid)
+        if active_playbook and active_playbook.asset_id and active_playbook.asset_id not in merged_pinned:
+            merged_pinned.append(active_playbook.asset_id)
+
         parent: GoalCampaignRecord | None = None
         parent_facts: list[GoalFactRecord] = []
         parent_intents: list[GoalIntentRecord] = []
@@ -1067,6 +1084,9 @@ class GoalOrchestrator:
             max_tokens_budget=req.max_tokens_budget,
             max_duration_seconds=req.max_duration_seconds,
             auto_resume=req.auto_resume,
+            playbook_id=active_playbook.id if active_playbook else None,
+            playbook_name=active_playbook.name if active_playbook else None,
+            pinned_asset_ids=merged_pinned,
             created_at=now,
             updated_at=now,
         )
@@ -1147,6 +1167,8 @@ class GoalOrchestrator:
         self._active[campaign_id] = act
         assets = await self.db.list_assets()
         detail_msg = f"Catalog: {len(all_repos)} repo(s), {len(assets)} agent/skill/CLI capability(ies) · Pool size: {len(pool.brains)}"
+        if active_playbook is not None:
+            detail_msg += f" · Active Playbook: {active_playbook.name} ({len(active_playbook.stages)} stage(s))"
         if parent is not None:
             detail_msg += f" · Inherited {len(parent_facts)} fact(s) & {inherited_traces} trace(s) from {parent.id}"
         await self._emit_event(
@@ -1322,6 +1344,22 @@ class GoalOrchestrator:
         def _on_failover(failed_id: str, next_id: str, msg: str) -> None:
             failover_notes.append((failed_id, next_id, msg))
 
+        playbook_context: dict[str, Any] | None = None
+        if campaign.playbook_id:
+            pb = await self.db.get_goal_playbook(campaign.playbook_id)
+            if pb is not None:
+                playbook_context = resolve_playbook_for_repos(pb, target_repos, campaign.goal_prompt)
+                skipped = playbook_context.get("skipped_stages") or []
+                if skipped:
+                    skipped_summary = ", ".join(f"{s['title']} ({s['reason']})" for s in skipped)
+                    await self._emit_event(
+                        campaign_id,
+                        "planner",
+                        f"Playbook '{pb.name}' auto-skipped {len(skipped)} already-initialized stage(s)",
+                        skipped_summary,
+                        {"playbook_id": pb.id, "skipped_stages": skipped},
+                    )
+
         try:
             plan_res = await asyncio.to_thread(
                 generate_goal_plan,
@@ -1337,6 +1375,7 @@ class GoalOrchestrator:
                 workspace_knowledge=ws_knowledge,
                 context_pack=context_pack,
                 all_repos=all_repos_list,
+                playbook_context=playbook_context,
                 revision_feedback=revision_feedback,
                 on_failover=_on_failover,
             )

@@ -13,12 +13,16 @@ import {
   Pause,
   Layers,
   Loader2,
+  Pin,
+  Plus,
+  BookOpen,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   BrainInfo,
   EnvProfileSummary,
   GoalCampaignRecord,
+  GoalPlaybookRecord,
   GoalStatus,
   SecurityProfile,
 } from "../types";
@@ -27,6 +31,7 @@ interface Props {
   brains: BrainInfo[];
   envProfiles: EnvProfileSummary[];
   goals: GoalCampaignRecord[];
+  playbooks?: GoalPlaybookRecord[];
   onRefresh: () => void;
   onSelectGoal: (goalId: string) => void;
 }
@@ -84,6 +89,7 @@ export function GoalsView({
   brains,
   envProfiles,
   goals,
+  playbooks = [],
   onRefresh,
   onSelectGoal,
 }: Props) {
@@ -99,8 +105,46 @@ export function GoalsView({
   const [maxParallel, setMaxParallel] = useState(2);
   const [maxIntents, setMaxIntents] = useState(12);
   const [selectedBrains, setSelectedBrains] = useState<string[]>([]);
+  const [selectedPlaybookId, setSelectedPlaybookId] = useState<string>("__default__");
+  const [ghPlaybookUrl, setGhPlaybookUrl] = useState("");
+  const [showGhPlaybookBox, setShowGhPlaybookBox] = useState(false);
+  const [importingPlaybook, setImportingPlaybook] = useState(false);
+  const [playbookMsg, setPlaybookMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const defaultPlaybook = playbooks.find((p) => p.is_default) || null;
+  const activePlaybook: GoalPlaybookRecord | null =
+    selectedPlaybookId === "__none__"
+      ? null
+      : selectedPlaybookId === "__default__"
+      ? defaultPlaybook
+      : playbooks.find((p) => p.id === selectedPlaybookId) || defaultPlaybook;
+
+  const handleImportGitHubPlaybook = async () => {
+    const raw = ghPlaybookUrl.trim();
+    if (!raw) return;
+    setImportingPlaybook(true);
+    setError(null);
+    setPlaybookMsg(null);
+    try {
+      const res = await api.createGoalPlaybookFromGitHub({
+        repo: raw,
+        set_as_default: true,
+      });
+      setGhPlaybookUrl("");
+      setShowGhPlaybookBox(false);
+      setSelectedPlaybookId("__default__");
+      setPlaybookMsg(
+        `Pinned '${res.playbook.name}' (${res.playbook.stages.length} stage(s)) as default methodology for all new Goals.`
+      );
+      onRefresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setImportingPlaybook(false);
+    }
+  };
 
   const toggleBrain = (id: string) => {
     setSelectedBrains((prev) =>
@@ -129,6 +173,11 @@ export function GoalsView({
         max_tokens_budget: tokenBudget.trim() ? Math.max(100, Number(tokenBudget) || 0) : null,
         max_parallel_workers: maxParallel,
         max_intents: maxIntents,
+        playbook_id:
+          selectedPlaybookId !== "__default__" && selectedPlaybookId !== "__none__"
+            ? selectedPlaybookId
+            : null,
+        use_default_playbook: selectedPlaybookId !== "__none__",
       });
       setGoalPrompt("");
       setTitle("");
@@ -188,6 +237,113 @@ export function GoalsView({
             {error}
           </div>
         )}
+        {playbookMsg && (
+          <div className="mt-3 rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+            {playbookMsg}
+          </div>
+        )}
+
+        {/* Active Goal Playbook / Default Methodology Bar */}
+        <div className="mt-3.5 rounded-xl border border-violet-500/30 bg-slate-950/75 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-200">
+                <Pin className="h-3.5 w-3.5 text-violet-400" />
+                Active Goal Methodology:
+              </span>
+              {activePlaybook ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                  <BookOpen className="h-3 w-3" />
+                  {activePlaybook.name}
+                  {activePlaybook.is_default ? " (Default)" : ""}
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400">
+                  None pinned — free-form planning (pin a GitHub repo like <code>github/spec-kit</code> or any Library skill)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {playbooks.length > 0 && (
+                <select
+                  aria-label="Select Goal Methodology Playbook"
+                  value={selectedPlaybookId}
+                  onChange={(e) => setSelectedPlaybookId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200"
+                >
+                  <option value="__default__">
+                    {defaultPlaybook ? `Default: ${defaultPlaybook.name}` : "Workspace Default (None)"}
+                  </option>
+                  {playbooks.map((pb) => (
+                    <option key={pb.id} value={pb.id}>
+                      {pb.name} ({pb.stages.length} stages){pb.is_default ? " ★" : ""}
+                    </option>
+                  ))}
+                  <option value="__none__">Disable methodology for this goal</option>
+                </select>
+              )}
+              {activePlaybook && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.setDefaultGoalPlaybook(activePlaybook.id, !activePlaybook.is_default);
+                    onRefresh();
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-violet-500/50 hover:text-violet-200"
+                >
+                  {activePlaybook.is_default ? "Unpin Default" : "Set as Default"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowGhPlaybookBox((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-500/50 bg-violet-500/15 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
+              >
+                <Plus className="h-3 w-3" /> Import from GitHub URL
+              </button>
+            </div>
+          </div>
+
+          {activePlaybook && activePlaybook.stages.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-300">
+              <span className="text-slate-500">Pipeline:</span>
+              {activePlaybook.stages.map((st, idx) => (
+                <span key={st.id} className="inline-flex items-center gap-1">
+                  <span className="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-slate-200">
+                    {idx + 1}. {st.title}
+                  </span>
+                  {idx < activePlaybook.stages.length - 1 && <span className="text-slate-600">→</span>}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {showGhPlaybookBox && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-2.5">
+              <input
+                value={ghPlaybookUrl}
+                onChange={(e) => setGhPlaybookUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleImportGitHubPlaybook();
+                  }
+                }}
+                placeholder="Paste GitHub URL or owner/repo (e.g. https://github.com/github/spec-kit)"
+                className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={importingPlaybook || !ghPlaybookUrl.trim()}
+                onClick={() => void handleImportGitHubPlaybook()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {importingPlaybook ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pin className="h-3.5 w-3.5" />}
+                {importingPlaybook ? "Cloning & Extracting Stages..." : "Import & Pin for All Goals"}
+              </button>
+            </div>
+          )}
+        </div>
 
         <div className="mt-4 space-y-3.5">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
@@ -435,6 +591,11 @@ export function GoalsView({
                           {g.status === "planning" && <Clock className="h-3 w-3" />}
                           {goalStatusLabel(g.status)}
                         </span>
+                        {g.playbook_name && (
+                          <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                            <Pin className="h-2.5 w-2.5" /> {g.playbook_name}
+                          </span>
+                        )}
                         {(g.phase || 1) > 1 && (
                           <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-300">
                             Phase {g.phase}

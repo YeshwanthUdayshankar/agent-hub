@@ -591,6 +591,69 @@ class GoalCreateRequest(BaseModel):
     max_tokens_budget: int | None = Field(default=None, ge=100)
     max_duration_seconds: int | None = Field(default=None, ge=10)
     auto_resume: bool = True
+    playbook_id: str | None = None
+    use_default_playbook: bool = True
+    pinned_asset_ids: list[str] = Field(default_factory=list)
+
+
+class GoalPlaybookStage(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=140)
+    objective_template: str = Field(min_length=1, max_length=1500)
+    anchor: str = Field(default="playbook:stage", max_length=120)
+    run_mode: Literal["direct", "agent"] = "agent"
+    allow_edits: bool = True
+    skip_if_exists: list[str] = Field(default_factory=list)
+    depends_on_prev: bool = True
+    acceptance_criteria: list[str] = Field(default_factory=list)
+
+
+class GoalPlaybookRecord(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    source_repo: str | None = None
+    asset_id: str | None = None
+    asset_name: str | None = None
+    mcp_server_id: str | None = None
+    stages: list[GoalPlaybookStage] = Field(default_factory=list)
+    instructions: str = ""
+    is_default: bool = False
+    repo_ids: list[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class GoalPlaybookCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    source_repo: str | None = Field(default=None, max_length=250)
+    asset_id: str | None = None
+    mcp_server_id: str | None = None
+    stages: list[GoalPlaybookStage] = Field(default_factory=list)
+    instructions: str = Field(default="", max_length=6000)
+    is_default: bool = True
+    repo_ids: list[str] = Field(default_factory=list)
+
+
+class GoalPlaybookUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    stages: list[GoalPlaybookStage] | None = None
+    instructions: str | None = Field(default=None, max_length=6000)
+    is_default: bool | None = None
+    repo_ids: list[str] | None = None
+
+
+class GoalPlaybookFromGitHubRequest(BaseModel):
+    repo: str = Field(min_length=3, max_length=250)
+    wrapper_kind: Literal["auto", "skill", "mcp"] = "auto"
+    name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=300)
+    set_as_default: bool = True
+    repo_ids: list[str] = Field(default_factory=list)
+    overwrite: bool = False
+    allow_risky: bool = False
 
 
 class GoalContinueRequest(BaseModel):
@@ -704,6 +767,9 @@ class GoalCampaignRecord(BaseModel):
     max_tokens_budget: int | None = None
     max_duration_seconds: int | None = None
     auto_resume: bool = True
+    playbook_id: str | None = None
+    playbook_name: str | None = None
+    pinned_asset_ids: list[str] = Field(default_factory=list)
     campaign_worktrees: dict[str, dict[str, str]] = Field(default_factory=dict)
     planner_summary: str = ""
     final_report_md: str = ""

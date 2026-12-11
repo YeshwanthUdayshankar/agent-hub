@@ -43,6 +43,7 @@ import type {
   CostAnalyticsResponse,
   EnvProfileSummary,
   GoalCampaignRecord,
+  GoalPlaybookRecord,
   HealthStatus,
   LicenseStatus,
   OrgPolicy,
@@ -102,6 +103,7 @@ export function App() {
   const [envProfiles, setEnvProfiles] = useState<EnvProfileSummary[]>([]);
   const [brains, setBrains] = useState<BrainInfo[]>([]);
   const [goals, setGoals] = useState<GoalCampaignRecord[]>([]);
+  const [goalPlaybooks, setGoalPlaybooks] = useState<GoalPlaybookRecord[]>([]);
   const [attentionCount, setAttentionCount] = useState<number>(0);
   const [learningBadgeCount, setLearningBadgeCount] = useState<number>(0);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
@@ -160,7 +162,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, lic, cst, pol, inb] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, gpb, lic, cst, pol, inb] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -171,6 +173,7 @@ export function App() {
       api.envProfiles(),
       api.brains().catch(() => ({ brains: [], recommended_brain_id: null })),
       api.goals().catch(() => [] as GoalCampaignRecord[]),
+      api.goalPlaybooks().catch(() => [] as GoalPlaybookRecord[]),
       api.license().catch(() => null),
       api.costAnalytics().catch(() => null),
       api.policy().catch(() => null),
@@ -190,6 +193,7 @@ export function App() {
     setEnvProfiles(ep);
     setBrains(br.brains);
     setGoals(gl);
+    setGoalPlaybooks(gpb);
     setLicense(lic);
     setCosts(cst);
     if (cst?.monthly_usd_budget !== undefined && cst?.monthly_usd_budget !== null) {
@@ -932,6 +936,7 @@ export function App() {
                 brains={brains}
                 envProfiles={envProfiles}
                 goals={goals}
+                playbooks={goalPlaybooks}
                 onRefresh={() => void refreshAll()}
                 onSelectGoal={(gid) => setSelectedGoalId(gid)}
               />
@@ -1406,6 +1411,34 @@ export function App() {
                         >
                           Tags &amp; SBOM
                         </button>
+                        {(selectedAsset.kind === "skill" || selectedAsset.kind === "subagent" || selectedAsset.kind === "cli-engine") && (() => {
+                          const existingPb = goalPlaybooks.find((pb) => pb.asset_id === selectedAsset.id);
+                          const isPinnedDefault = Boolean(existingPb?.is_default);
+                          return (
+                            <button
+                              onClick={async () => {
+                                if (existingPb) {
+                                  await api.setDefaultGoalPlaybook(existingPb.id, !existingPb.is_default);
+                                } else {
+                                  await api.createGoalPlaybook({
+                                    name: selectedAsset.name,
+                                    description: selectedAsset.description,
+                                    asset_id: selectedAsset.id,
+                                    is_default: true,
+                                  });
+                                }
+                                await refreshAll();
+                              }}
+                              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                                isPinnedDefault
+                                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                                  : "border-violet-500/50 bg-violet-500/10 text-violet-200 hover:bg-violet-500/20"
+                              }`}
+                            >
+                              {isPinnedDefault ? "Pinned to All Goals ✓" : "Pin to All Goals"}
+                            </button>
+                          );
+                        })()}
                         {(selectedAsset.kind === "skill" || selectedAsset.kind === "subagent") && (
                           <button
                             onClick={() => setAttachAsset(selectedAsset)}

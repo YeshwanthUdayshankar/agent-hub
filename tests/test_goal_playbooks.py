@@ -1,0 +1,244 @@
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from agent_hub.config import load_config
+from agent_hub.github_skills import extract_playbook_stages_from_repo
+from agent_hub.models import GoalPlaybookRecord, RepoInfo
+from agent_hub.runner.goal_planner import resolve_playbook_for_repos
+from agent_hub.scanner import utc_now_iso
+from agent_hub.server import create_app
+
+
+def _make_mock_spec_kit_git_repo(repo_dir: Path) -> Path:
+    """Create a realistic local git repo mirroring github/spec-kit's SDD templates & commands."""
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "README.md").write_text(
+        "# Spec Kit\n\nSpec-Driven Development toolkit supporting `/speckit.constitution`, "
+        "`/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, and `/speckit.implement`.\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "pyproject.toml").write_text(
+        '[project]\nname = "specify-cli"\nversion = "0.1.0"\n'
+        'description = "Spec-Driven Development CLI and workflow templates"\n'
+        '[project.scripts]\nspecify = "specify_cli:main"\n',
+        encoding="utf-8",
+    )
+    tpl = repo_dir / "templates"
+    tpl.mkdir()
+    (tpl / "spec-template.md").write_text("# Feature Specification Template\n", encoding="utf-8")
+    (tpl / "plan-template.md").write_text("# Implementation Plan Template\n", encoding="utf-8")
+    (tpl / "tasks-template.md").write_text("# Task Breakdown Template\n", encoding="utf-8")
+    cmds = repo_dir / "commands"
+    cmds.mkdir()
+    (cmds / "constitution.md").write_text("# Project Constitution Command\n", encoding="utf-8")
+    (cmds / "implement.md").write_text("# Implement Tasks Command\n", encoding="utf-8")
+
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init mock spec-kit"], cwd=repo_dir, check=True, capture_output=True)
+    return repo_dir
+
+
+def test_extract_spec_kit_stages_and_repo_aware_skipping(tmp_path: Path) -> None:
+    sk_dir = _make_mock_spec_kit_git_repo(tmp_path / "spec-kit")
+    info = {
+        "repo_name": "spec-kit",
+        "full_name": "github/spec-kit",
+        "readme_text": (sk_dir / "README.md").read_text(encoding="utf-8"),
+    }
+    stages, instructions = extract_playbook_stages_from_repo(sk_dir, info, playbook_name="spec-kit")
+    stage_ids = [s.id for s in stages]
+    assert stage_ids == ["constitution", "specify", "plan", "tasks", "implement"]
+    assert ".specify/memory/constitution.md" in stages[0].skip_if_exists
+    assert "{{goal_prompt}}" in stages[1].objective_template
+    assert "Establish Project Constitution -> Write Functional Specification" in instructions
+
+    now = utc_now_iso()
+    pb = GoalPlaybookRecord(
+        id="pb_sk",
+        name="spec-kit",
+        source_repo="github/spec-kit",
+        asset_id="skill_sk",
+        stages=stages,
+        instructions=instructions,
+        is_default=True,
+        created_at=now,
+        updated_at=now,
+    )
+
+    # Fresh target repo without constitution -> all 5 stages active
+    fresh_repo = tmp_path / "fresh-app"
+    fresh_repo.mkdir()
+    ctx_fresh = resolve_playbook_for_repos(
+        pb,
+        [RepoInfo(id="r1", name="fresh-app", path=str(fresh_repo), last_scanned_at=now)],
+        "Add webhook retry queue",
+    )
+    assert [s["id"] for s in ctx_fresh["active_stages"]] == ["constitution", "specify", "plan", "tasks", "implement"]
+    assert ctx_fresh["skipped_stages"] == []
+    assert "Add webhook retry queue" in ctx_fresh["active_stages"][1]["objective"]
+
+    # Initialized target repo WITH .specify/memory/constitution.md -> constitution auto-skipped!
+    init_mem = fresh_repo / ".specify" / "memory"
+    init_mem.mkdir(parents=True)
+    (init_mem / "constitution.md").write_text("# Constitution\n", encoding="utf-8")
+    ctx_init = resolve_playbook_for_repos(
+        pb,
+        [RepoInfo(id="r1", name="fresh-app", path=str(fresh_repo), last_scanned_at=now)],
+        "Add webhook retry queue",
+    )
+    assert [s["id"] for s in ctx_init["active_stages"]] == ["specify", "plan", "tasks", "implement"]
+    assert len(ctx_init["skipped_stages"]) == 1
+    assert ctx_init["skipped_stages"][0]["id"] == "constitution"
+
+
+@pytest.mark.asyncio
+async def test_goal_playbook_from_github_default_attachment_and_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    target_repo = ws / "payments-service"
+    target_repo.mkdir(parents=True)
+    (target_repo / "README.md").write_text("# Payments Service\n", encoding="utf-8")
+    # Pre-seed .specify/memory/constitution.md so Goal planning auto-skips stage #1!
+    (target_repo / ".specify" / "memory").mkdir(parents=True)
+    (target_repo / ".specify" / "memory" / "constitution.md").write_text("# Principles\n", encoding="utf-8")
+
+    mock_sk_remote = _make_mock_spec_kit_git_repo(tmp_path / "mock-remote-spec-kit")
+
+    # Redirect git clone source to our local mock spec-kit repository (zero external network!)
+    monkeypatch.setattr(
+        "agent_hub.github_skills._resolve_clone_source",
+        lambda owner, repo_name, clone_url_override=None: (str(mock_sk_remote), []),
+    )
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    cfg.ensure_dirs()
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        assert await app.state.db.get_schema_version() >= 7
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
+            tok = (await client.get("/api/session")).json()["csrf_token"]
+            hdr = {"X-Agent-Hub-Token": tok}
+            repos = (await client.get("/api/repos")).json()
+            pay_repo = next(r for r in repos if r["name"] == "payments-service")
+
+            # 1. One-click GitHub URL import -> creates & pins default spec-kit playbook!
+            pb_res = await client.post(
+                "/api/goal-playbooks/from-github",
+                json={
+                    "repo": "https://github.com/github/spec-kit",
+                    "set_as_default": True,
+                },
+                headers=hdr,
+            )
+            assert pb_res.status_code == 200, pb_res.text
+            pb_data = pb_res.json()
+            pb = pb_data["playbook"]
+            assert pb["name"] == "spec-kit"
+            assert pb["is_default"] is True
+            assert [s["id"] for s in pb["stages"]] == [
+                "constitution",
+                "specify",
+                "plan",
+                "tasks",
+                "implement",
+            ]
+
+            # Verify listed via GET /api/goal-playbooks
+            all_pbs = (await client.get("/api/goal-playbooks")).json()
+            assert len(all_pbs) == 1
+            assert all_pbs[0]["id"] == pb["id"]
+
+            # 2. Create a Goal WITHOUT mentioning spec-kit -> automatically inherits default playbook!
+            # Force empty brain pool fallback to test deterministic stage emission & constitution skip.
+            monkeypatch.setattr(
+                app.state.goal_orchestrator,
+                "_build_pool_for_campaign",
+                lambda camp: _empty_pool(),
+            )
+            g_res = await client.post(
+                "/api/goals",
+                json={
+                    "goal_prompt": "Add idempotent Stripe webhook retry queue",
+                    "target_repo_ids": [pay_repo["id"]],
+                    "allow_edits": True,
+                },
+                headers=hdr,
+            )
+            assert g_res.status_code == 200, g_res.text
+            g = g_res.json()
+            assert g["playbook_id"] == pb["id"]
+            assert g["playbook_name"] == "spec-kit"
+            assert pb["asset_id"] in g["pinned_asset_ids"]
+
+            # Wait briefly for heuristic planning pass to finish
+            detail = {}
+            for _ in range(40):
+                detail = (await client.get(f"/api/goals/{g['id']}")).json()
+                if detail["campaign"]["status"] == "awaiting_approval":
+                    break
+                await asyncio.sleep(0.05)
+
+            assert detail["campaign"]["status"] == "awaiting_approval"
+            # Constitution was auto-skipped because .specify/memory/constitution.md exists!
+            anchors = [it["anchor"] for it in detail["intents"]]
+            assert anchors == [
+                "playbook:spec-kit:specify",
+                "playbook:spec-kit:plan",
+                "playbook:spec-kit:tasks",
+                "playbook:spec-kit:implement",
+            ]
+            # Chained dependencies preserved across remaining 4 stages
+            assert detail["intents"][0]["depends_on"] == []
+            assert detail["intents"][1]["depends_on"] == [detail["intents"][0]["id"]]
+            assert detail["intents"][0]["assigned_asset_id"] == pb["asset_id"]
+
+            # 3. Opt out for a single goal via use_default_playbook=False
+            g_opt_out = await client.post(
+                "/api/goals",
+                json={
+                    "goal_prompt": "Quick ad-hoc inspection",
+                    "target_repo_ids": [pay_repo["id"]],
+                    "use_default_playbook": False,
+                },
+                headers=hdr,
+            )
+            assert g_opt_out.status_code == 200, g_opt_out.text
+            assert g_opt_out.json()["playbook_id"] is None
+
+            # 4. Unpin default & delete playbook cleanly
+            unpin = await client.post(
+                f"/api/goal-playbooks/{pb['id']}/set-default",
+                json={"is_default": False},
+                headers=hdr,
+            )
+            assert unpin.status_code == 200
+            assert unpin.json()["is_default"] is False
+
+            deleted = await client.delete(f"/api/goal-playbooks/{pb['id']}", headers=hdr)
+            assert deleted.status_code == 200
+            assert deleted.json()["deleted"] == pb["id"]
+
+
+async def _empty_pool():
+    from agent_hub.runner.providers import ModelPool
+
+    return ModelPool(brains=[]), {}
