@@ -110,6 +110,12 @@ export function GoalsView({
   const [showGhPlaybookBox, setShowGhPlaybookBox] = useState(false);
   const [importingPlaybook, setImportingPlaybook] = useState(false);
   const [playbookMsg, setPlaybookMsg] = useState<string | null>(null);
+  const [riskyBlock, setRiskyBlock] = useState<{
+    repo: string;
+    message: string;
+    trustScore: number | null;
+    findings: Array<{ rule_id?: string; severity?: string; file_path?: string; start_line?: number; message?: string; snippet?: string }>;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,8 +127,8 @@ export function GoalsView({
       ? defaultPlaybook
       : playbooks.find((p) => p.id === selectedPlaybookId) || defaultPlaybook;
 
-  const handleImportGitHubPlaybook = async () => {
-    const raw = ghPlaybookUrl.trim();
+  const handleImportGitHubPlaybook = async (allowRiskyOverride = false) => {
+    const raw = (allowRiskyOverride && riskyBlock ? riskyBlock.repo : ghPlaybookUrl).trim();
     if (!raw) return;
     setImportingPlaybook(true);
     setError(null);
@@ -131,16 +137,38 @@ export function GoalsView({
       const res = await api.createGoalPlaybookFromGitHub({
         repo: raw,
         set_as_default: true,
+        allow_risky: allowRiskyOverride,
       });
       setGhPlaybookUrl("");
+      setRiskyBlock(null);
       setShowGhPlaybookBox(false);
       setSelectedPlaybookId("__default__");
       setPlaybookMsg(
-        `Pinned '${res.playbook.name}' (${res.playbook.stages.length} stage(s)) as default methodology for all new Goals.`
+        `Pinned '${res.playbook.name}' (${res.playbook.stages.length} stage(s), Trust ${res.security.trust_score}/100) as default methodology for all new Goals.`
       );
       onRefresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const errObj = e as Error & {
+        status?: number;
+        detail?: { message?: string; trust_score?: number; findings?: Array<Record<string, unknown>> } | null;
+      };
+      if (errObj.status === 422 && errObj.detail && Array.isArray(errObj.detail.findings)) {
+        setRiskyBlock({
+          repo: raw,
+          message: errObj.message,
+          trustScore: typeof errObj.detail.trust_score === "number" ? errObj.detail.trust_score : null,
+          findings: errObj.detail.findings as Array<{
+            rule_id?: string;
+            severity?: string;
+            file_path?: string;
+            start_line?: number;
+            message?: string;
+            snippet?: string;
+          }>,
+        });
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setImportingPlaybook(false);
     }
@@ -341,6 +369,46 @@ export function GoalsView({
                 {importingPlaybook ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Pin className="h-3.5 w-3.5" />}
                 {importingPlaybook ? "Cloning & Extracting Stages..." : "Import & Pin for All Goals"}
               </button>
+            </div>
+          )}
+
+          {riskyBlock && (
+            <div className="mt-2.5 space-y-2 rounded-lg border border-amber-600/60 bg-amber-950/35 p-3 text-xs text-amber-100">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-amber-200">
+                  Security Gate Blocked '{riskyBlock.repo}'
+                  {riskyBlock.trustScore !== null ? ` (Trust ${riskyBlock.trustScore}/100)` : ""}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={importingPlaybook}
+                    onClick={() => void handleImportGitHubPlaybook(true)}
+                    className="rounded-lg border border-amber-500/70 bg-amber-600/30 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-600/50 disabled:opacity-50"
+                  >
+                    Allow Risky &amp; Import Anyway
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRiskyBlock(null)}
+                    className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11px] text-amber-200/90">{riskyBlock.message}</p>
+              <div className="max-h-36 space-y-1 overflow-y-auto rounded bg-slate-950/80 p-2 font-mono text-[10px]">
+                {riskyBlock.findings.slice(0, 8).map((f, i) => (
+                  <div key={i} className="text-slate-300">
+                    <span className="text-rose-300">[{f.severity}]</span> {f.rule_id}{" "}
+                    <span className="text-sky-300">
+                      {f.file_path}:{f.start_line}
+                    </span>{" "}
+                    — {f.message}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

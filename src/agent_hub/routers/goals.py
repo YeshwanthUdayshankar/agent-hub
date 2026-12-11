@@ -372,7 +372,14 @@ async def create_goal_playbook_from_github(
     except PolicyViolationError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except SecurityRiskError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": str(exc),
+                "trust_score": exc.trust_score,
+                "findings": exc.findings[:15],
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

@@ -53,13 +53,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let structuredDetail: Record<string, unknown> | null = null;
     try {
-      const err = (await res.json()) as { detail?: string };
-      if (err.detail) detail = err.detail;
+      const err = (await res.json()) as { detail?: string | Record<string, unknown> };
+      if (typeof err.detail === "string" && err.detail) {
+        detail = err.detail;
+      } else if (err.detail && typeof err.detail === "object") {
+        structuredDetail = err.detail;
+        if (typeof err.detail.message === "string" && err.detail.message) {
+          detail = err.detail.message;
+        }
+      }
     } catch {
       // ignore
     }
-    throw new Error(detail);
+    const e = new Error(detail) as Error & {
+      status?: number;
+      detail?: Record<string, unknown> | null;
+    };
+    e.status = res.status;
+    e.detail = structuredDetail;
+    throw e;
   }
   const ct = res.headers.get("content-type") || "";
   if (ct.includes("application/json")) {
