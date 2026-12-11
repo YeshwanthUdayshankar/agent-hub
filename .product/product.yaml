@@ -11,7 +11,7 @@ product:
   package_name: agent-hub-local
   repo: YeshwanthUdayshankar/agent-hub
   local_path: /data/projects/agent-hub
-  tagline: "Local-first, sandboxed goal runner & multi-repo control plane for AI agents, SKILL.md skills, CLI engines, and MCP servers."
+  tagline: "Local-first Control Plane & 4-Tier Sandbox for autonomous coding agents, LLM quota governance, Goal Playbooks, SKILL.md skills, and MCP servers."
   landing_url: "https://yeshwanthudayshankar.github.io/agent-hub/"
   pypi_url: "https://pypi.org/project/agent-hub-local/"
   docker_image: "ghcr.io/yeshwanthudayshankar/agent-hub"

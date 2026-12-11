@@ -1,6 +1,6 @@
 # Agent Hub — End-to-End User Journey
 
-This guide walks through the full **Agent Hub** user experience—from discovering existing repositories, skills, subagents, and CLI engines, to sharing assets across repositories, bootstrapping a brand-new repository, and executing isolated runs with live logs, unified diffs, artifacts, and an interactive browser PTY terminal.
+This guide walks through the full **Agent Hub** experience—the **Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents**—from discovering repositories, skills, subagents, and CLI engines, to governing LLM quotas, launching multi-stage Goals & Playbooks inside isolated OS/MicroVM sandboxes, triaging decisions in the Attention Inbox, and supervising upgrades through the Control Plane.
 
 All screenshots below are captured directly from the automated headless Chrome Playwright end-to-end test suite (`cd web && CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui`).
 
@@ -13,7 +13,7 @@ When you launch `uv run agent-hub serve --root /path/to/projects`, Agent Hub sca
 The **Overview** dashboard shows:
 - Counts of discovered **Repositories**, **Skills (`SKILL.md`)**, **Subagents**, and **CLI Engines**.
 - Auto-detected local coding agent CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`) and their readiness status.
-- Live **Langfuse** connectivity status in the sidebar footer for optional trace deep-linking.
+- Live **LLM Quota** health pill (clickable jump to `#/control-plane`) and **Langfuse** connectivity status in the sidebar footer for quota awareness and optional trace deep-linking.
 
 ![Overview Dashboard](screenshots/01-overview.png)
 

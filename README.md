@@ -1,6 +1,8 @@
 # Agent Hub
 
-**A local-first, sandboxed goal runner that drives the AI agents, CLI tools, `SKILL.md` skills, and MCP servers you already have—with reviewable plans, human permission gates, durable checkpoints, and full audit trails.**
+**The Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents.**
+
+*Kubernetes + Vault + Datadog for your local AI engineering stack* — govern LLM quotas so automation never drains your headroom, run multi-stage Goals & Playbooks inside kernel-enforced sandboxes, triage only high-signal decisions in one Attention Inbox, and evolve your capabilities through a strict Upgrade Reasoning Gate.
 
 ![Agent Hub Overview](docs/screenshots/01-overview.png)
 
@@ -10,12 +12,12 @@
 
 ## Why Agent Hub?
 
-When you build across multiple repositories, AI assets scatter quickly:
-- Reusable skills (`SKILL.md`) live inside `.agents/skills/`, `.claude/skills/`, `skills/`, or standalone skill-pack repos.
-- Subagents (`.claude/agents/*.md`, `.agents/agents/*.md`) and instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) get copy-pasted and drift out of sync.
-- Standalone multi-agent CLI engines (security scanners, triage engines, code-repair harnesses) have to be invoked manually from different virtual environments and terminals.
+Running multiple autonomous coding agents across local repositories quickly breaks down without a control plane:
+- **Quota & spend blind spots:** Background agents silently drain 5-hour/weekly CLI limits or cloud API budgets with no reserve floor or local-model spillover.
+- **Unconfined host access:** Untrusted skills, MCP servers, and coding CLIs run with access to `~/.ssh`, `~/.aws`, host keyrings, and arbitrary outbound networks.
+- **Scattered assets & noisy terminals:** Reusable `SKILL.md` skills, subagents, `AGENTS.md` instructions, and standalone CLI engines drift across repos while terminal tabs flood you with noise.
 
-**Agent Hub** unifies all of them in a single local web UI while keeping **your filesystem as the single source of truth** (zero cloud lock-in, zero secrets in SQLite).
+**Agent Hub** unifies all of them into one local-first Control Plane (`127.0.0.1`) while keeping **your filesystem as the single source of truth** (zero cloud lock-in, zero token markup, zero secrets in SQLite).
 
 ---
 

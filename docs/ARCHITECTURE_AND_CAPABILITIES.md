@@ -1,6 +1,6 @@
 # Agent Hub — Architecture & Capabilities Reference
 
-This document is the complete, up-to-date technical reference for everything implemented in **Agent Hub**—from its local-first core and ARTEX-style Goal Orchestrator to its cross-platform OS sandboxes, bidirectional MCP bridge, offline Ed25519 licensing, Policy-as-Code guardrails, and tamper-evident signed audit bundles.
+This document is the complete, up-to-date technical reference for **Agent Hub — the Local-First Control Plane & 4-Tier Sandbox for Autonomous Coding Agents**—covering its Always-On Control Plane & LLM Quota Governor, 4-Criterion Upgrade Reasoning Gate, ARTEX-style Goal Orchestrator & Playbooks, 4-tier OS/MicroVM sandboxes, bidirectional MCP bridge, offline Ed25519 licensing, Policy-as-Code guardrails, and tamper-evident signed audit bundles.
 
 ---
 
