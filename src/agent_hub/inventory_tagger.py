@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from agent_hub import __version__
 from agent_hub.models import (
     AssetInfo,
     InventoryComponentRecord,
@@ -886,7 +887,7 @@ def build_cyclonedx_sbom(
         "version": 1,
         "metadata": {
             "timestamp": _utc_now(),
-            "tools": [{"vendor": "Agent Hub", "name": "inventory-tagger", "version": "0.2.0"}],
+            "tools": [{"vendor": "Agent Hub", "name": "inventory-tagger", "version": __version__}],
             "component": {"type": "application", "name": scope_name},
         },
         "components": cdx_comps,

@@ -308,8 +308,12 @@ def test_homebrew_formula_matches_pyproject_and_has_pinned_sha256s() -> None:
     text = formula_path.read_text(encoding="utf-8")
 
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    version = pyproject["project"]["version"]
-    assert f'version "{version}"' in text
+    pyproject_ver = pyproject["project"]["version"]
+    ver_m = re.search(r'^\s*version\s+"([^"]+)"', text, re.MULTILINE)
+    assert ver_m is not None, "Formula/agent-hub.rb must declare a version"
+    formula_ver = ver_m.group(1)
+    # Formula pins the latest published PyPI wheel (<= pyproject.toml version during pre-publish bump)
+    assert tuple(int(x) for x in formula_ver.split(".")) <= tuple(int(x) for x in pyproject_ver.split("."))
     assert "class AgentHub < Formula" in text
     assert 'depends_on "python@3.12"' in text
 
@@ -325,5 +329,7 @@ def test_homebrew_formula_matches_pyproject_and_has_pinned_sha256s() -> None:
     assert spec and spec.loader
     gen_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen_mod)
-    rendered = gen_mod.render_formula(repo_root=repo_root, wheel_url=urls[0], wheel_sha256=shas[0])
+    rendered = gen_mod.render_formula(
+        repo_root=repo_root, wheel_url=urls[0], wheel_sha256=shas[0], version_override=formula_ver
+    )
     assert rendered == text

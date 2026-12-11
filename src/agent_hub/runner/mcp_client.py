@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from agent_hub import __version__
 from agent_hub.config import HubConfig
 from agent_hub.models import McpServerRecord
 from agent_hub.runner.env_redactor import build_run_env
@@ -135,7 +136,7 @@ def _stdio_mcp_session(
             "params": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "agent-hub", "version": "0.2.0"},
+                "clientInfo": {"name": "agent-hub", "version": __version__},
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
@@ -183,7 +184,7 @@ def discover_mcp_tools(config: HubConfig, server: McpServerRecord) -> list[dict[
                 "params": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": {"name": "agent-hub", "version": "0.2.0"},
+                    "clientInfo": {"name": "agent-hub", "version": __version__},
                 },
             },
         )

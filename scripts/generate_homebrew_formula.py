@@ -120,10 +120,16 @@ def _format_resource(name: str, url: str, sha256: str, indent: int) -> str:
     )
 
 
-def render_formula(*, repo_root: Path = REPO_ROOT, wheel_url: str | None = None, wheel_sha256: str | None = None) -> str:
+def render_formula(
+    *,
+    repo_root: Path = REPO_ROOT,
+    wheel_url: str | None = None,
+    wheel_sha256: str | None = None,
+    version_override: str | None = None,
+) -> str:
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     pkg_name = pyproject["project"]["name"]
-    version = pyproject["project"]["version"]
+    version = version_override or pyproject["project"]["version"]
     if not wheel_url or not wheel_sha256:
         wheel_url, wheel_sha256 = resolve_pypi_wheel(pkg_name, version)
 
