@@ -661,6 +661,75 @@ async def test_quota_governor_reroutes_coding_edits_to_healthy_cli_before_local_
         assert by_id["api:ollama"]["quota_state"] == "unlimited"
 
 
+@pytest.mark.asyncio
+async def test_control_plane_upgrade_gate_works_with_zero_configured_brains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulate a clean headless CI runner (no Ollama, no coding CLIs detected):
+    deterministic $0 upgrade proposals & Goal Discovery must NOT be falsely deferred
+    as 'tight LLM quota' when zero brains are configured."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import agent_hub.control_plane.llm_governor as gov_mod
+    from agent_hub.models import GoalCampaignRecord, RunRecord
+
+    monkeypatch.setattr(
+        gov_mod,
+        "detect_brains",
+        lambda *_a, **_kw: SimpleNamespace(brains=[]),
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = load_config(roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False)
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            now = datetime.now(UTC).isoformat()
+            # 1. Recurring failure heartbeat creates pending_approval even with 0 detected brains
+            for idx in range(2):
+                await app.state.db.create_run(
+                    RunRecord(
+                        id=f"run_ci_zero_{idx}",
+                        asset_name="Zero Brain Check",
+                        adapter="cli-engine",
+                        target_path=str(ws),
+                        isolation_mode="direct",
+                        exec_mode="stream",
+                        status="failed",
+                        exit_code=1,
+                        log_path=str(tmp_path / f"zero_{idx}.log"),
+                        artifact_dir=str(tmp_path / f"zart_{idx}"),
+                        started_at=now,
+                        finished_at=now,
+                    )
+                )
+            await client.post("/api/control-plane/tick")
+            ov = (await client.get("/api/control-plane")).json()
+            assert len(ov["quotas"]) == 0
+            assert len(ov["pending_upgrades"]) == 1
+
+            # 2. Goal Upgrade Discovery also recommends (pending_approval) with 0 detected brains
+            await app.state.db.create_goal(
+                GoalCampaignRecord(
+                    id="goal_ci_k8s",
+                    title="Deploy FastAPI to Kubernetes with Helm",
+                    goal_prompt="Build Helm charts and deploy our FastAPI service to Kubernetes cluster via kubectl.",
+                    status="awaiting_approval",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            disc = (await client.post("/api/control-plane/upgrades/discover")).json()
+            k8s = [c for c in disc["created"] if "Kubernetes" in c["title"]]
+            assert len(k8s) == 1
+            assert k8s[0]["status"] == "pending_approval"
+
+
+
 
 
 
