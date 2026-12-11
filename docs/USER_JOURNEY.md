@@ -161,20 +161,32 @@ When any CLI engine or coding agent exits non-zero or hits a runtime/tool error,
 
 ---
 
-## 15. Goal Playbooks & Pinned Default Methodologies (`#/goals`)
+## 15. GitHub Skill Search, Goal Playbooks & Pinned Default Methodologies (`#/library` & `#/goals`)
 
-Paste any workflow or skill repository URL (such as `https://github.com/github/spec-kit`) directly in the **Active Goal Methodology** bar on **Goals** — or click **Pin to All Goals** on any skill/subagent/CLI engine in **Library**:
-- Agent Hub runs Zero-Trust Quarantine scanning (with structured 422 findings preview and explicit override if needed), extracts ordered workflow stages (e.g., `constitution → specify → plan → tasks → implement`), and pins it as the default methodology for every new Goal.
-- When launching a Goal against a selected **Target Repository**, already-initialized setup stages (such as an existing `.specify/memory/constitution.md`) are automatically skipped, edit steps are strictly verified to produce real file changes, and completed Goals surface a prominent **Deliverables Ready** banner with direct Docs/Code links and **1-Click Create PR**.
+Discover community skills directly in **Library → Search GitHub Skills** (with Trust Score, native `SKILL.md` detection, and README preview), or paste any workflow repository URL (such as `https://github.com/github/spec-kit`) directly in the **Active Goal Methodology** bar on **Goals**:
+- Agent Hub runs Zero-Trust Quarantine scanning (with structured `422` findings preview and explicit override if needed), extracts ordered workflow stages (e.g., `constitution → specify → plan → tasks → implement`), and pins it as the default methodology for every new Goal (pass `"playbook_id": "none"` or click **Unpin Default** to opt out).
+- When launching a Goal against a selected **Target Repository**, already-initialized setup stages (such as an existing `.specify/memory/constitution.md`) are automatically skipped, edit steps are strictly verified via **per-intent delta diffs** (rejecting no-op runs, `max_steps` exhaustion, or unanswered `ask_user` pauses), and completed Goals surface a prominent **Deliverables Ready** banner with direct Docs/Code links and **1-Click Create PR**.
+
+![GitHub Skill & Agent Repository Search](screenshots/27-github-skill-search.png)
+
+![Active Goal Methodology & Playbook Pipeline](screenshots/28-goal-playbooks-methodology.png)
 
 ---
 
-## 16. Always-On Control Plane, LLM Quota Governor & Upgrade Reasoning Gate (`#/control-plane`)
+## 16. Always-On Control Plane, LLM Quota Governor & Upgrade Reasoning Gate (`#/control-plane` & `#/inbox`)
 
-Open **Control Plane** to supervise Agent Hub's continuous **Main Orchestrator Conductor**:
-- **LLM Quota & Exhaustion Governor:** Tracks live `agy usage` 5h/7d windows, API rate-limit telemetry, and 5h/24h token & USD spend across every configured brain—automatically soft-rerouting background traffic at `25%` remaining and enforcing a `15%` hard reserve floor so automation never drains your interactive quota.
+Open **Control Plane** (under the **Operate** sidebar group—or click the live **LLM Quota** footer pill) to supervise Agent Hub's continuous **Main Orchestrator Conductor**:
+- **LLM Quota & Exhaustion Governor:** Tracks live `agy usage` 5h/7d windows, API `x-ratelimit-*` header telemetry, and 5h/24h token & USD spend across every configured brain—automatically soft-rerouting background traffic at `25%` remaining and enforcing a `15%` hard reserve floor so automation never drains your interactive quota (while preferring healthy coding CLIs over local small models when rerouting coding edits).
 - **Expandable Core Goals & Spawnable Specialist Agents:** Inspect every agent's execution mode (`Deterministic ($0)`, `Hybrid ($0 → LLM)`, `LLM-Driven`), capability chips, bound Library skills/tools, trigger cadence, and autonomy level—or spawn new specialists from 5 one-click blueprints wired to 7 built-in `$0` deterministic probes and click **Run Now**.
-- **Goal-Driven Upgrade Reasoning Gate:** Click **Scan User Goals** (or **Propose Upgrade** + **Evaluate Gate**) to evaluate capability gaps on a strict 4-criterion `0–100` rubric (Goal Demand, Gap & Layer Fit, Safety/HITL with Hard Policy Vetoes, ROI/Quota). Only proposals scoring `>=75` with zero vetoes enter **Pending Review** and **Attention Inbox**, while redundant, vague, or policy-violating ideas are transparently logged under **Evaluated / Filtered**.
+- **Goal-Driven Upgrade Reasoning Gate & Native Inbox Approval:** Click **Scan User Goals** (or **Propose Upgrade** + **Evaluate Gate**) to evaluate capability gaps on a strict 4-criterion `0–100` rubric (Goal Demand, Gap & Layer Fit, Safety/HITL with Hard Policy Vetoes, ROI/Quota). Only proposals scoring `>=75` with zero vetoes enter **Pending Review** and surface natively as **`App Upgrade`** cards inside **Attention Inbox** (`#/inbox`), while redundant, vague, or policy-violating ideas are transparently logged under **Evaluated / Filtered**.
+
+![Always-On Control Plane & LLM Quota Governor](screenshots/29-control-plane-overview.png)
+
+![Spawnable Specialist Agents & Deterministic Probes](screenshots/29b-control-plane-agents.png)
+
+![4-Criterion Upgrade Reasoning Gate & Conductor Decision Feed](screenshots/30-upgrade-reasoning-gate.png)
+
+![Native App Upgrade Approval in Attention Inbox](screenshots/31-attention-inbox-upgrade.png)
 
 ---
 
@@ -195,5 +207,8 @@ For dedicated step-by-step walkthroughs with full screenshots and real captured 
 12. [Live Sandbox Self-Test, Red-Team Gauntlet & Skill A/B Ablation](journeys/12-sandbox-selftest-gauntlet-and-skill-ablation.md)
 13. [Always-On Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard](journeys/13-event-router-pr-subscriptions-and-mcp-guard.md)
 14. [Learning Lab, Evolution Proposals & Shared Context Pack](journeys/14-learning-lab-evolution-and-context-pack.md)
+15. [Continuous Asset Tagging, CycloneDX SBOM & Threat Watchtower](journeys/15-asset-tagging-sbom-and-threat-watchtower.md)
+16. [GitHub Skill Search, Pinned Goal Playbooks & Hardened Goal Verifier](journeys/16-github-skills-goal-playbooks-and-hardened-verifier.md)
+17. [Always-On Control Plane, LLM Quota Governor & 4-Criterion Upgrade Gate](journeys/17-always-on-control-plane-quota-governor-and-upgrade-gate.md)
 
 

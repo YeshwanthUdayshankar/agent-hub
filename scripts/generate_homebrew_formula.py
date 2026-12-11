@@ -18,8 +18,12 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = REPO_ROOT / "Formula" / "agent-hub.rb"
 
-# Verified PyPI v0.2.0 wheel fallback so formula generation also works offline.
+# Verified PyPI wheel fallbacks so formula generation also works offline.
 KNOWN_PYPI_WHEELS: dict[str, tuple[str, str]] = {
+    "0.3.0": (
+        "https://files.pythonhosted.org/packages/40/5a/7d3e2989b27587f3cdf81a8e8e4e947b6c25decbdb3f692e10fbe0a185df/agent_hub_local-0.3.0-py3-none-any.whl",
+        "ca0f94d4d5f41e19a8c88a0901f712e5dd4f41abee64854faf4ec106a99f4a4c",
+    ),
     "0.2.0": (
         "https://files.pythonhosted.org/packages/b8/a9/7bd00fea0bd2913d4e30ac401a213ca7f977bd785aeb88c655b70799f3b6/agent_hub_local-0.2.0-py3-none-any.whl",
         "155bf9619dd48bc1c132a07b340bf8107ecee7705afe9381bb55267bdb389c7d",

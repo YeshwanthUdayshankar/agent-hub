@@ -494,6 +494,15 @@ engines:
     await page.getByText("Assets in alpha-service").waitFor();
     await page.getByText("sec-audit").first().waitFor();
     await snap("03-repo-detail.png");
+    const tagsSbomBtn = page.getByRole("button", { name: /Tags & SBOM/i }).first();
+    if (await tagsSbomBtn.isVisible().catch(() => false)) {
+      await tagsSbomBtn.click();
+      await page.getByText(/Dependencies|Custom Tags|SBOM/i).first().waitFor({ timeout: 5000 }).catch(() => {});
+      await snap("26-tags-sbom-inventory.png");
+      await page.keyboard.press("Escape").catch(() => {});
+      const closeBtn = page.getByRole("button", { name: /^Close$/i }).first();
+      if (await closeBtn.isVisible().catch(() => false)) await closeBtn.click();
+    }
     await page.getByRole("button", { name: /Back to all repositories/i }).click();
     console.log("✓ Flow 2: Repositories grid and repo detail view verified");
 
@@ -1092,6 +1101,7 @@ engines:
     await page.getByText("acme/playwright-agent-skills").first().click();
     await page.getByText(/npx playwright test --project=chromium/i).first().waitFor({ timeout: 10000 });
     await page.getByText("skills/e2e-runner/SKILL.md").first().waitFor({ timeout: 10000 });
+    await snap("27-github-skill-search.png");
     await page.getByRole("button", { name: /Add Skill to Library/i }).click();
     await page.getByRole("heading", { name: "e2e-browser-runner" }).waitFor({ timeout: 10000 });
     await page.getByText(/Prefer getByRole over brittle CSS selectors/i).first().waitFor({ timeout: 10000 });
@@ -1116,6 +1126,7 @@ engines:
     await page.getByText(/1\. Apply fastapi-patterns Methodology/i).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Import from GitHub URL/i }).click();
     await page.getByPlaceholder(/https:\/\/github\.com\/github\/spec-kit/i).waitFor({ timeout: 10000 });
+    await snap("28-goal-playbooks-methodology.png");
     await page.getByRole("button", { name: /^Unpin Default$/i }).click();
     await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
@@ -1128,6 +1139,8 @@ engines:
     await page.getByRole("heading", { name: /Always-On Control Plane/i }).waitFor({ timeout: 10000 });
     await page.getByText(/LLM Quota & Exhaustion Governor/i).waitFor({ timeout: 10000 });
     await page.getByText(/Preserve LLM Quota Headroom/i).waitFor({ timeout: 10000 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap("29-control-plane-overview.png");
     // Existing built-in agents explicitly display Deterministic ($0) badge + rendered capability chips
     await page.getByText("Deterministic ($0)", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByText("quota_probe", { exact: true }).first().waitFor({ timeout: 10000 });
@@ -1145,6 +1158,7 @@ engines:
     await page.getByText("git_hygiene_check", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Run Now/i }).last().click();
     await page.getByText(/Worktree & Git Hygiene Sweeper:/i).waitFor({ timeout: 10000 });
+    await snap("29b-control-plane-agents.png");
     await page.getByRole("button", { name: /Propose Upgrade/i }).click();
     // First test that a policy-violating proposal is auto-rejected by the Reasoning Gate
     await page.getByPlaceholder(/Upgrade title/i).fill("Auto-push directly to main");
@@ -1159,9 +1173,11 @@ engines:
     await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
     await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByText(/RECOMMENDED/i).first().waitFor({ timeout: 10000 });
+    await snap("30-upgrade-reasoning-gate.png");
     // Verify it also surfaces natively as "App Upgrade" inside Attention Inbox with Approve Upgrade action
     await page.locator("aside").getByRole("button", { name: /^Attention Inbox/ }).click();
     await page.getByText(/App Upgrade Proposal: Add OpenRouter live credit gauge/i).waitFor({ timeout: 10000 });
+    await snap("31-attention-inbox-upgrade.png");
     await page.getByRole("button", { name: /Approve Upgrade/i }).first().click();
     await page.getByText(/Approved.*upgrade/i).waitFor({ timeout: 10000 });
     await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();

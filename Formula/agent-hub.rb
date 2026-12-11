@@ -1,9 +1,9 @@
 class AgentHub < Formula
   desc "Local-first, sandboxed goal runner and control plane for AI coding agents"
   homepage "https://github.com/YeshwanthUdayshankar/agent-hub"
-  url "https://files.pythonhosted.org/packages/b8/a9/7bd00fea0bd2913d4e30ac401a213ca7f977bd785aeb88c655b70799f3b6/agent_hub_local-0.2.0-py3-none-any.whl", using: :nounzip
-  version "0.2.0"
-  sha256 "155bf9619dd48bc1c132a07b340bf8107ecee7705afe9381bb55267bdb389c7d"
+  url "https://files.pythonhosted.org/packages/40/5a/7d3e2989b27587f3cdf81a8e8e4e947b6c25decbdb3f692e10fbe0a185df/agent_hub_local-0.3.0-py3-none-any.whl", using: :nounzip
+  version "0.3.0"
+  sha256 "ca0f94d4d5f41e19a8c88a0901f712e5dd4f41abee64854faf4ec106a99f4a4c"
   license "MIT"
 
   depends_on "python@3.12"

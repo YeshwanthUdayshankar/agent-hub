@@ -6,7 +6,7 @@ Each walkthrough below captures a complete end-to-end UI journey against a live 
 
 ---
 
-## All 14 Journeys
+## All 17 Journeys
 
 | # | Journey | What It Demonstrates | Screenshots |
 |---|---|---|---|
@@ -24,6 +24,9 @@ Each walkthrough below captures a complete end-to-end UI journey against a live 
 | **12** | [Live Sandbox Self-Test, Honey-Repo Red-Team Gauntlet & Skill A/B Ablation](12-sandbox-selftest-gauntlet-and-skill-ablation.md) | 1-click Live Sandbox Self-Test (3 real controls verified in ~0.2s), Active Honey-Repo Red-Team Gauntlet issuing Ed25519 Security Nutrition Labels, and empirical **Skill A/B Ablation** in A/B Arena | 2 |
 | **13** | [Always-On Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard](13-event-router-pr-subscriptions-and-mcp-guard.md) | Zero-tool Event Router filtering noise silently and issuing SHA-256 Mandate Tickets, Pass-Through PR Thread Subscriptions routing replies directly to owning workers, and Runtime MCP Tool-Poisoning Guard blocking mutated schemas before `tools/call` | 3 |
 | **14** | [Learning Lab, Evolution Proposals & Shared Context Pack](14-learning-lab-evolution-and-context-pack.md) | Scoped playbook memory CRUD/voting, deterministic Eval Suites, Skill drafting & diff/approve/Ed25519 Audit Bundle/rollback, `#/inbox` Evolution Proposals, Contextual Bandit tester, Gauntlet incident synthesis, Work Leases/Coverage & live Context Pack preview | E2E Verified |
+| **15** | [Continuous Asset Tagging, CycloneDX SBOM & Threat Watchtower](15-asset-tagging-sbom-and-threat-watchtower.md) | Zero-execution language/framework/PURL fingerprinting, Tags & SBOM Inventory Drawer, CycloneDX 1.5 JSON export, and Threat Watchtower CVE matching & remediation scans | 2 |
+| **16** | [GitHub Skill Search, Pinned Goal Playbooks & Hardened Goal Verifier](16-github-skills-goal-playbooks-and-hardened-verifier.md) | GitHub Skill & Agent Repo Search with live README/SKILL.md preview, pinned Goal Playbooks (`spec-kit`), per-intent delta-diff verification, and quota-enriched ModelPool strip | 4 |
+| **17** | [Always-On Control Plane, LLM Quota Governor & 4-Criterion Upgrade Gate](17-always-on-control-plane-quota-governor-and-upgrade-gate.md) | Grouped 4-section sidebar + live Quota pill, always-on Conductor & 25%/15% LLM Quota Governor, Spawnable Specialist Blueprints (`Run Now`), 4-criterion Upgrade Reasoning Gate & Native Attention Inbox App Upgrade approval | 5 |
 
 ---
 
@@ -40,4 +43,7 @@ node web/e2e/capture-security-and-goal-journeys.mjs
 
 # Journeys 11–13 (Super-Agent Levels 1, 2 & 3: Attention Inbox, Mandates, Self-Test, Event Router & MCP Guard)
 node web/e2e/capture-super-agent-journeys.mjs
+
+# Full v0.3.0 UI Screenshots (Overview, Library, Goals, Learning Lab, GitHub Search, Playbooks, Control Plane, Upgrade Gate & Attention Inbox)
+cd web && CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 ```
