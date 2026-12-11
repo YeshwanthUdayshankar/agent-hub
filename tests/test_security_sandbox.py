@@ -377,3 +377,134 @@ async def test_canary_trap_fifo_fallback_triggers_when_inotify_exhausted(tmp_pat
     finally:
         watcher.stop()
         watcher._libc.inotify_init1 = orig_init  # type: ignore[assignment]
+
+
+def test_scoped_dbus_keyring_exception_only_for_agy_in_safe_sandbox(tmp_path: Path) -> None:
+    """Scoped xdg-dbus-proxy socket is mounted ONLY for CLI_AUTH_DBUS_SERVICES CLIs (agy)
+    under safe_sandbox with cli_auth_passthrough=True — never for airgapped, passthrough=False,
+    or non-keyring CLIs like claude."""
+    from agent_hub.models import SecurityCapabilities
+    from agent_hub.runner.sandbox import CLI_AUTH_DBUS_SERVICES, build_sandbox_plan
+
+    assert CLI_AUTH_DBUS_SERVICES.get("agy") == ["org.freedesktop.secrets"]
+
+    ws = tmp_path / "ws"
+    art = tmp_path / "artifacts"
+    run_dir = tmp_path / "run"
+    ws.mkdir()
+    art.mkdir()
+    run_dir.mkdir()
+    fake_dbus = tmp_path / "dbus-auth.sock"
+    fake_dbus.write_text("", encoding="utf-8")
+
+    caps = SecurityCapabilities(
+        platform="linux",
+        bwrap_installed=True,
+        bwrap_works=True,
+        strace_installed=False,
+        strace_works=False,
+        recommended_backend="bwrap",
+    )
+
+    # 1. safe_sandbox + agy + cli_auth_passthrough=True -> mounts scoped D-Bus socket
+    plan_agy = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli="agy",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert plan_agy.env.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/tmp/agent-hub-dbus.sock"
+    assert "/tmp/agent-hub-dbus.sock" in plan_agy.wrapped_argv
+    assert any(m.path == "/tmp/agent-hub-dbus.sock" and m.role == "cli_auth" for m in plan_agy.mounts)
+    assert any("org.freedesktop.secrets" in n for n in plan_agy.notes)
+
+    # 2. airgapped + agy -> NEVER mounts D-Bus socket
+    plan_air = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="airgapped",
+        network_policy="none",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli="agy",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_air.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_air.wrapped_argv
+
+    # 3. safe_sandbox + claude (file auth CLI) -> NEVER mounts D-Bus socket
+    plan_claude = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli="claude",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_claude.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_claude.wrapped_argv
+
+    # 4. safe_sandbox + agy + cli_auth_passthrough=False -> NEVER mounts D-Bus socket
+    plan_no_pass = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli="agy",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_no_pass.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_no_pass.wrapped_argv
+

@@ -72,10 +72,13 @@ from agent_hub.runner.os_audit import OsAuditCollector, read_os_audit
 from agent_hub.runner.providers import resolve_brain
 from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, EgressAllowlistProxy
 from agent_hub.runner.sandbox import (
+    CLI_AUTH_DBUS_SERVICES,
     SandboxPlan,
     build_sandbox_plan,
     default_network_policy_for,
     detect_security_capabilities,
+    start_scoped_dbus_proxy,
+    stop_scoped_dbus_proxy,
 )
 from agent_hub.runner.stream_formatter import StreamOutputFormatter
 from agent_hub.runner.worktree import (
@@ -1071,6 +1074,8 @@ class RunOrchestrator:
         caps = detect_security_capabilities()
         audit_collector: OsAuditCollector | None = None
         proxy: EgressAllowlistProxy | None = None
+        dbus_proxy_proc: Any = None
+        dbus_proxy_sock: Path | None = None
         canary_watcher: CanaryTrapWatcher | None = None
         sandbox_plan: SandboxPlan | None = None
 
@@ -1121,6 +1126,22 @@ class RunOrchestrator:
                 if proxy is not None:
                     await proxy.start()
 
+                if (
+                    security_profile == "safe_sandbox"
+                    and cli_auth_passthrough
+                    and record.adapter == "coding-cli"
+                    and record.runner_cli in CLI_AUTH_DBUS_SERVICES
+                    and caps.bwrap_works
+                    and (sandbox_backend_override or "auto").strip().lower() in ("auto", "bwrap")
+                ):
+                    dbus_res = start_scoped_dbus_proxy(
+                        run_dir,
+                        services=CLI_AUTH_DBUS_SERVICES[record.runner_cli],
+                        host_dbus_address=env.get("DBUS_SESSION_BUS_ADDRESS"),
+                    )
+                    if dbus_res is not None:
+                        dbus_proxy_proc, dbus_proxy_sock = dbus_res
+
                 sandbox_plan = build_sandbox_plan(
                     argv=argv,
                     cwd=cwd,
@@ -1141,6 +1162,7 @@ class RunOrchestrator:
                     adapter=record.adapter,
                     exec_mode=active.exec_mode,
                     uds_proxy_path=proxy.unix_socket_path if proxy else None,
+                    dbus_proxy_path=dbus_proxy_sock,
                     tcp_proxy_port=proxy.listen_port if proxy else None,
                     container_image=self.config.sandbox_image,
                     sandbox_backend_override=sandbox_backend_override,
@@ -1385,6 +1407,7 @@ class RunOrchestrator:
                     pass
             if canary_watcher is not None:
                 canary_watcher.stop()
+            stop_scoped_dbus_proxy(dbus_proxy_proc, dbus_proxy_sock)
             if proxy is not None:
                 await proxy.stop()
 

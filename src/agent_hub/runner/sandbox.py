@@ -6,6 +6,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,116 @@ CLI_AUTH_PATHS: dict[str, list[tuple[str, str]]] = {
     "codex": [(".codex", "rw")],
     "opencode": [(".config/opencode", "rw"), (".local/share/opencode", "rw")],
 }
+
+# Scoped D-Bus secret-service exceptions for CLIs whose OAuth tokens live in the host OS
+# keyring (e.g. GNOME Keyring / KWallet via org.freedesktop.secrets).
+# NEVER mounts the unfiltered host session bus (which would expose org.freedesktop.systemd1);
+# instead spawns a per-run filtered `xdg-dbus-proxy --filter --talk=<service>` socket.
+CLI_AUTH_DBUS_SERVICES: dict[str, list[str]] = {
+    "agy": ["org.freedesktop.secrets"],
+}
+
+
+def resolve_host_dbus_address(env: dict[str, str] | None = None) -> str | None:
+    """Return the user's session D-Bus address on Linux if available, else None."""
+    if platform.system().lower() != "linux":
+        return None
+    addr = ((env or {}).get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS") or "").strip()
+    if addr:
+        return addr
+    try:
+        uid = os.getuid()
+    except AttributeError:
+        return None
+    default_bus = Path(f"/run/user/{uid}/bus")
+    if default_bus.exists():
+        return f"unix:path={default_bus}"
+    return None
+
+
+def can_proxy_cli_keyring_auth(cli_id: str | None, env: dict[str, str] | None = None) -> bool:
+    """Return True if a CLI in CLI_AUTH_DBUS_SERVICES can be authenticated inside safe_sandbox
+    via a filtered xdg-dbus-proxy socket."""
+    cid = (cli_id or "").strip().lower()
+    if cid not in CLI_AUTH_DBUS_SERVICES:
+        return False
+    if not shutil.which("xdg-dbus-proxy"):
+        return False
+    return resolve_host_dbus_address(env) is not None
+
+
+def start_scoped_dbus_proxy(
+    run_dir: Path,
+    *,
+    services: list[str],
+    host_dbus_address: str | None = None,
+) -> tuple[subprocess.Popen[bytes], Path] | None:
+    """Start a per-run filtered xdg-dbus-proxy allowing ONLY the listed D-Bus services."""
+    proxy_bin = shutil.which("xdg-dbus-proxy")
+    if not proxy_bin or not services:
+        return None
+    addr = (host_dbus_address or resolve_host_dbus_address() or "").strip()
+    if not addr:
+        return None
+    sock_dir = (run_dir / "proxy").resolve()
+    sock_dir.mkdir(parents=True, exist_ok=True)
+    sock_path = sock_dir / "dbus-auth.sock"
+    try:
+        sock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    cmd = [proxy_bin, addr, str(sock_path), "--filter"]
+    for svc in services:
+        if svc.strip():
+            cmd.append(f"--talk={svc.strip()}")
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if sock_path.exists():
+            return proc, sock_path
+        if proc.poll() is not None:
+            break
+        time.sleep(0.05)
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        sock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return None
+
+
+def stop_scoped_dbus_proxy(proc: subprocess.Popen[bytes] | None, sock_path: Path | None) -> None:
+    """Cleanly terminate a per-run xdg-dbus-proxy process and remove its socket file."""
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+        except Exception:
+            pass
+    if sock_path is not None:
+        try:
+            sock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 _CACHED_CAPS: SecurityCapabilities | None = None
 
@@ -684,6 +795,7 @@ def build_sandbox_plan(
     adapter: str,
     exec_mode: str,
     uds_proxy_path: Path | None = None,
+    dbus_proxy_path: Path | None = None,
     tcp_proxy_port: int | None = None,
     container_image: str | None = None,
     sandbox_backend_override: str | None = None,
@@ -1044,6 +1156,26 @@ def build_sandbox_plan(
                 f"Hard kernel network isolation (--unshare-net) active; traffic routed exclusively via allowlist proxy ({len(eff_allowlist)} allowed pattern(s))."
                 if eff_net == "allowlist"
                 else "Network routed via monitored proxy."
+            )
+
+        # Scoped D-Bus keyring auth passthrough (e.g. agy -> org.freedesktop.secrets ONLY via xdg-dbus-proxy)
+        if (
+            security_profile == "safe_sandbox"
+            and cli_auth_passthrough
+            and adapter == "coding-cli"
+            and runner_cli in CLI_AUTH_DBUS_SERVICES
+            and dbus_proxy_path is not None
+            and dbus_proxy_path.exists()
+        ):
+            sandbox_dbus_sock = "/tmp/agent-hub-dbus.sock"
+            bwrap_args.extend(["--bind", str(dbus_proxy_path), sandbox_dbus_sock])
+            child_env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={sandbox_dbus_sock}"
+            exposed.append({"key": "DBUS_SESSION_BUS_ADDRESS", "source": "cli_auth_dbus_proxy"})
+            mounts.append(SandboxMount(path=sandbox_dbus_sock, mode="rw", role="cli_auth"))
+            svcs = ", ".join(CLI_AUTH_DBUS_SERVICES[runner_cli])
+            notes.append(
+                f"Scoped D-Bus keyring auth proxy active for '{runner_cli}' via xdg-dbus-proxy "
+                f"(filtered strictly to {svcs}; host session bus remains isolated)."
             )
 
         bwrap_args.extend(["--chdir", str(cwd), "--"])

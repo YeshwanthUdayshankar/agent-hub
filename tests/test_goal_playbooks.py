@@ -317,9 +317,12 @@ def test_verifier_rejects_empty_noop_playbook_edit_step() -> None:
     assert st_ok == "verified"
 
 
-def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path) -> None:
-    """In strict sandboxes (safe_sandbox / airgapped), skip OS-keyring-only CLIs like agy
-    and pick a file-authenticated coding CLI (claude/gemini/codex) or direct model-api."""
+def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In safe_sandbox, allow agy when scoped xdg-dbus-proxy keyring auth is available;
+    skip it in airgapped or when no keyring proxy is available, preferring file-auth CLIs or model-api."""
+    import agent_hub.runner.goal_orchestrator as go_mod
     from agent_hub.runner.goal_orchestrator import (
         _cli_has_sandbox_auth,
         _looks_like_auth_failure,
@@ -329,6 +332,9 @@ def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path)
 
     fake_home = tmp_path / "home"
     fake_home.mkdir()
+
+    # Simulate host without xdg-dbus-proxy first
+    monkeypatch.setattr(go_mod, "can_proxy_cli_keyring_auth", lambda _cid, _env=None: False)
 
     # No credentials yet: none of the CLIs have sandbox file auth
     assert _cli_has_sandbox_auth("agy", {}, home=fake_home) is False
@@ -349,7 +355,6 @@ def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path)
     (fake_home / ".gemini" / "oauth_creds.json").write_text('{"access_token":"tok"}', encoding="utf-8")
     assert _cli_has_sandbox_auth("claude", {}, home=fake_home) is True
     assert _cli_has_sandbox_auth("gemini", {}, home=fake_home) is True
-    # agy still relies on host GNOME Keyring / D-Bus, not ~/.gemini/oauth_creds.json
     assert _cli_has_sandbox_auth("agy", {}, home=fake_home) is False
 
     b_api = ResolvedBrain(
@@ -386,7 +391,7 @@ def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path)
     assert pool.is_healthy("cli:claude") is True
     assert pool.is_healthy("cli:unknown") is False
 
-    # 1. safe_sandbox + edit step -> skips cli:agy, chooses cli:claude (file creds present)
+    # 1. Without xdg-dbus-proxy: safe_sandbox skips cli:agy, chooses cli:claude (file creds present)
     chosen = _select_worker_brain(
         pool,
         prefer_coding_cli=True,
@@ -396,6 +401,34 @@ def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path)
         home=fake_home,
     )
     assert chosen is not None and chosen.id == "cli:claude"
+
+    # 1b. WITH scoped xdg-dbus-proxy + agy config present: safe_sandbox ALLOWS cli:agy,
+    #     while airgapped still rejects it (zero host IPC in airgapped mode).
+    (fake_home / ".config" / "antigravity").mkdir(parents=True)
+    monkeypatch.setattr(go_mod, "can_proxy_cli_keyring_auth", lambda cid, _env=None: cid == "agy")
+    assert _cli_has_sandbox_auth("agy", {}, home=fake_home, security_profile="safe_sandbox") is True
+    assert _cli_has_sandbox_auth("agy", {}, home=fake_home, security_profile="airgapped") is False
+    chosen_agy = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="safe_sandbox",
+        explicit_brain_pool=False,
+        env={},
+        home=fake_home,
+    )
+    assert chosen_agy is not None and chosen_agy.id == "cli:agy"
+    chosen_airgapped = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="airgapped",
+        explicit_brain_pool=False,
+        env={},
+        home=fake_home,
+    )
+    assert chosen_airgapped is not None and chosen_airgapped.id == "cli:claude"
+
+    # Switch back to no xdg-dbus-proxy for fallback tests below
+    monkeypatch.setattr(go_mod, "can_proxy_cli_keyring_auth", lambda _cid, _env=None: False)
 
     # 2. If cli:claude enters cooldown (e.g. auth failure), fails over to cli:gemini
     pool.mark_failed("cli:claude", "Authentication failed inside sandbox")

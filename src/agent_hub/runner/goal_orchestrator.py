@@ -66,6 +66,7 @@ from agent_hub.runner.goal_planner import (
 from agent_hub.runner.mcp_client import call_mcp_tool
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import ModelPool, ResolvedBrain, resolve_brain_pool
+from agent_hub.runner.sandbox import can_proxy_cli_keyring_auth
 from agent_hub.runner.worktree import (
     apply_worktree_changes,
     create_worktree,
@@ -84,17 +85,25 @@ def _cli_has_sandbox_auth(
     env: dict[str, str],
     *,
     home: Path | None = None,
+    security_profile: str = "safe_sandbox",
 ) -> bool:
     """Return True if a coding CLI can authenticate inside a strict OS sandbox
-    (bwrap / Seatbelt) where host OS keyrings (GNOME Keyring/D-Bus, macOS Keychain)
-    are intentionally blocked.
+    (bwrap / Seatbelt).
 
     CLIs that store OAuth tokens in mounted credential files (or accept API keys
-    via env profiles) return True; OS-keyring-only CLIs such as ``agy`` return False
-    so strict sandboxes avoid interactive OAuth prompts and 60s auth timeouts.
+    via env profiles) return True; OS-keyring CLIs in CLI_AUTH_DBUS_SERVICES (such as
+    ``agy``) return True under ``safe_sandbox`` when a filtered ``xdg-dbus-proxy``
+    exception can safely expose ``org.freedesktop.secrets`` (never under ``airgapped``).
     """
     cid = (cli_id or "").strip().lower()
     base_home = (home or Path.home()).resolve()
+    if cid == "agy":
+        if security_profile != "safe_sandbox":
+            return False
+        has_agy_state = (base_home / ".config" / "antigravity").is_dir() or (
+            base_home / ".gemini" / "antigravity-cli"
+        ).is_dir()
+        return has_agy_state and can_proxy_cli_keyring_auth("agy", env)
     if cid == "claude":
         return (base_home / ".claude" / ".credentials.json").is_file() or bool(
             env.get("ANTHROPIC_API_KEY")
@@ -117,7 +126,6 @@ def _cli_has_sandbox_auth(
                 "OPENROUTER_API_KEY",
             )
         )
-    # agy (Antigravity CLI) and unknown CLIs rely on host OS keyrings/D-Bus.
     return False
 
 
@@ -136,7 +144,9 @@ def _select_worker_brain(
         for cand in pool.brains:
             if cand.kind != "coding-cli" or not pool.is_healthy(cand.id):
                 continue
-            if in_strict_sandbox and not _cli_has_sandbox_auth(cand.coding_cli_id, env, home=home):
+            if in_strict_sandbox and not _cli_has_sandbox_auth(
+                cand.coding_cli_id, env, home=home, security_profile=security_profile
+            ):
                 continue
             return cand
 
@@ -146,13 +156,15 @@ def _select_worker_brain(
             return cand
 
     # If only coding CLIs are healthy in a strict sandbox (auto mode), pick one with
-    # file/env credentials before falling back to OS-keyring-only CLIs.
+    # verified sandbox auth before falling back to unauthenticated CLIs.
     if in_strict_sandbox and not explicit_brain_pool:
         for cand in pool.brains:
             if (
                 cand.kind == "coding-cli"
                 and pool.is_healthy(cand.id)
-                and _cli_has_sandbox_auth(cand.coding_cli_id, env, home=home)
+                and _cli_has_sandbox_auth(
+                    cand.coding_cli_id, env, home=home, security_profile=security_profile
+                )
             ):
                 return cand
 
