@@ -1141,8 +1141,12 @@ engines:
     await page.getByText(/Preserve LLM Quota Headroom/i).waitFor({ timeout: 10000 });
     await page.evaluate(() => window.scrollTo(0, 0));
     await snap("29-control-plane-overview.png");
-    // Existing built-in agents explicitly display Deterministic ($0) badge + rendered capability chips
+    // Existing built-in agents explicitly display Deterministic ($0) badge, capability chips & L0-L3 Permission Tiers
     await page.getByText("Deterministic ($0)", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("L3 Delegator", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("L2 Sandboxed", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("L1 Advisor", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("L0 Observer", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByText("quota_probe", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Run Heartbeat Now/i }).click();
     await page.getByText(/Heartbeat #\d+ completed/i).waitFor({ timeout: 10000 });
@@ -1151,6 +1155,7 @@ engines:
     await page.getByRole("button", { name: /Save Core Goal/i }).click();
     await page.getByText("Audit dependency CVEs nightly", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Spawn Agent/i }).click();
+    await page.getByText(/Deterministic Permission Boundary/i).waitFor({ timeout: 10000 });
     // Use 1-click Specialist Blueprint and verify live Run Now execution
     await page.getByRole("button", { name: /Worktree & Git Hygiene Sweeper/i }).click();
     await page.getByRole("button", { name: /Register Agent/i }).click();

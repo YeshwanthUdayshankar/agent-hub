@@ -1727,6 +1727,61 @@ export interface ControlPlaneGoalRecord {
   updated_at: string;
 }
 
+export type ControlPlanePermissionTier =
+  | "L0_observer"
+  | "L1_advisor"
+  | "L2_sandboxed_executor"
+  | "L3_delegator";
+
+export interface AgentPermissionPolicy {
+  tier: ControlPlanePermissionTier;
+  allowed_actions: string[];
+  allowed_probes: string[];
+  allowed_asset_ids: string[];
+  allowed_repo_ids: string[];
+  allow_edits: boolean;
+  allowed_write_globs: string[];
+  denied_write_globs: string[];
+  security_profile: SecurityProfile;
+  allowed_domains: string[];
+  allow_llm_calls: boolean;
+  allow_goal_launch: boolean;
+  allow_spawn_agents: boolean;
+  max_runs_per_day: number;
+  max_tokens_per_day: number;
+  max_cost_usd_per_day: number;
+  max_duration_seconds: number;
+  policy_hash: string;
+}
+
+export interface ControlPlanePermissionTierSpec {
+  tier: ControlPlanePermissionTier;
+  short_label: string;
+  title: string;
+  summary: string;
+  allowed_actions: string[];
+  allow_edits: boolean;
+  allow_llm_calls: boolean;
+  allow_goal_launch: boolean;
+  allow_spawn_agents: boolean;
+  security_profile: SecurityProfile;
+  max_runs_per_day: number;
+  max_tokens_per_day: number;
+  max_cost_usd_per_day: number;
+  max_duration_seconds: number;
+}
+
+export interface PermissionDecision {
+  allowed: boolean;
+  agent_id: string;
+  action: string;
+  rule_id: string;
+  reason: string;
+  effective_tier: ControlPlanePermissionTier;
+  policy_hash: string;
+  requires_human_approval: boolean;
+}
+
 export interface ControlPlaneAgentRecord {
   id: string;
   name: string;
@@ -1742,6 +1797,7 @@ export interface ControlPlaneAgentRecord {
   capabilities: string[];
   bound_asset_ids: string[];
   target_repo_ids: string[];
+  permission_policy?: AgentPermissionPolicy;
   is_builtin: boolean;
   last_run_at: string | null;
   last_summary: string;
@@ -1768,6 +1824,7 @@ export interface ControlPlaneBlueprintInfo {
   trigger_mode: ControlPlaneTriggerMode;
   interval_minutes: number;
   autonomy_level: ControlPlaneAutonomyLevel;
+  permission_tier?: ControlPlanePermissionTier;
   capabilities: string[];
 }
 
@@ -1776,6 +1833,17 @@ export interface ControlPlaneCatalogResponse {
   probes: ControlPlaneProbeInfo[];
   library_assets: { id: string; name: string; kind: string; description: string }[];
   repos: { id: string; name: string }[];
+  permission_tiers?: ControlPlanePermissionTierSpec[];
+  human_only_actions?: { action: string; reason: string }[];
+  permission_ceiling?: {
+    max_agent_tier: ControlPlanePermissionTier;
+    allow_agent_goal_launch: boolean;
+    allow_agent_spawning: boolean;
+    require_human_approval_for_upgrades: boolean;
+    forbid_unrestricted_control_plane: boolean;
+    global_denied_write_globs: string[];
+    global_allowed_domains: string[];
+  };
 }
 
 export interface ControlPlaneQuotaPolicyRecord {
@@ -1812,7 +1880,8 @@ export interface ControlPlaneActionRecord {
     | "upgrade_proposal"
     | "agent_spawn"
     | "llm_reasoning"
-    | "health_check";
+    | "health_check"
+    | "permission_denied";
   severity: "info" | "warning" | "high";
   title: string;
   detail: string;
@@ -1887,6 +1956,8 @@ export interface ControlPlaneOverviewResponse {
     pending_upgrades: number;
     deferred_upgrades?: number;
     rejected_upgrades?: number;
+    permission_denials?: number;
+    max_agent_tier_ceiling?: ControlPlanePermissionTier;
     lowest_remaining_pct: number;
   };
 }

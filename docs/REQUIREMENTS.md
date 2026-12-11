@@ -398,20 +398,21 @@ agent-hub/
 ├── src/agent_hub/
 │   ├── cli.py                      # `agent-hub serve`, `scan`, `doctor`, `mcp`, `service`
 │   ├── config.py                   # Roots, ignore globs, ports, Langfuse URL, config loading
-│   ├── db.py                       # SQLite migrations (v6, 27 tables) & repository layer
+│   ├── db.py                       # SQLite migrations (v10, 33 tables) & repository layer
 │   ├── scanner.py                  # Repo, SKILL.md, subagent, instruction, and manifest detectors
 │   ├── linker.py                   # Symlink, Copy/Pin, drift detection, New Repo bootstrapper
 │   ├── github_skills.py            # GitHub search, preview, Trust Scorecard, import & hardened clone
 │   ├── server.py                   # FastAPI app factory, core routes, WS buses & static SPA mount
-│   ├── routers/                    # 9 APIRouter modules (automation, github_skills, goals, inventory, learning, mcp, pro, security_lab, super_agent)
+│   ├── control_plane/              # Always-On Conductor, Deterministic Permission PEP (L0-L4), LLM Quota Governor, Probes & Upgrade Gate
+│   ├── routers/                    # 10 APIRouter modules (automation, control_plane, github_skills, goals, inventory, learning, mcp, pro, security_lab, super_agent)
 │   ├── runner/                     # Orchestrator, Goal Planner/Orchestrator, Adapters, 4-Tier Sandbox, Worktrees, PTY, Redactor
 │   ├── learning/                   # 5-Phase Self-Learning Engine (Poison Guard, Memory, Context Pack, Eval, Evolver, Bandit, Synthesizer, Hardener)
 │   └── builtin_tools/              # Built-in web_search_agent & mcp_skill_auditor
 ├── web/                            # React 18 + Vite + TypeScript + Tailwind + xterm.js SPA
 │   ├── package.json
-│   ├── e2e/                        # Playwright E2E suite (24 flows) & screenshot/demo scripts
+│   ├── e2e/                        # Playwright E2E suite (26 flows) & screenshot/demo scripts
 │   └── src/
-└── tests/                          # Pytest behavioral, sandbox, security-lab, learning, GitHub skills & packaging suites
+└── tests/                          # Pytest behavioral, sandbox, security-lab, control-plane, learning, GitHub skills & packaging suites
 ```
 
 ---
@@ -436,3 +437,8 @@ agent-hub/
 - [x] **Bidirectional MCP Consumer & Producer** (connects to external stdio/HTTP MCP servers with SHA-256 Rug-Pull Guard, and exposes 19 tools + 3 resources via `POST /api/mcp` & `agent-hub mcp`).
 - [x] **Multi-Step Autonomous Goal Orchestrator** (ARTEX Strategist Planner, human approval gates, isolated worktree Workers, deterministic Verifier, checkpoints & Phase continuation).
 - [x] **Package & Release Polish**: single-wheel PyPI/Docker/Homebrew release bundling pre-built frontend assets (`uvx agent-hub-local serve`).
+
+### Phase 4 — Always-On Control Plane, Deterministic Permission Boundaries & Goal Playbooks (`v0.3.0+` Delivered)
+- [x] **Always-On Control Plane & LLM Quota Governor**: Hybrid `$0`-first Conductor monitoring live CLI/API quotas (soft-reroute at 25%, hard-reserve at 15%), coding-CLI-aware edit failover, expandable Core Goals, Spawnable Specialist Agents (5 blueprints, 7 `$0` probes), and 4-Criterion Upgrade Reasoning Gate with Attention Inbox integration.
+- [x] **Deterministic Control Plane Permission Boundaries (`L0`–`L4`)**: Deny-by-default permission envelopes (`L0_observer`, `L1_advisor`, `L2_sandboxed_executor`, `L3_delegator`) with canonical SHA-256 `policy_hash`, immutable `L4` Human-Only HITL floor (`push_main`, `create_release_tag`, `sign_license`, `send_external_email`, `disable_sandbox`, `edit_own_permissions`, `approve_own_upgrade`, `modify_org_policy`), monotonic delegation attenuation (`child <= parent`), filesystem `policy.yaml` `control_plane` ceiling, fail-closed PEP (`permissions.py`), and automatic compilation into kernel-enforced SHA-256 `ExecutionMandate` objects.
+- [x] **Goal Playbooks & Hardened Verifier**: Pinned default methodologies (e.g., `github/spec-kit`), per-intent worktree delta-diff verification, `max_steps` / `ask_user` rejection, quota-enriched ModelPool UI, and target-repo/tmp strace alert noise elimination.

@@ -25,11 +25,14 @@ Agent Hub v0.3.0 organizes all 14 views into 4 focused sidebar groups—**Operat
 
 ---
 
-## 3. Expandable Core Goals & Spawnable Specialist Agents (`Run Now`)
+## 3. Deterministic Permission Boundaries (`L0`–`L4`), Core Goals & Spawnable Specialist Agents (`Run Now`)
 
 1. Add standing organizational objectives under **Core Goals** (e.g., `Audit dependency CVEs nightly`) with priority levels (`P10`–`P50`).
-2. Inspect every Specialist Agent card to see its explicit execution mode (**`Deterministic ($0)`**, **`Hybrid ($0 → LLM)`**, or **`LLM-Driven`**), capability chips (`quota_probe`, `failure_cluster_scan`, `git_hygiene_check`), bound Library assets, and last run outcome.
-3. Click **Spawn Agent** and choose from **5 one-click Specialist Blueprints** wired to **7 built-in `$0` deterministic probes** (such as *Worktree & Git Hygiene Sweeper*), click **Register Agent**, and click **Run Now** to execute the probe immediately.
+2. Inspect every Specialist Agent card to see its **Permission Tier badge** (**`L0 Observer`**, **`L1 Advisor`**, **`L2 Sandboxed`**, or **`L3 Delegator`**), its **Boundary Strip** (`Read-Only` vs `Worktree Edits`, sandbox profile, daily run/token cap, and SHA-256 `pol:<hash>`), its execution mode (**`Deterministic ($0)`**, **`Hybrid ($0 → LLM)`**, or **`LLM-Driven`**), and its capability chips (`quota_probe`, `failure_cluster_scan`, `git_hygiene_check`).
+   - Built-in least-privilege defaults: `Health & Failure Sentinel` (`L0 Observer`), `LLM Quota Governor` (`L1 Advisor`), `App Upgrade Agent` (`L2 Sandboxed`), `Main Orchestrator` (`L3 Delegator`).
+   - All tiers are capped by `~/.config/agent-hub/policy.yaml` (`control_plane.max_agent_tier`), enforce monotonic delegation attenuation (`child <= parent`), compile into kernel-enforced SHA-256 `ExecutionMandate` objects when launching Goals, and permanently deny all **L4 Human-Only HITL actions** (`push_main`, `create_release_tag`, `sign_license`, `send_external_email`, `disable_sandbox`, `edit_own_permissions`, `approve_own_upgrade`, `modify_org_policy`).
+3. Click **Spawn Agent** to open the builder (including the **Deterministic Permission Boundary** selector, daily run/token caps, allowed egress domains, and extra denied write globs), choose from **5 one-click Specialist Blueprints** wired to **7 built-in `$0` deterministic probes** (such as *Worktree & Git Hygiene Sweeper* at `L0 Observer`), click **Register Agent**, and click **Run Now** to execute the probe immediately.
+4. Dry-run any agent's permission gate via `POST /api/control-plane/agents/{id}/permissions/check` to inspect the exact `PermissionDecision` and compiled `ExecutionMandate`.
 
 ![Control Plane Core Goals & Spawned Specialist Agent](../screenshots/29b-control-plane-agents.png)
 
