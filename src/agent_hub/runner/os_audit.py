@@ -14,6 +14,7 @@ SYSTEM_NOISE_PREFIXES: tuple[str, ...] = (
     "/lib/",
     "/lib64/",
     "/usr/lib/",
+    "/usr/libexec/",
     "/usr/share/",
     "/usr/include/",
     "/proc/",
@@ -150,6 +151,8 @@ class OsAuditCollector:
                 p = Path(raw_path)
         s = str(p)
         if p == self.work_dir or self.work_dir in p.parents:
+            return "worktree", False
+        if self.target_path is not None and (p == self.target_path or self.target_path in p.parents):
             return "worktree", False
         if self.worktree_dir is not None and (p == self.worktree_dir or self.worktree_dir in p.parents):
             return "worktree", False
@@ -401,7 +404,11 @@ class OsAuditCollector:
             scope, is_sys_noise = self._classify_path_scope(fpath)
             is_delete = syscall.startswith("unlink")
             cat = "blocked" if is_blocked else ("file_delete" if is_delete else ("permission" if "chmod" in syscall else "file_write"))
-            sev = "high" if (is_blocked or scope == "outside_workspace") else ("warning" if "chmod" in syscall else "info")
+            sev = (
+                "high"
+                if (is_blocked or scope == "outside_workspace")
+                else ("warning" if ("chmod" in syscall and scope not in ("tmp", "artifact")) else "info")
+            )
             alert_reason = (
                 f"Blocked {syscall} on '{fpath}' ({err_code})"
                 if is_blocked

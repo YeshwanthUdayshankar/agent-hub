@@ -571,3 +571,47 @@ def test_scoped_dbus_keyring_exception_applies_to_all_llm_calls_in_safe_sandbox(
     assert "DBUS_SESSION_BUS_ADDRESS" not in plan_no_pass.env
     assert "/tmp/agent-hub-dbus.sock" not in plan_no_pass.wrapped_argv
 
+
+def test_os_audit_target_repo_reads_and_tmp_chmod_are_not_false_alerts(tmp_path: Path) -> None:
+    """When a CLI engine runs from its own work_dir against a separate target_path repo,
+    reads inside target_path, chmods inside /tmp or artifact_dir, and /usr/libexec reads
+    must not trigger false security alerts—while real outside reads, target chmods, and
+    sensitive path probes still raise alerts."""
+    engine_dir = tmp_path / "engines" / "vulnbox"
+    target_repo = tmp_path / "repos" / "name-that-llm"
+    art_dir = tmp_path / "artifacts"
+    engine_dir.mkdir(parents=True)
+    target_repo.mkdir(parents=True)
+    art_dir.mkdir(parents=True)
+    (target_repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
+
+    collector = OsAuditCollector(
+        audit_path=tmp_path / "os_audit.jsonl",
+        summary_path=tmp_path / "os_audit_summary.json",
+        work_dir=engine_dir,
+        target_path=target_repo,
+        artifact_dir=art_dir,
+        extra_ro_dirs=[],
+        redactor=SecretRedactor([]),
+    )
+
+    # Benign operations that previously caused 11k+ false alerts
+    collector.ingest_strace_line(f'1001 openat(AT_FDCWD, "{target_repo}/app.py", O_RDONLY) = 3')
+    collector.ingest_strace_line('1001 chmod("/tmp/vulnbox-ws-abc/app.py", 0644) = 0')
+    collector.ingest_strace_line(f'1001 chmod("{art_dir}/report.md", 0644) = 0')
+    collector.ingest_strace_line('1001 openat(AT_FDCWD, "/usr/libexec/docker/cli-plugins/docker-trust", O_RDONLY) = 4')
+
+    summary_clean = collector.build_summary()
+    assert summary_clean.alerts_total == 0
+    assert summary_clean.files_read_workspace == 1
+    assert summary_clean.files_read_outside == 0
+
+    # Real suspicious/outside operations must still trigger alerts
+    collector.ingest_strace_line(f'1001 chmod("{target_repo}/app.py", 0777) = 0')
+    collector.ingest_strace_line('1001 openat(AT_FDCWD, "/home/alice/.ssh/id_rsa", O_RDONLY) = -1 EACCES (Permission denied)')
+
+    summary_after = collector.build_summary()
+    assert summary_after.alerts_total == 2
+    assert summary_after.blocked_total == 1
+
+

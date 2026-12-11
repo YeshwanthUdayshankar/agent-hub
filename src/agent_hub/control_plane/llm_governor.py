@@ -361,6 +361,7 @@ class LLMGovernor:
         priority: str = "background",
         allow_reroute: bool = True,
         record_action: bool = False,
+        prefer_coding_cli: bool = False,
     ) -> ControlPlaneQuotaDecision:
         """Evaluate pre-flight quota admission for an LLM call.
 
@@ -397,7 +398,22 @@ class LLMGovernor:
         def _alt_score(bid: str) -> tuple[int, float]:
             p = by_id.get(bid)
             if p is None:
-                return (1, 100.0)
+                if prefer_coding_cli and bid.startswith("cli:"):
+                    return (0, -100.0)
+                return (1, -100.0)
+            if prefer_coding_cli:
+                # For heavy coding/edit steps, prefer another healthy coding CLI over a small
+                # unlimited local model; spill over to local models only when no CLI is healthy.
+                if bid.startswith("cli:") and p.state == "healthy":
+                    return (0, -float(p.effective_remaining_pct))
+                rank_map = {
+                    "unlimited": 1,
+                    "healthy": 2,
+                    "soft_reroute": 3,
+                    "cooldown": 4,
+                    "hard_reserved": 5,
+                }
+                return (rank_map.get(p.state, 3), -float(p.effective_remaining_pct))
             rank_map = {"unlimited": 0, "healthy": 1, "soft_reroute": 2, "cooldown": 3, "hard_reserved": 4}
             return (rank_map.get(p.state, 2), -float(p.effective_remaining_pct))
 

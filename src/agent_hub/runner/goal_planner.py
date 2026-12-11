@@ -1529,6 +1529,52 @@ def _is_readonly_scanner_findings_exit(
     )
 
 
+_DOC_ONLY_SUFFIXES = (".md", ".mdx", ".txt", ".rst")
+_DOC_ONLY_PREFIXES = (".specify/", "docs/", "doc/")
+_IMPLEMENT_STEP_MARKERS = (
+    "implement",
+    "unit test",
+    "add test",
+    "write test",
+    "fix ",
+    "refactor",
+)
+_DOC_ONLY_STEP_MARKERS = (
+    "constitution",
+    "functional spec",
+    "specification",
+    "implementation plan",
+    "technical plan",
+    "break down",
+    "actionable tasks",
+    "documentation",
+    "readme",
+)
+
+
+def _is_doc_only_path(relpath: str) -> bool:
+    norm = relpath.replace("\\", "/").lstrip("./").lower()
+    if any(norm.startswith(pref) for pref in _DOC_ONLY_PREFIXES):
+        return True
+    return norm.endswith(_DOC_ONLY_SUFFIXES)
+
+
+def _is_code_implementation_intent(intent: GoalIntentRecord) -> bool:
+    """Return True when an edit-enabled intent is expected to produce code/test changes, not only docs."""
+    if not intent.allow_edits:
+        return False
+    anchor_low = (intent.anchor or "").lower()
+    if anchor_low.endswith(":implement") or ":implement:" in anchor_low:
+        return True
+    title_low = (intent.title or "").lower()
+    if any(m in title_low for m in _DOC_ONLY_STEP_MARKERS):
+        return False
+    if any(m in title_low for m in _IMPLEMENT_STEP_MARKERS):
+        return True
+    crit_low = " ".join(intent.acceptance_criteria).lower()
+    return ("unit test" in crit_low or "pytest" in crit_low) and "implement" in crit_low
+
+
 def verify_intent_outcome(
     *,
     intent: GoalIntentRecord,
@@ -1538,12 +1584,15 @@ def verify_intent_outcome(
     diff_files: list[str],
     facts: list[GoalFactRecord],
     summary_line: str,
+    delta_diff_files: list[str] | None = None,
+    paused_for_input: bool = False,
+    log_tail: str = "",
 ) -> tuple[str, str]:
     """Deterministic Verifier pass checking Worker outputs against step acceptance_criteria.
     Returns (verification_status, verification_notes).
     """
     if run_status != "succeeded":
-        combined_probe = " ".join([summary_line, *(f.title + " " + f.detail for f in facts)])
+        combined_probe = " ".join([summary_line, log_tail, *(f.title + " " + f.detail for f in facts)])
         if _is_readonly_scanner_findings_exit(
             intent=intent,
             run_status=run_status,
@@ -1557,14 +1606,41 @@ def verify_intent_outcome(
             )
         return "failed", f"Worker exited with status={run_status} (exit_code={exit_code})."
 
-    criteria = [c.strip() for c in intent.acceptance_criteria if c.strip()]
-    if not criteria:
-        return "verified", f"Worker succeeded (exit={exit_code}); {len(facts)} fact(s) distilled."
+    # Prefer per-intent delta diffs when provided so stale cumulative worktree changes
+    # from earlier playbook stages can never mask a no-op downstream step.
+    effective_diffs = list(delta_diff_files) if delta_diff_files is not None else list(diff_files)
 
     combined_text = " ".join(
-        [summary_line, *(f.title + " " + f.detail for f in facts)]
+        [summary_line, log_tail, *(f.title + " " + f.detail for f in facts)]
     ).lower()
     failures: list[str] = []
+
+    hit_step_limit = "reached maximum step limit" in combined_text
+    hit_ask_user = bool(paused_for_input) or "paused for user input" in combined_text
+
+    if hit_ask_user and not effective_diffs and not artifacts:
+        failures.append(
+            "Worker paused for user input (ask_user) instead of completing autonomously."
+        )
+
+    if hit_step_limit:
+        if intent.allow_edits:
+            if not effective_diffs and not artifacts:
+                failures.append(
+                    "Worker reached maximum step limit without producing any file changes or artifacts."
+                )
+            elif _is_code_implementation_intent(intent) and all(
+                _is_doc_only_path(p) for p in effective_diffs
+            ):
+                failures.append(
+                    "Worker reached maximum step limit without modifying any code or test files."
+                )
+        elif not artifacts:
+            failures.append(
+                "Worker reached maximum step limit without completing step or generating report artifacts."
+            )
+
+    criteria = [c.strip() for c in intent.acceptance_criteria if c.strip()]
     expects_file_output = False
     for crit in criteria:
         cl = crit.lower()
@@ -1582,20 +1658,37 @@ def verify_intent_outcome(
             )
         ) and intent.allow_edits:
             expects_file_output = True
-            if not diff_files and not artifacts:
-                failures.append(f"Criterion '{crit}' expected file changes/artifacts, but none were produced.")
+            if not effective_diffs and not artifacts:
+                failures.append(
+                    f"Criterion '{crit}' expected file changes/artifacts, but none were produced in this step."
+                )
         if any(kw in cl for kw in ("zero errors", "0 errors", "all tests pass", "pytest pass")):
             if "assertionerror" in combined_text or "traceback (most recent call last)" in combined_text:
                 failures.append(f"Criterion '{crit}' failed: output contains test/runtime failure trace.")
 
-    if intent.allow_edits and not diff_files and not artifacts:
+    if intent.allow_edits and not effective_diffs and not artifacts:
         if intent.anchor.startswith("playbook:") and not expects_file_output:
             failures.append(
                 f"Edit-enabled playbook step '{intent.title}' produced 0 file changes and 0 artifacts."
             )
-        elif "reached maximum step limit" in combined_text:
-            failures.append("Worker hit maximum step limit without producing any file changes or artifacts.")
+    elif (
+        _is_code_implementation_intent(intent)
+        and effective_diffs
+        and all(_is_doc_only_path(p) for p in effective_diffs)
+        and not artifacts
+    ):
+        failures.append(
+            f"Implementation step '{intent.title}' only modified documentation/spec files "
+            f"({', '.join(effective_diffs[:4])}), with 0 code or test file changes."
+        )
 
     if failures:
         return "failed", " | ".join(failures)[:600]
-    return "verified", f"Passed {len(criteria)} acceptance check(s); {len(facts)} fact(s), {len(diff_files)} diff file(s), {len(artifacts)} artifact(s)."
+    if not criteria:
+        return "verified", f"Worker succeeded (exit={exit_code}); {len(facts)} fact(s) distilled."
+    diff_label = "delta diff file(s)" if delta_diff_files is not None else "diff file(s)"
+    return (
+        "verified",
+        f"Passed {len(criteria)} acceptance check(s); {len(facts)} fact(s), "
+        f"{len(effective_diffs)} {diff_label}, {len(artifacts)} artifact(s).",
+    )

@@ -196,6 +196,33 @@ def _looks_like_auth_failure(text: str) -> bool:
     return any(tok in low for tok in _AUTH_FAILURE_MARKERS)
 
 
+def _snapshot_worktree_state(wt_path: Path | None, branch: str | None) -> dict[str, str]:
+    """Capture per-file SHA-256 fingerprints for currently dirty files in a shared campaign worktree.
+
+    Comparing pre-run and post-run snapshots lets the Goal Verifier isolate the exact
+    per-intent delta diff files so stale changes from earlier stages never mask a no-op step.
+    """
+    if wt_path is None or not wt_path.is_dir():
+        return {}
+    try:
+        dinfo = get_worktree_diff("snap", wt_path, branch)
+    except Exception:
+        return {}
+    state: dict[str, str] = {}
+    for rel in dinfo.files:
+        fp = (wt_path / rel).resolve()
+        try:
+            if fp.is_file():
+                state[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+            elif fp.is_symlink():
+                state[rel] = f"symlink:{fp.readlink()}"
+            else:
+                state[rel] = "__deleted__"
+        except OSError:
+            state[rel] = "__unreadable__"
+    return state
+
+
 @dataclass
 class _ActiveCampaign:
     campaign_id: str
@@ -425,6 +452,30 @@ class GoalOrchestrator:
                     pass
         return diffs
 
+    async def _enrich_pool_status_with_quotas(
+        self, pool_status: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Annotate ModelPool snapshot items with live Control Plane LLM Quota Governor state."""
+        if not pool_status:
+            return pool_status
+        try:
+            policies = await self.db.list_control_plane_quotas()
+        except Exception:
+            return pool_status
+        if not policies:
+            return pool_status
+        by_id = {p.brain_id: p for p in policies}
+        enriched: list[dict[str, Any]] = []
+        for item in pool_status:
+            row = dict(item)
+            pol = by_id.get(str(row.get("id") or ""))
+            if pol is not None:
+                row["quota_state"] = pol.state
+                row["effective_remaining_pct"] = round(float(pol.effective_remaining_pct), 1)
+                row["live_window_label"] = pol.live_window_label
+            enriched.append(row)
+        return enriched
+
     async def _build_state_bundle(self, campaign_id: str) -> tuple[dict[str, Any], str]:
         campaign = await self.db.get_goal(campaign_id)
         if campaign is None:
@@ -439,6 +490,7 @@ class GoalOrchestrator:
         else:
             pool, _ = await self._build_pool_for_campaign(campaign)
             pool_status = pool.status_snapshot()
+        pool_status = await self._enrich_pool_status_with_quotas(pool_status)
         diffs = self._compute_worktree_diffs(campaign)
         saved_at = utc_now_iso()
         plan_md = render_execution_plan_markdown(campaign, intents, facts, diffs, install_requests)
@@ -1150,13 +1202,16 @@ class GoalOrchestrator:
                     valid_repo_ids.append(r.id)
                     break
 
-        # Resolve active Goal Playbook (explicit override -> workspace/repo default -> none)
+        # Resolve active Goal Playbook (explicit override -> workspace/repo default -> none).
+        # Treat playbook_id="none"/"off" (or blank) as an explicit opt-out of the default playbook.
         active_playbook = None
-        if req.playbook_id:
-            active_playbook = await self.db.get_goal_playbook(req.playbook_id)
+        raw_pb_id = (req.playbook_id or "").strip()
+        explicit_pb_opt_out = raw_pb_id.lower() in ("none", "off", "disabled")
+        if raw_pb_id and not explicit_pb_opt_out:
+            active_playbook = await self.db.get_goal_playbook(raw_pb_id)
             if active_playbook is None:
-                raise FileNotFoundError(f"Goal playbook not found: {req.playbook_id}")
-        elif req.use_default_playbook:
+                raise FileNotFoundError(f"Goal playbook not found: {raw_pb_id}")
+        elif req.use_default_playbook and not explicit_pb_opt_out:
             active_playbook = await self.db.get_default_goal_playbook(valid_repo_ids)
 
         merged_pinned: list[str] = []
@@ -2254,12 +2309,28 @@ class GoalOrchestrator:
         # Consult Always-On Control Plane LLM Quota Governor before dispatching worker call
         if primary_brain is not None and self.llm_governor is not None:
             try:
+                in_strict_sb = campaign.security_profile in ("safe_sandbox", "airgapped")
+                cand_ids: list[str] = []
+                for b in act.pool.brains:
+                    if not act.pool.is_healthy(b.id):
+                        continue
+                    if (
+                        b.kind == "coding-cli"
+                        and in_strict_sb
+                        and not campaign.brain_pool
+                        and not _cli_has_sandbox_auth(
+                            b.coding_cli_id, worker_env, security_profile=campaign.security_profile
+                        )
+                    ):
+                        continue
+                    cand_ids.append(b.id)
                 admit = await self.llm_governor.admit_brain_call(
                     requested_brain_id=primary_brain.id,
-                    candidate_brain_ids=[b.id for b in act.pool.brains if act.pool.is_healthy(b.id)],
+                    candidate_brain_ids=cand_ids,
                     priority="background",
                     allow_reroute=not bool(campaign.brain_pool),
                     record_action=True,
+                    prefer_coding_cli=prefer_coding_cli,
                 )
                 if not admit.allowed:
                     await self._emit_event(
@@ -2441,6 +2512,11 @@ class GoalOrchestrator:
         )
 
         worker_failed = False
+        pre_wt_state = (
+            _snapshot_worktree_state(shared_wt_path, shared_wt_branch)
+            if (shared_wt_path and shared_wt_path.is_dir())
+            else {}
+        )
         try:
             run_rec = await self.run_orchestrator.start_run(
                 run_req,
@@ -2458,6 +2534,7 @@ class GoalOrchestrator:
 
             # Wait for worker run to finish
             final_run = run_rec
+            paused_for_input = False
             while not act.cancelled:
                 cur = await self.db.get_run(run_rec.id)
                 if cur is None:
@@ -2466,7 +2543,9 @@ class GoalOrchestrator:
                 if cur.status in ("succeeded", "failed", "cancelled", "timed_out"):
                     break
                 if cur.status == "awaiting_input":
-                    # Auto-complete worker turn so campaign stays autonomous
+                    # Auto-complete worker turn so campaign stays autonomous, but flag
+                    # paused_for_input so the Verifier does not false-green an unanswered ask_user.
+                    paused_for_input = True
                     final_run = await self.run_orchestrator.finish_session(run_rec.id)
                     break
                 await asyncio.sleep(0.2)
@@ -2475,22 +2554,30 @@ class GoalOrchestrator:
 
             # Mirror Worker trace log into RO sibling traces dir for cross-worker search
             lp = Path(final_run.log_path)
+            raw_log_tail = ""
             if lp.is_file():
                 trace_dest = traces_dir / f"step_{intent.seq:02d}_{intent.id}_{run_rec.id}.log"
                 try:
                     shutil.copy2(lp, trace_dest)
                 except OSError:
                     pass
+                try:
+                    raw_log_tail = lp.read_text(encoding="utf-8", errors="replace")[-4096:]
+                except OSError:
+                    raw_log_tail = ""
 
-            # Distill noisy terminal output into structured Knowledge Graph facts
+            # Distill noisy terminal output into structured Knowledge Graph facts.
+            # Compute per-intent delta_diff_files so earlier stages' edits never mask a no-op step.
             artifacts = self.run_orchestrator.list_artifacts(final_run)
             diff_files: list[str] = []
+            delta_diff_files: list[str] | None = None
             if shared_wt_path and shared_wt_path.is_dir():
-                try:
-                    dinfo = get_worktree_diff(run_rec.id, shared_wt_path, shared_wt_branch)
-                    diff_files = list(dinfo.files)
-                except Exception:
-                    pass
+                post_wt_state = _snapshot_worktree_state(shared_wt_path, shared_wt_branch)
+                diff_files = sorted(post_wt_state.keys())
+                delta_diff_files = sorted(
+                    rel for rel, fp_hash in post_wt_state.items() if pre_wt_state.get(rel) != fp_hash
+                )
+            effective_step_diffs = delta_diff_files if delta_diff_files is not None else diff_files
 
             worker_is_untrusted = (
                 intent.assigned_asset_id in ("engine_web-search-agent", "engine_httpie-client")
@@ -2505,7 +2592,7 @@ class GoalOrchestrator:
                 intent=intent,
                 run=final_run,
                 artifacts=artifacts,
-                diff_files=diff_files,
+                diff_files=effective_step_diffs,
                 now_iso=utc_now_iso(),
                 trust="untrusted" if worker_is_untrusted else "trusted",
             )
@@ -2520,18 +2607,31 @@ class GoalOrchestrator:
                 diff_files=diff_files,
                 facts=facts,
                 summary_line=summary_line,
+                delta_diff_files=delta_diff_files,
+                paused_for_input=paused_for_input,
+                log_tail=raw_log_tail,
             )
             intent_status = "completed" if ver_status != "failed" else "failed"
             worker_failed = intent_status == "failed"
+            if ver_status == "failed" and final_run.status == "succeeded":
+                blocker_fact = GoalFactRecord(
+                    id=f"fact_{uuid.uuid4().hex[:8]}",
+                    campaign_id=campaign.id,
+                    source_intent_id=intent.id,
+                    source_run_id=final_run.id,
+                    anchor=intent.anchor,
+                    kind="blocker",
+                    confidence="high",
+                    trust="trusted",
+                    title=f"{intent.title}: verification failed",
+                    detail=ver_notes[:1000],
+                    evidence_ref=f"verify:{final_run.id}",
+                    created_at=utc_now_iso(),
+                )
+                await self.db.add_goal_fact(blocker_fact)
+                facts.append(blocker_fact)
             if worker_failed and chosen_brain_id != "direct-cli":
-                log_tail = ""
-                if lp.is_file():
-                    try:
-                        raw_log = lp.read_text(encoding="utf-8", errors="replace")
-                        log_tail = raw_log[-2048:]
-                    except OSError:
-                        log_tail = ""
-                err_probe = f"{summary_line} {' '.join(f.detail for f in facts[:2])} {log_tail}"
+                err_probe = f"{summary_line} {' '.join(f.detail for f in facts[:2])} {raw_log_tail[-2048:]}"
                 if _looks_like_auth_failure(err_probe):
                     nxt_b, fail_msg = act.pool.mark_failed(
                         chosen_brain_id, "Authentication failed inside sandbox", rate_limited=False
@@ -2644,6 +2744,7 @@ class GoalOrchestrator:
         else:
             pool, _ = await self._build_pool_for_campaign(campaign)
             pool_status = pool.status_snapshot()
+        pool_status = await self._enrich_pool_status_with_quotas(pool_status)
 
         diffs = self._compute_worktree_diffs(campaign)
         checkpoints = self.list_checkpoints(campaign_id)
