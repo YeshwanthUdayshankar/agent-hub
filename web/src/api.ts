@@ -1311,14 +1311,38 @@ export const api = {
     goal_id?: string | null;
     target_repo_id?: string | null;
     launch_campaign?: boolean;
+    force_queue?: boolean;
+    use_llm_critic?: boolean;
   }) =>
     request<import("./types").ControlPlaneActionRecord>("/api/control-plane/upgrades", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  evaluateControlPlaneUpgrade: (payload: {
+    title: string;
+    objective: string;
+    use_llm_critic?: boolean;
+  }) =>
+    request<import("./types").UpgradeReasoningScorecard>("/api/control-plane/upgrades/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  discoverControlPlaneUpgrades: (useLlmCritic = false) =>
+    request<{
+      candidates_scanned: number;
+      created: {
+        id: string;
+        title: string;
+        status: string;
+        reasoning: import("./types").UpgradeReasoningScorecard;
+      }[];
+      skipped_duplicates: number;
+    }>(`/api/control-plane/upgrades/discover?use_llm_critic=${useLlmCritic ? "true" : "false"}`, {
+      method: "POST",
+    }),
   resolveControlPlaneAction: (
     actionId: string,
-    payload: { decision: "approved" | "rejected"; notes?: string }
+    payload: { decision: "approved" | "rejected"; notes?: string; launch_campaign?: boolean }
   ) =>
     request<import("./types").ControlPlaneActionRecord>(
       `/api/control-plane/actions/${actionId}/resolve`,

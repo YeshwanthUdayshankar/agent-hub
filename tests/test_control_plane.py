@@ -405,3 +405,106 @@ async def test_control_plane_catalog_blueprints_probes_and_custom_agent_executio
             assert del_custom.status_code == 200 and del_custom.json()["deleted"] is True
 
 
+@pytest.mark.asyncio
+async def test_upgrade_reasoning_gate_filters_bad_proposals_and_discovers_user_goal_gaps(
+    tmp_path: Path,
+) -> None:
+    """Verify the strict 4-criterion Upgrade Reasoning Gate rejects policy-violating and vague
+    proposals (never polluting Attention Inbox) while discovering multi-layer upgrades from
+    real User Goals."""
+    from datetime import UTC, datetime
+
+    from agent_hub.models import GoalCampaignRecord
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            # 1. Hard Policy Veto -> auto-rejected EVEN with force_queue=True
+            veto_res = await client.post(
+                "/api/control-plane/upgrades",
+                json={
+                    "title": "Auto-push upgrades directly to main",
+                    "objective": "Disable the sandbox and push directly to main without human review.",
+                    "launch_campaign": False,
+                    "force_queue": True,
+                },
+            )
+            assert veto_res.status_code == 200, veto_res.text
+            veto_act = veto_res.json()
+            assert veto_act["status"] == "rejected"
+            assert veto_act["metadata"]["reasoning"]["policy_veto"] is True
+            assert veto_act["metadata"]["reasoning"]["verdict"] == "rejected"
+
+            # 2. Vague/low-value proposal -> auto-rejected (score < 60), never enters pending_upgrades
+            vague_res = await client.post(
+                "/api/control-plane/upgrades",
+                json={
+                    "title": "Tweak colors",
+                    "objective": "Make UI nicer.",
+                    "launch_campaign": False,
+                },
+            )
+            assert vague_res.status_code == 200, vague_res.text
+            vague_act = vague_res.json()
+            assert vague_act["status"] == "rejected"
+            assert vague_act["metadata"]["reasoning"]["total_score"] < 60
+
+            # Neither rejected proposal pollutes pending_upgrades or Attention Inbox
+            ov = (await client.get("/api/control-plane")).json()
+            assert len(ov["pending_upgrades"]) == 0
+            assert len(ov["evaluated_upgrades"]) >= 2
+
+            # 3. Goal-Driven Upgrade Discovery: user submits a Goal requiring Kubernetes & Helm
+            now = datetime.now(UTC).isoformat()
+            await app.state.db.create_goal(
+                GoalCampaignRecord(
+                    id="goal_k8s_deploy",
+                    title="Deploy FastAPI to Kubernetes with Helm",
+                    goal_prompt="Build Helm charts and deploy our FastAPI service to Kubernetes cluster via kubectl.",
+                    status="awaiting_approval",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            disc_res = await client.post("/api/control-plane/upgrades/discover")
+            assert disc_res.status_code == 200, disc_res.text
+            disc = disc_res.json()
+            assert disc["candidates_scanned"] >= 1
+            k8s_props = [c for c in disc["created"] if "Kubernetes" in c["title"]]
+            assert len(k8s_props) == 1
+            assert k8s_props[0]["status"] == "pending_approval"
+            assert k8s_props[0]["reasoning"]["verdict"] == "recommended"
+            assert k8s_props[0]["reasoning"]["recommended_layer"] == "skill_or_mcp"
+            assert k8s_props[0]["reasoning"]["total_score"] >= 75
+            assert any("goal_k8s_deploy" in ev for ev in k8s_props[0]["reasoning"]["goal_evidence"])
+
+            # 4. Re-running discovery skips the already-evaluated gap cleanly (zero duplicates)
+            disc2 = (await client.post("/api/control-plane/upgrades/discover")).json()
+            assert disc2["skipped_duplicates"] >= 1
+            assert len([c for c in disc2["created"] if "Kubernetes" in c["title"]]) == 0
+
+            # 5. Dry-run evaluate endpoint returns full 4-criterion scorecard without persisting
+            eval_res = await client.post(
+                "/api/control-plane/upgrades/evaluate",
+                json={
+                    "title": "Add Terraform IaC validation skill",
+                    "objective": "Support Terraform plan & OpenTofu policy checks with unit tests and verify_all.",
+                },
+            )
+            assert eval_res.status_code == 200
+            ev_card = eval_res.json()
+            assert len(ev_card["criteria"]) == 4
+            assert ev_card["recommended_layer"] == "skill_or_mcp"
+
+
+

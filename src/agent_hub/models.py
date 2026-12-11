@@ -1246,10 +1246,18 @@ ControlPlaneActionStatus = Literal[
     "completed",
     "pending_approval",
     "running",
+    "deferred",
     "approved",
     "rejected",
     "failed",
 ]
+ControlPlaneUpgradeLayer = Literal[
+    "existing_capability",
+    "skill_or_mcp",
+    "specialist_agent",
+    "core_app_upgrade",
+]
+ControlPlaneUpgradeVerdict = Literal["recommended", "deferred", "rejected"]
 
 
 class ControlPlaneStateRecord(BaseModel):
@@ -1431,12 +1439,39 @@ class ControlPlaneQuotaDecision(BaseModel):
     alternatives: list[str] = Field(default_factory=list)
 
 
+class UpgradeReasoningCriterion(BaseModel):
+    id: str
+    label: str
+    score: int = Field(ge=0, le=25)
+    max_score: int = 25
+    rationale: str = ""
+
+
+class UpgradeReasoningScorecard(BaseModel):
+    total_score: int = Field(ge=0, le=100)
+    acceptance_threshold: int = 75
+    defer_threshold: int = 60
+    verdict: ControlPlaneUpgradeVerdict = "deferred"
+    recommended_layer: ControlPlaneUpgradeLayer = "core_app_upgrade"
+    policy_veto: bool = False
+    veto_reason: str = ""
+    criteria: list[UpgradeReasoningCriterion] = Field(default_factory=list)
+    goal_evidence: list[str] = Field(default_factory=list)
+    existing_alternatives: list[str] = Field(default_factory=list)
+    pros: list[str] = Field(default_factory=list)
+    cons_and_risks: list[str] = Field(default_factory=list)
+    critic_mode: Literal["deterministic", "hybrid_llm"] = "deterministic"
+    critic_summary: str = ""
+
+
 class ControlPlaneUpgradeRequest(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     objective: str = Field(min_length=5, max_length=6000)
     goal_id: str | None = None
     target_repo_id: str | None = None
     launch_campaign: bool = True
+    force_queue: bool = False
+    use_llm_critic: bool = False
 
 
 class ControlPlaneActionResolveRequest(BaseModel):
@@ -1452,4 +1487,5 @@ class ControlPlaneOverviewResponse(BaseModel):
     agents: list[ControlPlaneAgentRecord] = Field(default_factory=list)
     actions: list[ControlPlaneActionRecord] = Field(default_factory=list)
     pending_upgrades: list[ControlPlaneActionRecord] = Field(default_factory=list)
+    evaluated_upgrades: list[ControlPlaneActionRecord] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)

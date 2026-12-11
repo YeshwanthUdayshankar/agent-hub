@@ -30,7 +30,104 @@ import type {
   ControlPlaneQuotaPolicyRecord,
   ControlPlaneQuotaState,
   ControlPlaneTriggerMode,
+  ControlPlaneUpgradeLayer,
+  UpgradeReasoningScorecard,
 } from "../types";
+
+const LAYER_LABELS: Record<ControlPlaneUpgradeLayer, { label: string; cls: string }> = {
+  core_app_upgrade: {
+    label: "Core App Upgrade",
+    cls: "border-amber-500/30 bg-amber-500/15 text-amber-200",
+  },
+  skill_or_mcp: {
+    label: "Skill / MCP Tool",
+    cls: "border-sky-500/30 bg-sky-500/15 text-sky-200",
+  },
+  specialist_agent: {
+    label: "Specialist Agent",
+    cls: "border-violet-500/30 bg-violet-500/15 text-violet-200",
+  },
+  existing_capability: {
+    label: "Already Covered",
+    cls: "border-slate-600 bg-slate-800 text-slate-300",
+  },
+};
+
+function ReasoningScorecardPanel({ card }: { card: UpgradeReasoningScorecard }) {
+  const layerMeta = LAYER_LABELS[card.recommended_layer] || LAYER_LABELS.core_app_upgrade;
+  const scoreCls = card.policy_veto || card.verdict === "rejected"
+    ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+    : card.verdict === "deferred"
+    ? "border-slate-600 bg-slate-800/90 text-slate-200"
+    : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200";
+
+  return (
+    <div className="space-y-2 rounded-md border border-slate-800 bg-slate-950/75 p-2.5 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`rounded-full border px-2 py-0.5 font-semibold ${scoreCls}`}>
+            Score {card.total_score}/100 · {card.verdict.toUpperCase()}
+          </span>
+          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${layerMeta.cls}`}>
+            {layerMeta.label}
+          </span>
+          <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-400">
+            {card.critic_mode === "hybrid_llm" ? "Hybrid LLM Critic" : "4-Criterion Gate ($0)"}
+          </span>
+        </div>
+        <span className="text-[10px] text-slate-500">Bar: ≥{card.acceptance_threshold}</span>
+      </div>
+
+      {card.policy_veto && card.veto_reason && (
+        <div className="rounded border border-rose-500/40 bg-rose-950/50 px-2 py-1 text-[11px] font-medium text-rose-200">
+          Hard Policy Veto: {card.veto_reason}
+        </div>
+      )}
+
+      {card.criteria.length > 0 && (
+        <div className="grid grid-cols-2 gap-2">
+          {card.criteria.map((c) => {
+            const pct = Math.round((c.score / Math.max(1, c.max_score)) * 100);
+            return (
+              <div key={c.id} className="space-y-0.5" title={c.rationale}>
+                <div className="flex justify-between text-[10px] text-slate-400">
+                  <span className="truncate">{c.label}</span>
+                  <span className="font-mono text-slate-200">
+                    {c.score}/{c.max_score}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full ${
+                      pct >= 75 ? "bg-emerald-400" : pct >= 55 ? "bg-amber-400" : "bg-rose-500"
+                    }`}
+                    style={{ width: `${Math.max(4, pct)}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {card.goal_evidence.length > 0 && (
+        <div className="text-[10px] text-slate-400">
+          <span className="font-semibold text-slate-300">Goal Evidence:</span>{" "}
+          {card.goal_evidence.slice(0, 3).join(" · ")}
+        </div>
+      )}
+      {card.existing_alternatives.length > 0 && (
+        <div className="text-[10px] text-slate-400">
+          <span className="font-semibold text-slate-300">Existing Capabilities Checked:</span>{" "}
+          {card.existing_alternatives.join(", ")}
+        </div>
+      )}
+      {card.critic_summary && (
+        <div className="text-[10px] text-slate-300">{card.critic_summary}</div>
+      )}
+    </div>
+  );
+}
 
 const EXEC_MODE_META: Record<ControlPlaneExecutionMode, { label: string; cls: string }> = {
   deterministic: {
@@ -125,11 +222,14 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
   const [selectedBoundAssets, setSelectedBoundAssets] = useState<string[]>([]);
   const [selectedTargetRepos, setSelectedTargetRepos] = useState<string[]>([]);
 
-  // Propose App Upgrade form
+  // Propose App Upgrade form + Reasoning Gate preview
   const [showUpgradeForm, setShowUpgradeForm] = useState(false);
   const [upgradeTitle, setUpgradeTitle] = useState("");
   const [upgradeObjective, setUpgradeObjective] = useState("");
   const [launchCampaign, setLaunchCampaign] = useState(false);
+  const [useLlmCritic, setUseLlmCritic] = useState(false);
+  const [previewCard, setPreviewCard] = useState<UpgradeReasoningScorecard | null>(null);
+  const [upgradeTab, setUpgradeTab] = useState<"pending" | "evaluated">("pending");
 
   // Inline quota editor
   const [editingQuotaId, setEditingQuotaId] = useState<string | null>(null);
@@ -382,6 +482,48 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     }
   };
 
+  const handlePreviewUpgrade = async () => {
+    if (!upgradeTitle.trim() || !upgradeObjective.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const card = await api.evaluateControlPlaneUpgrade({
+        title: upgradeTitle.trim(),
+        objective: upgradeObjective.trim(),
+        use_llm_critic: useLlmCritic,
+      });
+      setPreviewCard(card);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDiscoverUpgrades = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.discoverControlPlaneUpgrades(useLlmCritic);
+      if (res.created.length === 0) {
+        setNotice(
+          `Scanned ${res.candidates_scanned} goal gap candidate(s): no new proposals needed (${res.skipped_duplicates} already evaluated).`
+        );
+      } else {
+        const summaryStr = res.created
+          .map((c) => `${c.title} (${c.status})`)
+          .join("; ");
+        setNotice(`Evaluated ${res.created.length} goal-driven upgrade proposal(s): ${summaryStr}`);
+      }
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleProposeUpgrade = async () => {
     if (!upgradeTitle.trim() || !upgradeObjective.trim()) return;
     setBusy(true);
@@ -391,13 +533,28 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
         title: upgradeTitle.trim(),
         objective: upgradeObjective.trim(),
         launch_campaign: launchCampaign,
+        use_llm_critic: useLlmCritic,
       });
+      const rCard = (act.metadata?.reasoning || null) as UpgradeReasoningScorecard | null;
       setUpgradeTitle("");
       setUpgradeObjective("");
+      setPreviewCard(null);
       setShowUpgradeForm(false);
-      setNotice(
-        `App Upgrade Proposal queued (${act.status})${act.worktree_branch ? ` on branch ${act.worktree_branch}` : ""}.`
-      );
+      if (act.status === "rejected" || act.status === "deferred") {
+        setUpgradeTab("evaluated");
+        setNotice(
+          `Reasoning Gate ${act.status.toUpperCase()} proposal (${rCard?.total_score ?? "?"}/100): ${
+            rCard?.critic_summary || act.title
+          }`
+        );
+      } else {
+        setUpgradeTab("pending");
+        setNotice(
+          `App Upgrade Proposal queued (${act.status}, score ${rCard?.total_score ?? "?"}/100)${
+            act.worktree_branch ? ` on branch ${act.worktree_branch}` : ""
+          }.`
+        );
+      }
       await load();
       onChanged?.();
     } catch (err) {
@@ -1203,23 +1360,59 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
       {/* 3. App Upgrade Proposals & Live Conductor Decision Log */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-800 bg-slate-900/50 p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
                 <Wrench className="h-4 w-4 text-amber-400" />
-                Self-Upgrade Proposals (Isolated Branch + Verify)
+                Goal-Driven Upgrade Reasoning Gate
               </h3>
               <p className="text-xs text-slate-400">
-                Upgrades always execute in an isolated worktree branch with{" "}
-                <code>./scripts/verify_all.sh</code> and wait for your approval.
+                Every upgrade is evaluated on a 4-criterion rubric (Goal Demand, Gap &amp; Layer Fit,
+                Safety/HITL, ROI/Quota — bar ≥75/100) so low-value or redundant proposals are filtered out.
               </p>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={() => void handleDiscoverUpgrades()}
+                disabled={busy}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+              >
+                <Target className="h-3.5 w-3.5" />
+                Scan User Goals
+              </button>
+              <button
+                onClick={() => {
+                  setPreviewCard(null);
+                  setShowUpgradeForm((v) => !v);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Propose Upgrade
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 border-b border-slate-800 pb-2 text-xs">
             <button
-              onClick={() => setShowUpgradeForm((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
+              onClick={() => setUpgradeTab("pending")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                upgradeTab === "pending"
+                  ? "bg-amber-500/20 text-amber-200"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              Propose Upgrade
+              Pending Review ({(data?.pending_upgrades || []).length})
+            </button>
+            <button
+              onClick={() => setUpgradeTab("evaluated")}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                upgradeTab === "evaluated"
+                  ? "bg-slate-800 text-slate-100"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Evaluated / Filtered ({(data?.evaluated_upgrades || []).length})
             </button>
           </div>
 
@@ -1238,20 +1431,41 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                 placeholder="Describe the app upgrade, acceptance criteria, and tests..."
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
               />
-              <label className="flex items-center gap-2 text-[11px] text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={launchCampaign}
-                  onChange={(e) => setLaunchCampaign(e.target.checked)}
-                />
-                Launch isolated-worktree Goal Campaign immediately (requires approval before execution)
-              </label>
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={launchCampaign}
+                    onChange={(e) => setLaunchCampaign(e.target.checked)}
+                  />
+                  Launch isolated-worktree Goal Campaign if recommended
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={useLlmCritic}
+                    onChange={(e) => setUseLlmCritic(e.target.checked)}
+                  />
+                  Run Local LLM Critic (Ollama)
+                </label>
+              </div>
+              {previewCard && <ReasoningScorecardPanel card={previewCard} />}
               <div className="flex justify-end gap-2">
                 <button
-                  onClick={() => setShowUpgradeForm(false)}
+                  onClick={() => {
+                    setPreviewCard(null);
+                    setShowUpgradeForm(false);
+                  }}
                   className="rounded px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
                 >
                   Cancel
+                </button>
+                <button
+                  onClick={() => void handlePreviewUpgrade()}
+                  disabled={busy || !upgradeTitle.trim() || !upgradeObjective.trim()}
+                  className="rounded border border-sky-500/30 bg-sky-500/15 px-3 py-1 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                >
+                  Evaluate Gate
                 </button>
                 <button
                   onClick={() => void handleProposeUpgrade()}
@@ -1264,61 +1478,105 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
             </div>
           )}
 
-          {(data?.pending_upgrades || []).length === 0 ? (
+          {upgradeTab === "pending" ? (
+            (data?.pending_upgrades || []).length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
+                No upgrade proposals awaiting approval. Click <strong>Scan User Goals</strong> to
+                discover capability gaps from your Goals, or <strong>Propose Upgrade</strong>.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {(data?.pending_upgrades || []).map((up) => {
+                  const rCard = (up.metadata?.reasoning || null) as UpgradeReasoningScorecard | null;
+                  return (
+                    <div
+                      key={up.id}
+                      className="rounded-lg border border-amber-500/30 bg-amber-950/15 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-semibold text-white">{up.title}</div>
+                          {up.worktree_branch && (
+                            <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] text-amber-300">
+                              <GitBranch className="h-3 w-3" />
+                              {up.worktree_branch} · verification: {up.verification_status || "pending"}
+                            </div>
+                          )}
+                        </div>
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                          {up.status}
+                        </span>
+                      </div>
+                      {rCard && <ReasoningScorecardPanel card={rCard} />}
+                      <p className="whitespace-pre-line text-[11px] text-slate-300">{up.detail}</p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {up.campaign_id && (
+                          <button
+                            onClick={() => onOpenGoal(up.campaign_id!)}
+                            className="rounded border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25"
+                          >
+                            Open Upgrade Campaign
+                          </button>
+                        )}
+                        <button
+                          onClick={() => void handleResolveUpgrade(up.id, "approved")}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          Approve
+                        </button>
+                        <button
+                          onClick={() => void handleResolveUpgrade(up.id, "rejected")}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
+                        >
+                          <XCircle className="h-3 w-3" />
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : (data?.evaluated_upgrades || []).length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
-              No pending app upgrade proposals. The Main Orchestrator will draft one automatically
-              when recurring failures are detected, or click <strong>Propose Upgrade</strong>.
+              No deferred, rejected, or approved upgrade evaluations yet.
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {(data?.pending_upgrades || []).map((up) => (
-                <div
-                  key={up.id}
-                  className="rounded-lg border border-amber-500/30 bg-amber-950/15 p-3 space-y-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
+            <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
+              {(data?.evaluated_upgrades || []).map((up) => {
+                const rCard = (up.metadata?.reasoning || null) as UpgradeReasoningScorecard | null;
+                const badgeCls =
+                  up.status === "approved"
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : up.status === "deferred"
+                    ? "bg-slate-700 text-slate-200"
+                    : "bg-rose-500/20 text-rose-200";
+                return (
+                  <div
+                    key={up.id}
+                    className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
                       <div className="text-xs font-semibold text-white">{up.title}</div>
-                      {up.worktree_branch && (
-                        <div className="mt-0.5 flex items-center gap-1 font-mono text-[10px] text-amber-300">
-                          <GitBranch className="h-3 w-3" />
-                          {up.worktree_branch} · verification: {up.verification_status || "pending"}
-                        </div>
-                      )}
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${badgeCls}`}>
+                        {up.status}
+                      </span>
                     </div>
-                    <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-200">
-                      {up.status}
-                    </span>
-                  </div>
-                  <p className="whitespace-pre-line text-[11px] text-slate-300">{up.detail}</p>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {rCard && <ReasoningScorecardPanel card={rCard} />}
                     {up.campaign_id && (
                       <button
                         onClick={() => onOpenGoal(up.campaign_id!)}
-                        className="rounded border border-sky-500/30 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25"
+                        className="rounded border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25"
                       >
-                        Open Upgrade Campaign
+                        Open Campaign {up.campaign_id}
                       </button>
                     )}
-                    <button
-                      onClick={() => void handleResolveUpgrade(up.id, "approved")}
-                      disabled={busy}
-                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
-                    >
-                      <CheckCircle2 className="h-3 w-3" />
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => void handleResolveUpgrade(up.id, "rejected")}
-                      disabled={busy}
-                      className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
-                    >
-                      <XCircle className="h-3 w-3" />
-                      Reject
-                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

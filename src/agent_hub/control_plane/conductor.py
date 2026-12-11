@@ -27,6 +27,10 @@ from agent_hub.control_plane.probes import (
     SPECIALIST_BLUEPRINTS,
     execute_deterministic_probes,
 )
+from agent_hub.control_plane.upgrade_evaluator import (
+    discover_goal_upgrade_candidates,
+    evaluate_upgrade_proposal,
+)
 from agent_hub.db import HubDatabase
 from agent_hub.models import (
     ControlPlaneActionRecord,
@@ -42,6 +46,7 @@ from agent_hub.models import (
     ControlPlaneStateRecord,
     ControlPlaneUpgradeRequest,
     GoalCreateRequest,
+    UpgradeReasoningScorecard,
 )
 from agent_hub.runner.goal_orchestrator import GoalOrchestrator
 
@@ -530,7 +535,16 @@ class ControlPlaneConductor:
                                         "sample_run_ids": list(chosen_anomaly.get("sample_run_ids") or []),
                                     },
                                 )
-                                decisions.append(f"App Upgrader: drafted upgrade proposal '{prop.title}' (awaiting approval).")
+                                decisions.append(f"App Upgrader: evaluated proposal '{prop.title}' -> {prop.status}.")
+
+                    # Also scan User Goals & Custom Core Goals for capability gaps (deterministic $0 pass)
+                    if state.auto_spawn_upgrades and (len(pending_up) + len(running_up)) < state.max_concurrent_upgrades:
+                        disc = await self.discover_goal_upgrades(use_llm_critic=False, max_new=1)
+                        for cr in disc["created"]:
+                            decisions.append(
+                                f"Goal Upgrade Discovery: '{cr['title']}' -> {cr['status']} "
+                                f"({cr['reasoning']['total_score']}/100, {cr['reasoning']['recommended_layer']})."
+                            )
                     g.last_evaluated_at = now
                     g.last_outcome = (
                         f"{len(pending_up)} pending approval, {len(running_up)} running upgrade(s)."
@@ -960,15 +974,109 @@ class ControlPlaneConductor:
                 return r.id
         return None
 
+    async def evaluate_upgrade(
+        self,
+        req: ControlPlaneUpgradeRequest,
+        *,
+        goal_evidence: list[str] | None = None,
+    ) -> UpgradeReasoningScorecard:
+        """Dry-run the strict 4-criterion Upgrade Reasoning Gate without persisting an action."""
+        await self.bootstrap()
+        admit = await self.governor.admit_brain_call(
+            requested_brain_id="auto",
+            priority="control_plane",
+            allow_reroute=True,
+            record_action=False,
+        )
+        quotas = await self.db.list_control_plane_quotas()
+        healthy_cnt = sum(1 for q in quotas if q.state in ("healthy", "unlimited"))
+        return await evaluate_upgrade_proposal(
+            config=self.config,
+            db=self.db,
+            title=req.title,
+            objective=req.objective,
+            goal_evidence=goal_evidence,
+            quota_allowed=admit.allowed,
+            healthy_brains_count=max(healthy_cnt, 1 if admit.allowed else 0),
+            use_llm_critic=req.use_llm_critic,
+        )
+
+    async def discover_goal_upgrades(
+        self,
+        *,
+        use_llm_critic: bool = False,
+        max_new: int = 3,
+    ) -> dict[str, Any]:
+        """Inspect User Goals & custom Core Goals to discover capability gaps and pass each
+        candidate through the 4-criterion Upgrade Reasoning Gate."""
+        await self.bootstrap()
+        candidates = await discover_goal_upgrade_candidates(config=self.config, db=self.db)
+        all_recent_up = await self.db.list_control_plane_actions(
+            limit=100, action_kind="upgrade_proposal"
+        )
+        created: list[dict[str, Any]] = []
+        skipped = 0
+        for cand in candidates:
+            if len(created) >= max(1, max_new):
+                break
+            sig = cand["signature"]
+            prior = [
+                a
+                for a in all_recent_up
+                if (a.metadata or {}).get("anomaly_signature") == sig
+                or sig in (a.detail or "")
+            ]
+            if prior:
+                if any(a.status in ("pending_approval", "running") for a in prior):
+                    skipped += 1
+                    continue
+                watermark = max((a.resolved_at or a.created_at or "") for a in prior)
+                if (cand.get("latest_event_at") or "") <= watermark:
+                    skipped += 1
+                    continue
+
+            prop = await self.propose_app_upgrade(
+                ControlPlaneUpgradeRequest(
+                    title=cand["title"],
+                    objective=cand["objective"],
+                    target_repo_id=cand.get("target_repo_id"),
+                    launch_campaign=False,
+                    use_llm_critic=use_llm_critic,
+                ),
+                triggered_by="agent_conductor",
+                goal_evidence=list(cand.get("goal_evidence") or []),
+                extra_metadata={
+                    "anomaly_signature": sig,
+                    "source": "goal_discovery",
+                    "latest_event_at": cand.get("latest_event_at", ""),
+                },
+            )
+            all_recent_up.insert(0, prop)
+            created.append(
+                {
+                    "id": prop.id,
+                    "title": prop.title,
+                    "status": prop.status,
+                    "reasoning": (prop.metadata or {}).get("reasoning", {}),
+                }
+            )
+        return {
+            "candidates_scanned": len(candidates),
+            "created": created,
+            "skipped_duplicates": skipped,
+        }
+
     async def propose_app_upgrade(
         self,
         req: ControlPlaneUpgradeRequest,
         *,
         triggered_by: str = "agent_app_upgrader",
+        goal_evidence: list[str] | None = None,
         extra_metadata: dict[str, Any] | None = None,
     ) -> ControlPlaneActionRecord:
-        """Create a sandboxed App Upgrade Proposal (and optionally launch an isolated-worktree
-        Goal Campaign requiring `./scripts/verify_all.sh`, gated in Human Attention Inbox)."""
+        """Evaluate a candidate App Upgrade through the strict 4-criterion Reasoning Gate.
+        Only proposals passing the acceptance bar (score >= 75 and zero policy vetoes, or
+        explicit non-vetoed human `force_queue`) enter `pending_approval` / Attention Inbox."""
         await self.bootstrap()
         now = _utc_now()
 
@@ -979,74 +1087,111 @@ class ControlPlaneConductor:
             allow_reroute=True,
             record_action=True,
         )
+        quotas = await self.db.list_control_plane_quotas()
+        healthy_cnt = sum(1 for q in quotas if q.state in ("healthy", "unlimited"))
+
+        scorecard = await evaluate_upgrade_proposal(
+            config=self.config,
+            db=self.db,
+            title=req.title,
+            objective=req.objective,
+            goal_evidence=goal_evidence,
+            quota_allowed=admit.allowed,
+            healthy_brains_count=max(healthy_cnt, 1 if admit.allowed else 0),
+            use_llm_critic=req.use_llm_critic,
+        )
 
         target_repo_id = req.target_repo_id or await self._find_self_repo_id()
         campaign_id: str | None = None
         branch_name = f"agent-hub/cp-upgrade-{uuid.uuid4().hex[:6]}"
-        action_status = "pending_approval"
         ver_status = "pending"
-        detail_parts = [req.objective.strip()]
+        detail_parts = [
+            req.objective.strip(),
+            (
+                f"[Reasoning Gate: {scorecard.total_score}/100 · {scorecard.verdict.upper()} · "
+                f"Layer: {scorecard.recommended_layer}] {scorecard.critic_summary}"
+            ),
+        ]
 
-        if req.launch_campaign and admit.allowed and target_repo_id:
-            upgrade_prompt = (
-                f"[Control Plane App Upgrade Proposal — Isolated Branch '{branch_name}']\n"
-                f"Title: {req.title.strip()}\n\n"
-                f"Objective:\n{req.objective.strip()}\n\n"
-                "Mandatory Guardrails (AGENTS.md):\n"
-                "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
-                "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
-                "- Run `./scripts/verify_all.sh` and record verification status before finishing.\n"
-                "- Leave final merge approval to the human via Human Attention Inbox."
-            )
-            try:
-                camp = await self.goal_orchestrator.create_goal(
-                    GoalCreateRequest(
-                        title=f"[Upgrade] {req.title.strip()}"[:140],
-                        goal_prompt=upgrade_prompt,
-                        target_repo_ids=[target_repo_id],
-                        allow_edits=True,
-                        security_profile="safe_sandbox",
-                        brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+        # Enforce acceptance bar strictly (hard policy vetoes can NEVER be force-queued)
+        if scorecard.policy_veto:
+            action_status = "rejected"
+            ver_status = "vetoed"
+            severity_lvl = "high"
+        elif scorecard.verdict == "rejected" and not req.force_queue:
+            action_status = "rejected"
+            ver_status = "rejected_by_gate"
+            severity_lvl = "info"
+        elif scorecard.verdict == "deferred" and not req.force_queue:
+            action_status = "deferred"
+            ver_status = "deferred_by_gate"
+            severity_lvl = "info"
+        else:
+            action_status = "pending_approval"
+            severity_lvl = "warning"
+            if req.launch_campaign and admit.allowed and target_repo_id:
+                upgrade_prompt = (
+                    f"[Control Plane App Upgrade Proposal — Isolated Branch '{branch_name}']\n"
+                    f"Title: {req.title.strip()}\n"
+                    f"Recommended Layer: {scorecard.recommended_layer}\n\n"
+                    f"Objective:\n{req.objective.strip()}\n\n"
+                    "Mandatory Guardrails (AGENTS.md):\n"
+                    "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
+                    "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
+                    "- Run `./scripts/verify_all.sh` and record verification status before finishing.\n"
+                    "- Leave final merge approval to the human via Human Attention Inbox."
+                )
+                try:
+                    camp = await self.goal_orchestrator.create_goal(
+                        GoalCreateRequest(
+                            title=f"[Upgrade] {req.title.strip()}"[:140],
+                            goal_prompt=upgrade_prompt,
+                            target_repo_ids=[target_repo_id],
+                            allow_edits=True,
+                            security_profile="safe_sandbox",
+                            brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+                        )
                     )
-                )
-                campaign_id = camp.id
-                action_status = "running"
+                    campaign_id = camp.id
+                    action_status = "running"
+                    detail_parts.append(
+                        f"Launched isolated-worktree Goal Campaign '{camp.id}' "
+                        f"(brain: {admit.selected_brain_id or 'auto'}, requires human approval before execution & merge)."
+                    )
+                except Exception as exc:
+                    detail_parts.append(f"Deferred campaign launch ({exc}); queued as proposal for human review.")
+            elif req.launch_campaign and not admit.allowed:
                 detail_parts.append(
-                    f"Launched isolated-worktree Goal Campaign '{camp.id}' "
-                    f"(brain: {admit.selected_brain_id or 'auto'}, requires human approval before execution & merge)."
+                    f"Deferred campaign execution due to LLM Quota Governor: {admit.reason}"
                 )
-            except Exception as exc:
-                detail_parts.append(f"Deferred campaign launch ({exc}); queued as proposal for human review.")
-        elif req.launch_campaign and not admit.allowed:
-            detail_parts.append(
-                f"Deferred campaign execution due to LLM Quota Governor: {admit.reason}"
-            )
 
         action = ControlPlaneActionRecord(
             id=f"cpa_{uuid.uuid4().hex[:10]}",
             agent_id=triggered_by,
             goal_id=req.goal_id or "cpg_evolve_agent_hub",
             action_kind="upgrade_proposal",
-            severity="warning",
+            severity=severity_lvl,  # type: ignore[arg-type]
             title=req.title.strip()[:180],
             detail="\n".join(detail_parts)[:2000],
             status=action_status,  # type: ignore[arg-type]
             campaign_id=campaign_id,
-            worktree_branch=branch_name,
+            worktree_branch=branch_name if action_status in ("pending_approval", "running") else None,
             verification_status=ver_status,
             metadata={
                 "target_repo_id": target_repo_id,
                 "selected_brain_id": admit.selected_brain_id,
                 "quota_allowed": admit.allowed,
+                "reasoning": scorecard.model_dump(),
                 **(extra_metadata or {}),
             },
             created_at=now,
+            resolved_at=now if action_status in ("rejected", "deferred") else None,
         )
         await self.db.insert_control_plane_action(action)
         await self._touch_agent(
             "agent_app_upgrader",
             status="running" if campaign_id else "idle",
-            summary=f"Proposed upgrade '{action.title}' ({action.status}).",
+            summary=f"Evaluated '{action.title}': {scorecard.total_score}/100 ({action.status}).",
         )
         return action
 
@@ -1139,11 +1284,15 @@ class ControlPlaneConductor:
         goals = await self.db.list_control_plane_goals()
         agents = await self.db.list_control_plane_agents()
         actions = await self.db.list_control_plane_actions(limit=40)
+        all_upgrades = await self.db.list_control_plane_actions(
+            limit=40, action_kind="upgrade_proposal"
+        )
         pending_upgrades = [
-            a
-            for a in await self.db.list_control_plane_actions(limit=25, action_kind="upgrade_proposal")
-            if a.status in ("pending_approval", "running")
+            a for a in all_upgrades if a.status in ("pending_approval", "running")
         ]
+        evaluated_upgrades = [
+            a for a in all_upgrades if a.status in ("deferred", "rejected", "approved")
+        ][:20]
         summary = {
             "total_brains": len(quotas),
             "healthy_brains": sum(1 for q in quotas if q.state in ("healthy", "unlimited")),
@@ -1152,6 +1301,8 @@ class ControlPlaneConductor:
             "active_goals": sum(1 for g in goals if g.status == "active"),
             "active_agents": sum(1 for a in agents if a.enabled),
             "pending_upgrades": len(pending_upgrades),
+            "deferred_upgrades": sum(1 for a in all_upgrades if a.status == "deferred"),
+            "rejected_upgrades": sum(1 for a in all_upgrades if a.status == "rejected"),
             "lowest_remaining_pct": min((q.effective_remaining_pct for q in quotas), default=100.0),
         }
         return ControlPlaneOverviewResponse(
@@ -1161,5 +1312,6 @@ class ControlPlaneConductor:
             agents=agents,
             actions=actions,
             pending_upgrades=pending_upgrades,
+            evaluated_upgrades=evaluated_upgrades,
             summary=summary,
         )

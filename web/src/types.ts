@@ -1812,13 +1812,46 @@ export interface ControlPlaneActionRecord {
   severity: "info" | "warning" | "high";
   title: string;
   detail: string;
-  status: "completed" | "pending_approval" | "running" | "approved" | "rejected" | "failed";
+  status: "completed" | "pending_approval" | "running" | "deferred" | "approved" | "rejected" | "failed";
   campaign_id: string | null;
   worktree_branch: string | null;
   verification_status: string | null;
   metadata: Record<string, unknown>;
   created_at: string;
   resolved_at: string | null;
+}
+
+export type ControlPlaneUpgradeLayer =
+  | "existing_capability"
+  | "skill_or_mcp"
+  | "specialist_agent"
+  | "core_app_upgrade";
+
+export type ControlPlaneUpgradeVerdict = "recommended" | "deferred" | "rejected";
+
+export interface UpgradeReasoningCriterion {
+  id: string;
+  label: string;
+  score: number;
+  max_score: number;
+  rationale: string;
+}
+
+export interface UpgradeReasoningScorecard {
+  total_score: number;
+  acceptance_threshold: number;
+  defer_threshold: number;
+  verdict: ControlPlaneUpgradeVerdict;
+  recommended_layer: ControlPlaneUpgradeLayer;
+  policy_veto: boolean;
+  veto_reason: string;
+  criteria: UpgradeReasoningCriterion[];
+  goal_evidence: string[];
+  existing_alternatives: string[];
+  pros: string[];
+  cons_and_risks: string[];
+  critic_mode: "deterministic" | "hybrid_llm";
+  critic_summary: string;
 }
 
 export interface ControlPlaneQuotaDecision {
@@ -1839,6 +1872,7 @@ export interface ControlPlaneOverviewResponse {
   agents: ControlPlaneAgentRecord[];
   actions: ControlPlaneActionRecord[];
   pending_upgrades: ControlPlaneActionRecord[];
+  evaluated_upgrades: ControlPlaneActionRecord[];
   summary: {
     total_brains: number;
     healthy_brains: number;
@@ -1847,6 +1881,8 @@ export interface ControlPlaneOverviewResponse {
     active_goals: number;
     active_agents: number;
     pending_upgrades: number;
+    deferred_upgrades?: number;
+    rejected_upgrades?: number;
     lowest_remaining_pct: number;
   };
 }

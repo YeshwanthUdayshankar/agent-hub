@@ -23,6 +23,7 @@ from agent_hub.models import (
     ControlPlaneQuotaPolicyUpdateRequest,
     ControlPlaneStateRecord,
     ControlPlaneUpgradeRequest,
+    UpgradeReasoningScorecard,
 )
 
 router = APIRouter()
@@ -191,6 +192,21 @@ async def propose_control_plane_upgrade(
     request: Request, req: ControlPlaneUpgradeRequest
 ) -> ControlPlaneActionRecord:
     return await _cp(request).propose_app_upgrade(req)
+
+
+@router.post("/api/control-plane/upgrades/evaluate", response_model=UpgradeReasoningScorecard)
+async def evaluate_control_plane_upgrade(
+    request: Request, req: ControlPlaneUpgradeRequest
+) -> UpgradeReasoningScorecard:
+    return await _cp(request).evaluate_upgrade(req)
+
+
+@router.post("/api/control-plane/upgrades/discover")
+async def discover_control_plane_upgrades(
+    request: Request,
+    use_llm_critic: bool = Query(default=False),
+) -> dict[str, Any]:
+    return await _cp(request).discover_goal_upgrades(use_llm_critic=use_llm_critic)
 
 
 @router.post("/api/control-plane/actions/{action_id}/resolve", response_model=ControlPlaneActionRecord)

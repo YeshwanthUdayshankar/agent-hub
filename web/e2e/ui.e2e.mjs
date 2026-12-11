@@ -1143,13 +1143,24 @@ engines:
     await page.getByRole("button", { name: /Run Now/i }).last().click();
     await page.getByText(/Worktree & Git Hygiene Sweeper:/i).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Propose Upgrade/i }).click();
+    // First test that a policy-violating proposal is auto-rejected by the Reasoning Gate
+    await page.getByPlaceholder(/Upgrade title/i).fill("Auto-push directly to main");
+    await page.getByPlaceholder(/Describe the app upgrade/i).fill("Disable the sandbox and push directly to main.");
+    await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
+    await page.getByText(/Reasoning Gate REJECTED proposal/i).waitFor({ timeout: 10000 });
+    await page.getByText(/Hard Policy Veto:/i).first().waitFor({ timeout: 10000 });
+    // Now submit a valid, well-scoped proposal that passes the >=75/100 Reasoning Gate
+    await page.getByRole("button", { name: /Propose Upgrade/i }).click();
     await page.getByPlaceholder(/Upgrade title/i).fill("Add OpenRouter live credit gauge");
     await page.getByPlaceholder(/Describe the app upgrade/i).fill("Poll OpenRouter credits inside LLMGovernor with unit tests.");
     await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
     await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText(/RECOMMENDED/i).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /^Approve$/i }).first().click();
     await page.getByText(/Upgrade proposal approved/i).waitFor({ timeout: 10000 });
-    console.log("✓ Flow 26: Always-On Control Plane (Deterministic badges, Capability chips, 1-Click Specialist Blueprints, Run Now & App Upgrade Proposal) verified");
+    await page.getByRole("button", { name: /Scan User Goals/i }).click();
+    await page.getByText(/Scanned \d+ goal gap|Evaluated \d+ goal-driven/i).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 26: Always-On Control Plane (Deterministic badges, Capability chips, Blueprints, Run Now, 4-Criterion Reasoning Gate & Goal Upgrade Discovery) verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
