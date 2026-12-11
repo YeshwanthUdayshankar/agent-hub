@@ -65,7 +65,7 @@ from agent_hub.runner.goal_planner import (
 )
 from agent_hub.runner.mcp_client import call_mcp_tool
 from agent_hub.runner.orchestrator import RunOrchestrator
-from agent_hub.runner.providers import ModelPool, resolve_brain_pool
+from agent_hub.runner.providers import ModelPool, ResolvedBrain, resolve_brain_pool
 from agent_hub.runner.worktree import (
     apply_worktree_changes,
     create_worktree,
@@ -77,6 +77,102 @@ from agent_hub.runner.worktree import (
 from agent_hub.scanner import scan_workspace, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def _cli_has_sandbox_auth(
+    cli_id: str | None,
+    env: dict[str, str],
+    *,
+    home: Path | None = None,
+) -> bool:
+    """Return True if a coding CLI can authenticate inside a strict OS sandbox
+    (bwrap / Seatbelt) where host OS keyrings (GNOME Keyring/D-Bus, macOS Keychain)
+    are intentionally blocked.
+
+    CLIs that store OAuth tokens in mounted credential files (or accept API keys
+    via env profiles) return True; OS-keyring-only CLIs such as ``agy`` return False
+    so strict sandboxes avoid interactive OAuth prompts and 60s auth timeouts.
+    """
+    cid = (cli_id or "").strip().lower()
+    base_home = (home or Path.home()).resolve()
+    if cid == "claude":
+        return (base_home / ".claude" / ".credentials.json").is_file() or bool(
+            env.get("ANTHROPIC_API_KEY")
+        )
+    if cid == "gemini":
+        return (base_home / ".gemini" / "oauth_creds.json").is_file() or bool(
+            env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY")
+        )
+    if cid == "codex":
+        return (base_home / ".codex" / "auth.json").is_file() or bool(
+            env.get("OPENAI_API_KEY")
+        )
+    if cid == "opencode":
+        return (base_home / ".local" / "share" / "opencode" / "auth.json").is_file() or any(
+            bool(env.get(k))
+            for k in (
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "GEMINI_API_KEY",
+                "OPENROUTER_API_KEY",
+            )
+        )
+    # agy (Antigravity CLI) and unknown CLIs rely on host OS keyrings/D-Bus.
+    return False
+
+
+def _select_worker_brain(
+    pool: ModelPool,
+    *,
+    prefer_coding_cli: bool,
+    security_profile: str,
+    explicit_brain_pool: bool,
+    env: dict[str, str],
+    home: Path | None = None,
+) -> ResolvedBrain | None:
+    """Select the healthiest worker brain while respecting strict-sandbox auth compatibility."""
+    in_strict_sandbox = security_profile in ("safe_sandbox", "airgapped")
+    if prefer_coding_cli and not explicit_brain_pool:
+        for cand in pool.brains:
+            if cand.kind != "coding-cli" or not pool.is_healthy(cand.id):
+                continue
+            if in_strict_sandbox and not _cli_has_sandbox_auth(cand.coding_cli_id, env, home=home):
+                continue
+            return cand
+
+    # Prefer healthy direct model APIs (no OS keyring dependency inside strict sandboxes).
+    for cand in pool.brains:
+        if cand.kind == "model-api" and pool.is_healthy(cand.id):
+            return cand
+
+    # If only coding CLIs are healthy in a strict sandbox (auto mode), pick one with
+    # file/env credentials before falling back to OS-keyring-only CLIs.
+    if in_strict_sandbox and not explicit_brain_pool:
+        for cand in pool.brains:
+            if (
+                cand.kind == "coding-cli"
+                and pool.is_healthy(cand.id)
+                and _cli_has_sandbox_auth(cand.coding_cli_id, env, home=home)
+            ):
+                return cand
+
+    return pool.next_healthy(prefer_kind="model-api")
+
+
+_AUTH_FAILURE_MARKERS: tuple[str, ...] = (
+    "authentication required",
+    "authentication failed",
+    "authentication timed out",
+    "not logged in",
+    "invalid api key",
+    "401 unauthorized",
+    "please log in",
+)
+
+
+def _looks_like_auth_failure(text: str) -> bool:
+    low = text.lower()
+    return any(tok in low for tok in _AUTH_FAILURE_MARKERS)
 
 
 @dataclass
@@ -2111,15 +2207,27 @@ class GoalOrchestrator:
 
         # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover.
         # For edit-enabled skill/subagent/coding tasks (not CLI engines) without an explicit user brain_pool,
-        # prefer an installed coding CLI (claude/gemini/agy) over a small local Ollama model when available.
+        # prefer a sandbox-compatible coding CLI (one with file-based credentials such as claude/gemini/codex,
+        # skipping OS-keyring-only CLIs like agy inside bwrap safe_sandbox) before falling back to model-api.
         prefer_coding_cli = bool(
             intent.allow_edits
             and not campaign.brain_pool
             and intent.assigned_asset_kind != "cli-engine"
             and not intent.cli_command
         )
-        primary_brain = act.pool.next_healthy(
-            prefer_kind="coding-cli" if prefer_coding_cli else "model-api"
+        worker_env, _ = build_run_env(
+            self.config,
+            run_id=campaign.id,
+            target_path=cdir,
+            artifact_dir=cdir,
+            env_profile=campaign.env_profile,
+        )
+        primary_brain = _select_worker_brain(
+            act.pool,
+            prefer_coding_cli=prefer_coding_cli,
+            security_profile=campaign.security_profile,
+            explicit_brain_pool=bool(campaign.brain_pool),
+            env=worker_env,
         )
         fallback_brains: list[dict[str, Any]] = []
         if primary_brain is not None and primary_brain.kind == "model-api":
@@ -2359,6 +2467,26 @@ class GoalOrchestrator:
             )
             intent_status = "completed" if ver_status != "failed" else "failed"
             worker_failed = intent_status == "failed"
+            if worker_failed and chosen_brain_id != "direct-cli":
+                log_tail = ""
+                if lp.is_file():
+                    try:
+                        raw_log = lp.read_text(encoding="utf-8", errors="replace")
+                        log_tail = raw_log[-2048:]
+                    except OSError:
+                        log_tail = ""
+                err_probe = f"{summary_line} {' '.join(f.detail for f in facts[:2])} {log_tail}"
+                if _looks_like_auth_failure(err_probe):
+                    nxt_b, fail_msg = act.pool.mark_failed(
+                        chosen_brain_id, "Authentication failed inside sandbox", rate_limited=False
+                    )
+                    await self._emit_event(
+                        campaign.id,
+                        "failover",
+                        f"Brain '{chosen_brain_id}' auth failed inside sandbox — failing over",
+                        fail_msg + (f" (next: {nxt_b.id})" if nxt_b else ""),
+                        {"failed_brain": chosen_brain_id, "next_brain": nxt_b.id if nxt_b else None},
+                    )
             try:
                 await self.db.insert_learning_episode(
                     LearningEpisodeRecord(

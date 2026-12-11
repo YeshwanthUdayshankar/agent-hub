@@ -317,3 +317,141 @@ def test_verifier_rejects_empty_noop_playbook_edit_step() -> None:
     assert st_ok == "verified"
 
 
+def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(tmp_path: Path) -> None:
+    """In strict sandboxes (safe_sandbox / airgapped), skip OS-keyring-only CLIs like agy
+    and pick a file-authenticated coding CLI (claude/gemini/codex) or direct model-api."""
+    from agent_hub.runner.goal_orchestrator import (
+        _cli_has_sandbox_auth,
+        _looks_like_auth_failure,
+        _select_worker_brain,
+    )
+    from agent_hub.runner.providers import ModelPool, ResolvedBrain
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+
+    # No credentials yet: none of the CLIs have sandbox file auth
+    assert _cli_has_sandbox_auth("agy", {}, home=fake_home) is False
+    assert _cli_has_sandbox_auth("claude", {}, home=fake_home) is False
+    assert _cli_has_sandbox_auth("gemini", {}, home=fake_home) is False
+    assert _cli_has_sandbox_auth("codex", {}, home=fake_home) is False
+
+    # Env API keys grant sandbox auth for claude/gemini/codex, never for agy
+    assert _cli_has_sandbox_auth("claude", {"ANTHROPIC_API_KEY": "sk-test"}, home=fake_home) is True
+    assert _cli_has_sandbox_auth("gemini", {"GEMINI_API_KEY": "gm-test"}, home=fake_home) is True
+    assert _cli_has_sandbox_auth("codex", {"OPENAI_API_KEY": "sk-test"}, home=fake_home) is True
+    assert _cli_has_sandbox_auth("agy", {"GEMINI_API_KEY": "gm-test"}, home=fake_home) is False
+
+    # File-based OAuth credentials for claude & gemini
+    (fake_home / ".claude").mkdir()
+    (fake_home / ".claude" / ".credentials.json").write_text('{"accessToken":"tok"}', encoding="utf-8")
+    (fake_home / ".gemini").mkdir()
+    (fake_home / ".gemini" / "oauth_creds.json").write_text('{"access_token":"tok"}', encoding="utf-8")
+    assert _cli_has_sandbox_auth("claude", {}, home=fake_home) is True
+    assert _cli_has_sandbox_auth("gemini", {}, home=fake_home) is True
+    # agy still relies on host GNOME Keyring / D-Bus, not ~/.gemini/oauth_creds.json
+    assert _cli_has_sandbox_auth("agy", {}, home=fake_home) is False
+
+    b_api = ResolvedBrain(
+        id="api:ollama",
+        kind="model-api",
+        provider="ollama",
+        name="Ollama",
+        model="qwen2.5-coder:latest",
+        base_url="http://127.0.0.1:11434/v1/chat/completions",
+    )
+    b_agy = ResolvedBrain(
+        id="cli:agy",
+        kind="coding-cli",
+        provider="coding-cli",
+        name="Antigravity CLI",
+        coding_cli_id="agy",
+    )
+    b_claude = ResolvedBrain(
+        id="cli:claude",
+        kind="coding-cli",
+        provider="coding-cli",
+        name="Claude Code",
+        coding_cli_id="claude",
+    )
+    b_gemini = ResolvedBrain(
+        id="cli:gemini",
+        kind="coding-cli",
+        provider="coding-cli",
+        name="Gemini CLI",
+        coding_cli_id="gemini",
+    )
+
+    pool = ModelPool([b_api, b_agy, b_claude, b_gemini])
+    assert pool.is_healthy("cli:claude") is True
+    assert pool.is_healthy("cli:unknown") is False
+
+    # 1. safe_sandbox + edit step -> skips cli:agy, chooses cli:claude (file creds present)
+    chosen = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="safe_sandbox",
+        explicit_brain_pool=False,
+        env={},
+        home=fake_home,
+    )
+    assert chosen is not None and chosen.id == "cli:claude"
+
+    # 2. If cli:claude enters cooldown (e.g. auth failure), fails over to cli:gemini
+    pool.mark_failed("cli:claude", "Authentication failed inside sandbox")
+    assert pool.is_healthy("cli:claude") is False
+    chosen_after_fail = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="safe_sandbox",
+        explicit_brain_pool=False,
+        env={},
+        home=fake_home,
+    )
+    assert chosen_after_fail is not None and chosen_after_fail.id == "cli:gemini"
+
+    # 3. With NO file creds on any CLI, edit step in safe_sandbox falls back to model-api (api:ollama)
+    empty_home = tmp_path / "empty_home"
+    empty_home.mkdir()
+    pool.mark_healthy("cli:claude")
+    assert pool.is_healthy("cli:claude") is True
+    chosen_fallback = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="safe_sandbox",
+        explicit_brain_pool=False,
+        env={},
+        home=empty_home,
+    )
+    assert chosen_fallback is not None and chosen_fallback.id == "api:ollama"
+
+    # 4. Read-only step with only coding CLIs in safe_sandbox -> skips agy, picks claude
+    cli_only_pool = ModelPool([b_agy, b_claude, b_gemini])
+    chosen_ro = _select_worker_brain(
+        cli_only_pool,
+        prefer_coding_cli=False,
+        security_profile="safe_sandbox",
+        explicit_brain_pool=False,
+        env={},
+        home=fake_home,
+    )
+    assert chosen_ro is not None and chosen_ro.id == "cli:claude"
+
+    # 5. Monitored profile preserves host D-Bus/keyring -> cli:agy is allowed
+    chosen_monitored = _select_worker_brain(
+        pool,
+        prefer_coding_cli=True,
+        security_profile="monitored",
+        explicit_brain_pool=False,
+        env={},
+        home=empty_home,
+    )
+    assert chosen_monitored is not None and chosen_monitored.id == "cli:agy"
+
+    # 6. Auth-failure log detector catches interactive OAuth timeouts cleanly
+    assert _looks_like_auth_failure("Authentication required\nError: authentication timed out") is True
+    assert _looks_like_auth_failure("HTTP 401 Unauthorized: invalid api key") is True
+    assert _looks_like_auth_failure("pytest failed: AssertionError in test_cli.py") is False
+
+
+
