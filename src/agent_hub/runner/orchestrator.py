@@ -72,11 +72,11 @@ from agent_hub.runner.os_audit import OsAuditCollector, read_os_audit
 from agent_hub.runner.providers import resolve_brain
 from agent_hub.runner.proxy import DEFAULT_LLM_ALLOWLIST, EgressAllowlistProxy
 from agent_hub.runner.sandbox import (
-    CLI_AUTH_DBUS_SERVICES,
     SandboxPlan,
     build_sandbox_plan,
     default_network_policy_for,
     detect_security_capabilities,
+    llm_dbus_services_for_run,
     start_scoped_dbus_proxy,
     stop_scoped_dbus_proxy,
 )
@@ -704,9 +704,8 @@ class RunOrchestrator:
             stored_inputs["network_allowlist"] = eff_allowlist
         if req.scrub_env is not None:
             stored_inputs["scrub_env"] = req.scrub_env
-        if plan.adapter == "coding-cli":
-            stored_inputs["cli_auth_passthrough"] = req.cli_auth_passthrough
         if plan.adapter in ("coding-cli", "cli-agent"):
+            stored_inputs["cli_auth_passthrough"] = req.cli_auth_passthrough
             stored_inputs["keep_session_open"] = plan.keep_session_open
 
         langfuse_url = build_langfuse_session_url(self.config.langfuse_base_url, run_id)
@@ -1126,17 +1125,21 @@ class RunOrchestrator:
                 if proxy is not None:
                     await proxy.start()
 
+                dbus_services = llm_dbus_services_for_run(
+                    security_profile=security_profile,
+                    cli_auth_passthrough=cli_auth_passthrough,
+                    adapter=record.adapter,
+                    runner_cli=record.runner_cli,
+                    brain_id=record.brain_id,
+                )
                 if (
-                    security_profile == "safe_sandbox"
-                    and cli_auth_passthrough
-                    and record.adapter == "coding-cli"
-                    and record.runner_cli in CLI_AUTH_DBUS_SERVICES
+                    dbus_services
                     and caps.bwrap_works
                     and (sandbox_backend_override or "auto").strip().lower() in ("auto", "bwrap")
                 ):
                     dbus_res = start_scoped_dbus_proxy(
                         run_dir,
-                        services=CLI_AUTH_DBUS_SERVICES[record.runner_cli],
+                        services=dbus_services,
                         host_dbus_address=env.get("DBUS_SESSION_BUS_ADDRESS"),
                     )
                     if dbus_res is not None:
@@ -1161,6 +1164,7 @@ class RunOrchestrator:
                     runner_cli=record.runner_cli,
                     adapter=record.adapter,
                     exec_mode=active.exec_mode,
+                    brain_id=record.brain_id,
                     uds_proxy_path=proxy.unix_socket_path if proxy else None,
                     dbus_proxy_path=dbus_proxy_sock,
                     tcp_proxy_port=proxy.listen_port if proxy else None,

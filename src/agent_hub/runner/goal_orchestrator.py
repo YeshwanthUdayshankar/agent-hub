@@ -97,34 +97,43 @@ def _cli_has_sandbox_auth(
     """
     cid = (cli_id or "").strip().lower()
     base_home = (home or Path.home()).resolve()
+    can_dbus_keyring = security_profile == "safe_sandbox" and can_proxy_cli_keyring_auth(cid, env)
     if cid == "agy":
-        if security_profile != "safe_sandbox":
-            return False
         has_agy_state = (base_home / ".config" / "antigravity").is_dir() or (
             base_home / ".gemini" / "antigravity-cli"
         ).is_dir()
-        return has_agy_state and can_proxy_cli_keyring_auth("agy", env)
+        return has_agy_state and can_dbus_keyring
     if cid == "claude":
-        return (base_home / ".claude" / ".credentials.json").is_file() or bool(
-            env.get("ANTHROPIC_API_KEY")
+        return (
+            (base_home / ".claude" / ".credentials.json").is_file()
+            or bool(env.get("ANTHROPIC_API_KEY"))
+            or ((base_home / ".claude").is_dir() and can_dbus_keyring)
         )
     if cid == "gemini":
-        return (base_home / ".gemini" / "oauth_creds.json").is_file() or bool(
-            env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY")
+        return (
+            (base_home / ".gemini" / "oauth_creds.json").is_file()
+            or bool(env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY"))
+            or ((base_home / ".gemini").is_dir() and can_dbus_keyring)
         )
     if cid == "codex":
-        return (base_home / ".codex" / "auth.json").is_file() or bool(
-            env.get("OPENAI_API_KEY")
+        return (
+            (base_home / ".codex" / "auth.json").is_file()
+            or bool(env.get("OPENAI_API_KEY"))
+            or ((base_home / ".codex").is_dir() and can_dbus_keyring)
         )
     if cid == "opencode":
-        return (base_home / ".local" / "share" / "opencode" / "auth.json").is_file() or any(
-            bool(env.get(k))
-            for k in (
-                "ANTHROPIC_API_KEY",
-                "OPENAI_API_KEY",
-                "GEMINI_API_KEY",
-                "OPENROUTER_API_KEY",
+        return (
+            (base_home / ".local" / "share" / "opencode" / "auth.json").is_file()
+            or any(
+                bool(env.get(k))
+                for k in (
+                    "ANTHROPIC_API_KEY",
+                    "OPENAI_API_KEY",
+                    "GEMINI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                )
             )
+            or ((base_home / ".config" / "opencode").is_dir() and can_dbus_keyring)
         )
     return False
 

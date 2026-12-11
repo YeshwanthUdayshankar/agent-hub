@@ -179,7 +179,9 @@ async def launch_arena_match(
             sandbox_backend=sandbox_backend or "auto",
             auto_approve=True,
             keep_session_open=False,
-            cli_auth_passthrough=bool(cand.get("cli_auth_passthrough", adapter == "coding-cli")),
+            cli_auth_passthrough=bool(
+                cand.get("cli_auth_passthrough", adapter in ("coding-cli", "cli-agent"))
+            ),
         )
         run_rec = await orchestrator.start_run(run_req)
         return {
