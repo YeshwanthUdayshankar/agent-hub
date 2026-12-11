@@ -95,10 +95,11 @@ jobs:
         run: |
           uv run python scripts/build_release.py --skip-npm-install
           uv run python - <<'PY'
-          import glob, json, os, socket, subprocess, tempfile, time, urllib.request
+          import glob, json, os, socket, subprocess, tempfile, time, tomllib, urllib.request
 
-          wheels = sorted(glob.glob("dist/agent_hub_local-*.whl"))
-          assert wheels, "No built wheel found in dist/"
+          expected_version = tomllib.loads(open("pyproject.toml", "rb").read().decode("utf-8"))["project"]["version"]
+          wheels = sorted(glob.glob(f"dist/agent_hub_local-{expected_version}-*.whl"))
+          assert wheels, f"No built wheel found for {expected_version} in dist/"
           wheel_path = wheels[0]
           smoke_root = tempfile.mkdtemp(prefix="ah-xplat-")
 
@@ -108,7 +109,7 @@ jobs:
           )
           parsed = json.loads(doc)
           print("Doctor JSON sandbox capabilities:", parsed["sandbox"])
-          assert parsed["version"] == "0.2.0"
+          assert parsed["version"] == expected_version
 
           with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
               s.bind(("127.0.0.1", 0))
