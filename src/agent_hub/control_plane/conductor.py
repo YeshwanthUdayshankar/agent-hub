@@ -526,7 +526,10 @@ class ControlPlaneConductor:
                                 priority="control_plane",
                                 allow_reroute=True,
                             )
-                            if admit.allowed:
+                            # Only throttle deterministic $0 proposal creation when configured LLM
+                            # quotas exist AND are exhausted; headless/fresh setups (no brains yet)
+                            # should still surface reviewable proposals.
+                            if admit.allowed or not quotas:
                                 prop = await self.propose_app_upgrade(
                                     ControlPlaneUpgradeRequest(
                                         title=f"Auto-remediate recurring failure: {chosen_anomaly['asset_name'] or chosen_anomaly['signature']}"[:180],
@@ -1002,14 +1005,15 @@ class ControlPlaneConductor:
         )
         quotas = await self.db.list_control_plane_quotas()
         healthy_cnt = sum(1 for q in quotas if q.state in ("healthy", "unlimited"))
+        quota_headroom_ok = True if not quotas else admit.allowed
         return await evaluate_upgrade_proposal(
             config=self.config,
             db=self.db,
             title=req.title,
             objective=req.objective,
             goal_evidence=goal_evidence,
-            quota_allowed=admit.allowed,
-            healthy_brains_count=max(healthy_cnt, 1 if admit.allowed else 0),
+            quota_allowed=quota_headroom_ok,
+            healthy_brains_count=max(healthy_cnt, 1 if quota_headroom_ok else 0),
             use_llm_critic=req.use_llm_critic,
         )
 
@@ -1101,6 +1105,7 @@ class ControlPlaneConductor:
         )
         quotas = await self.db.list_control_plane_quotas()
         healthy_cnt = sum(1 for q in quotas if q.state in ("healthy", "unlimited"))
+        quota_headroom_ok = True if not quotas else admit.allowed
 
         scorecard = await evaluate_upgrade_proposal(
             config=self.config,
@@ -1108,8 +1113,8 @@ class ControlPlaneConductor:
             title=req.title,
             objective=req.objective,
             goal_evidence=goal_evidence,
-            quota_allowed=admit.allowed,
-            healthy_brains_count=max(healthy_cnt, 1 if admit.allowed else 0),
+            quota_allowed=quota_headroom_ok,
+            healthy_brains_count=max(healthy_cnt, 1 if quota_headroom_ok else 0),
             use_llm_critic=req.use_llm_critic,
         )
 

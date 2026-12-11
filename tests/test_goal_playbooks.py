@@ -487,4 +487,146 @@ def test_sandbox_compatible_brain_selection_skips_os_keyring_cli(
     assert _looks_like_auth_failure("pytest failed: AssertionError in test_cli.py") is False
 
 
+def test_verifier_rejects_stale_cumulative_diffs_step_limit_and_ask_user() -> None:
+    """Verifier must not false-green on stale cumulative diffs, step-limit exhaustion, doc-only
+    implementation steps, or unanswered ask_user pauses."""
+    from agent_hub.models import GoalIntentRecord
+    from agent_hub.runner.goal_planner import verify_intent_outcome
+
+    now = utc_now_iso()
+    impl_intent = GoalIntentRecord(
+        id="int_impl",
+        campaign_id="goal_v",
+        seq=5,
+        title="Implement & Verify Changes",
+        objective="Implement --version flag and add a unit test in agy-route",
+        anchor="playbook:spec-kit:implement",
+        dedup_key="impl_ver",
+        allow_edits=True,
+        acceptance_criteria=["Modify file(s) implementing --version and add unit tests"],
+        created_at=now,
+    )
+
+    # 1. Cumulative worktree already has 3 spec docs from steps 1-4, but step 5 changed 0 files
+    st_stale, notes_stale = verify_intent_outcome(
+        intent=impl_intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[".specify/memory/constitution.md", ".specify/specs/plan.md", ".specify/specs/tasks.md"],
+        delta_diff_files=[],
+        facts=[],
+        summary_line="Done exploring codebase",
+        log_tail="Reached maximum step limit (10 steps). Review progress above or reply to continue.",
+    )
+    assert st_stale == "failed"
+    assert "maximum step limit" in notes_stale.lower()
+
+    # 2. Implementation step only edited a planning markdown doc (0 code/test files) -> FAIL
+    st_doc_only, notes_doc = verify_intent_outcome(
+        intent=impl_intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[".specify/specs/tasks.md"],
+        delta_diff_files=[".specify/specs/tasks.md"],
+        facts=[],
+        summary_line="Updated tasks.md",
+    )
+    assert st_doc_only == "failed"
+    assert "documentation/spec files" in notes_doc.lower()
+
+    # 3. Implementation step actually wrote Python code + unit test -> VERIFIED
+    st_real, notes_real = verify_intent_outcome(
+        intent=impl_intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[".specify/specs/tasks.md", "agy_route.py", "tests/test_agy_route.py"],
+        delta_diff_files=["agy_route.py", "tests/test_agy_route.py"],
+        facts=[],
+        summary_line="Implemented --version and pytest passed",
+    )
+    assert st_real == "verified"
+    assert "2 delta diff file(s)" in notes_real
+
+    # 4. Read-only scan step hitting max step limit without report artifacts -> FAIL
+    ro_intent = GoalIntentRecord(
+        id="int_ro",
+        campaign_id="goal_v",
+        seq=2,
+        title="Dependency & CVE Vulnerability Scan",
+        objective="Run Trivy CVE scan on spire-k8s",
+        anchor="scan:trivy",
+        dedup_key="ro_trivy",
+        allow_edits=False,
+        acceptance_criteria=["Produce CVE findings summary"],
+        created_at=now,
+    )
+    st_ro_limit, notes_ro_limit = verify_intent_outcome(
+        intent=ro_intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[],
+        facts=[],
+        summary_line="Tool search finished",
+        log_tail="Reached maximum step limit (8 steps). Review progress above or reply to continue.",
+    )
+    assert st_ro_limit == "failed"
+    assert "maximum step limit" in notes_ro_limit.lower()
+
+    # 5. Read-only scan step pausing on ask_user without artifacts -> FAIL
+    st_ask, notes_ask = verify_intent_outcome(
+        intent=ro_intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[],
+        facts=[],
+        summary_line="Would you like me to write a config file?",
+        paused_for_input=True,
+    )
+    assert st_ask == "failed"
+    assert "ask_user" in notes_ask.lower()
+
+
+@pytest.mark.asyncio
+async def test_create_goal_playbook_id_none_opts_out_of_default_playbook(tmp_path: Path) -> None:
+    """Passing playbook_id='none' should cleanly opt out of the workspace default playbook (HTTP 200, not 404)."""
+    ws = tmp_path / "ws"
+    repo = ws / "demo-repo"
+    repo.mkdir(parents=True)
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+    cfg = load_config(roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False)
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            pb_res = await client.post(
+                "/api/goal-playbooks",
+                json={
+                    "name": "default-sdd",
+                    "description": "Default playbook",
+                    "stages": [{"id": "s1", "title": "Spec", "objective_template": "Write spec for {goal}", "allow_edits": True}],
+                    "is_default": True,
+                },
+            )
+            assert pb_res.status_code == 200, pb_res.text
+
+            goal_res = await client.post(
+                "/api/goals",
+                json={
+                    "title": "Opt-out Goal",
+                    "goal_prompt": "Quick read-only audit of demo-repo",
+                    "playbook_id": "none",
+                },
+            )
+            assert goal_res.status_code == 200, goal_res.text
+            assert goal_res.json()["playbook_id"] is None
+
+
+
 

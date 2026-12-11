@@ -611,6 +611,9 @@ export interface GoalBrainPoolItem {
   cooldown_reason: string;
   success_count: number;
   fail_count: number;
+  quota_state?: "unlimited" | "healthy" | "soft_reroute" | "hard_reserved" | "cooldown" | string | null;
+  effective_remaining_pct?: number | null;
+  live_window_label?: string | null;
 }
 
 export interface GoalWorktreeDiff {

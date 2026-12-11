@@ -676,20 +676,49 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
         {brain_pool_status.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2.5 text-[11px]">
             <span className="text-slate-400">ModelPool:</span>
-            {brain_pool_status.map((b) => (
-              <span
-                key={b.id}
-                title={b.cooldown_reason || `${b.name} (${b.model || "default"})`}
-                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
-                  b.status === "cooldown"
-                    ? "border-amber-600/60 bg-amber-950/50 text-amber-300"
-                    : "border-emerald-700/40 bg-emerald-950/30 text-emerald-300"
-                }`}
-              >
-                {b.id}
-                {b.status === "cooldown" ? ` (cooldown ${b.cooldown_remaining_s}s)` : ""}
-              </span>
-            ))}
+            {brain_pool_status.map((b) => {
+              const qState = b.quota_state || null;
+              const remPct =
+                typeof b.effective_remaining_pct === "number"
+                  ? Math.round(b.effective_remaining_pct)
+                  : null;
+              const isHardReserved = qState === "hard_reserved" || qState === "cooldown";
+              const isSoftReroute = qState === "soft_reroute";
+              const badgeCls =
+                b.status === "cooldown"
+                  ? "border-amber-600/60 bg-amber-950/50 text-amber-300"
+                  : isHardReserved
+                    ? "border-rose-600/60 bg-rose-950/50 text-rose-300"
+                    : isSoftReroute
+                      ? "border-amber-600/60 bg-amber-950/40 text-amber-300"
+                      : "border-emerald-700/40 bg-emerald-950/30 text-emerald-300";
+              const statusSuffix =
+                b.status === "cooldown"
+                  ? ` (cooldown ${b.cooldown_remaining_s}s)`
+                  : isHardReserved
+                    ? ` (reserved${remPct !== null ? ` ${remPct}%` : ""})`
+                    : isSoftReroute
+                      ? ` (soft-reroute${remPct !== null ? ` ${remPct}%` : ""})`
+                      : qState === "unlimited"
+                        ? " (local ∞)"
+                        : remPct !== null && remPct < 100
+                          ? ` (${remPct}%)`
+                          : "";
+              const tipParts = [
+                b.cooldown_reason || `${b.name} (${b.model || "default"})`,
+                b.live_window_label ? `Quota: ${b.live_window_label}` : null,
+              ].filter(Boolean);
+              return (
+                <span
+                  key={b.id}
+                  title={tipParts.join(" · ")}
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${badgeCls}`}
+                >
+                  {b.id}
+                  {statusSuffix}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>

@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from agent_hub.config import load_config
 from agent_hub.control_plane.llm_governor import parse_agy_usage_output
 from agent_hub.models import ControlPlaneQuotaPolicyRecord
+from agent_hub.scanner import utc_now_iso
 from agent_hub.server import create_app
 
 
@@ -535,6 +536,199 @@ def test_extract_rate_limit_telemetry_parses_anthropic_openai_and_429() -> None:
     assert t_oai["cooldown_seconds"] == 45.0
 
     assert extract_rate_limit_telemetry("http://127.0.0.1:11434/v1/chat/completions", {}) is None
+
+
+@pytest.mark.asyncio
+async def test_quota_governor_reroutes_coding_edits_to_healthy_cli_before_local_ollama(
+    tmp_path: Path,
+) -> None:
+    """When cli:agy is hard_reserved, coding edits (prefer_coding_cli=True) must reroute to another
+    healthy coding CLI (e.g. cli:claude) before spilling over to local api:ollama, while read-only
+    background calls still prefer local api:ollama; Goal detail brain_pool_status must expose quota_state."""
+    ws = tmp_path / "ws"
+    repo = ws / "sample-repo"
+    repo.mkdir(parents=True)
+    (repo / "README.md").write_text("# Sample\n", encoding="utf-8")
+
+    cfg = load_config(roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False)
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        now = utc_now_iso()
+        db = app.state.db
+        gov = app.state.goal_orchestrator.llm_governor
+
+        await db.upsert_control_plane_quota(
+            ControlPlaneQuotaPolicyRecord(
+                brain_id="cli:agy",
+                provider="coding-cli",
+                display_name="Antigravity CLI",
+                soft_reserve_pct=25.0,
+                hard_reserve_pct=15.0,
+                live_remaining_pct=5.0,
+                live_window_label="Gemini 5h: 5%",
+                effective_remaining_pct=5.0,
+                state="hard_reserved",
+                updated_at=now,
+            )
+        )
+        await db.upsert_control_plane_quota(
+            ControlPlaneQuotaPolicyRecord(
+                brain_id="cli:claude",
+                provider="coding-cli",
+                display_name="Claude Code",
+                soft_reserve_pct=25.0,
+                hard_reserve_pct=15.0,
+                effective_remaining_pct=100.0,
+                state="healthy",
+                updated_at=now,
+            )
+        )
+        await db.upsert_control_plane_quota(
+            ControlPlaneQuotaPolicyRecord(
+                brain_id="api:ollama",
+                provider="openai-compat",
+                display_name="Ollama Local",
+                soft_reserve_pct=25.0,
+                hard_reserve_pct=15.0,
+                effective_remaining_pct=100.0,
+                state="unlimited",
+                live_window_label="Local model (unlimited)",
+                updated_at=now,
+            )
+        )
+
+        # 1. Coding edit step prefers healthy coding CLI over local Ollama
+        dec_code = await gov.admit_brain_call(
+            requested_brain_id="cli:agy",
+            candidate_brain_ids=["api:ollama", "cli:agy", "cli:claude"],
+            priority="background",
+            allow_reroute=True,
+            prefer_coding_cli=True,
+        )
+        assert dec_code.allowed is True
+        assert dec_code.rerouted is True
+        assert dec_code.selected_brain_id == "cli:claude"
+
+        # 2. Read-only / non-coding background call still prefers cost-free local Ollama
+        dec_ro = await gov.admit_brain_call(
+            requested_brain_id="cli:agy",
+            candidate_brain_ids=["api:ollama", "cli:agy", "cli:claude"],
+            priority="background",
+            allow_reroute=True,
+            prefer_coding_cli=False,
+        )
+        assert dec_ro.allowed is True
+        assert dec_ro.rerouted is True
+        assert dec_ro.selected_brain_id == "api:ollama"
+
+        # 3. When ALL coding CLIs are hard_reserved, coding edits gracefully spill over to api:ollama
+        await db.upsert_control_plane_quota(
+            ControlPlaneQuotaPolicyRecord(
+                brain_id="cli:claude",
+                provider="coding-cli",
+                display_name="Claude Code",
+                soft_reserve_pct=25.0,
+                hard_reserve_pct=15.0,
+                live_remaining_pct=10.0,
+                effective_remaining_pct=10.0,
+                state="hard_reserved",
+                updated_at=now,
+            )
+        )
+        dec_spill = await gov.admit_brain_call(
+            requested_brain_id="cli:agy",
+            candidate_brain_ids=["api:ollama", "cli:agy", "cli:claude"],
+            priority="background",
+            allow_reroute=True,
+            prefer_coding_cli=True,
+        )
+        assert dec_spill.allowed is True
+        assert dec_spill.selected_brain_id == "api:ollama"
+
+        # 4. GoalOrchestrator._enrich_pool_status_with_quotas merges live quota_state & remaining %
+        enriched = await app.state.goal_orchestrator._enrich_pool_status_with_quotas(
+            [
+                {"id": "cli:agy", "name": "Antigravity CLI", "status": "healthy"},
+                {"id": "api:ollama", "name": "Ollama", "status": "healthy"},
+            ]
+        )
+        by_id = {x["id"]: x for x in enriched}
+        assert by_id["cli:agy"]["quota_state"] == "hard_reserved"
+        assert by_id["cli:agy"]["effective_remaining_pct"] == 5.0
+        assert by_id["cli:agy"]["live_window_label"] == "Gemini 5h: 5%"
+        assert by_id["api:ollama"]["quota_state"] == "unlimited"
+
+
+@pytest.mark.asyncio
+async def test_control_plane_upgrade_gate_works_with_zero_configured_brains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simulate a clean headless CI runner (no Ollama, no coding CLIs detected):
+    deterministic $0 upgrade proposals & Goal Discovery must NOT be falsely deferred
+    as 'tight LLM quota' when zero brains are configured."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import agent_hub.control_plane.llm_governor as gov_mod
+    from agent_hub.models import GoalCampaignRecord, RunRecord
+
+    monkeypatch.setattr(
+        gov_mod,
+        "detect_brains",
+        lambda *_a, **_kw: SimpleNamespace(brains=[]),
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = load_config(roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False)
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            now = datetime.now(UTC).isoformat()
+            # 1. Recurring failure heartbeat creates pending_approval even with 0 detected brains
+            for idx in range(2):
+                await app.state.db.create_run(
+                    RunRecord(
+                        id=f"run_ci_zero_{idx}",
+                        asset_name="Zero Brain Check",
+                        adapter="cli-engine",
+                        target_path=str(ws),
+                        isolation_mode="direct",
+                        exec_mode="stream",
+                        status="failed",
+                        exit_code=1,
+                        log_path=str(tmp_path / f"zero_{idx}.log"),
+                        artifact_dir=str(tmp_path / f"zart_{idx}"),
+                        started_at=now,
+                        finished_at=now,
+                    )
+                )
+            await client.post("/api/control-plane/tick")
+            ov = (await client.get("/api/control-plane")).json()
+            assert len(ov["quotas"]) == 0
+            assert len(ov["pending_upgrades"]) == 1
+
+            # 2. Goal Upgrade Discovery also recommends (pending_approval) with 0 detected brains
+            await app.state.db.create_goal(
+                GoalCampaignRecord(
+                    id="goal_ci_k8s",
+                    title="Deploy FastAPI to Kubernetes with Helm",
+                    goal_prompt="Build Helm charts and deploy our FastAPI service to Kubernetes cluster via kubectl.",
+                    status="awaiting_approval",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            disc = (await client.post("/api/control-plane/upgrades/discover")).json()
+            k8s = [c for c in disc["created"] if "Kubernetes" in c["title"]]
+            assert len(k8s) == 1
+            assert k8s[0]["status"] == "pending_approval"
+
+
 
 
 
