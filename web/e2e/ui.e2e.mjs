@@ -1107,10 +1107,23 @@ engines:
     await page.getByRole("heading", { name: "fastapi-patterns" }).waitFor({ timeout: 10000 });
     console.log("✓ Flow 24: GitHub Skill & Agent Repository Search (Summary + README preview, native SKILL.md import & README-synthesized Subagent) verified");
 
+    // 25. Goal Playbooks & Pinned Default Methodology (Pin in Library -> Active Methodology Bar & Pipeline in #/goals)
+    await page.getByRole("button", { name: /^Pin to All Goals$/i }).click();
+    await page.getByRole("button", { name: /Pinned to All Goals/i }).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByRole("button", { name: /^Goals/ }).click();
+    await page.getByText(/Active Goal Methodology:/i).waitFor({ timeout: 10000 });
+    await page.getByText(/fastapi-patterns \(Default\)/i).first().waitFor({ timeout: 10000 });
+    await page.getByText(/1\. Apply fastapi-patterns Methodology/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Import from GitHub URL/i }).click();
+    await page.getByPlaceholder(/https:\/\/github\.com\/github\/spec-kit/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /^Unpin Default$/i }).click();
+    await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 24 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 25 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

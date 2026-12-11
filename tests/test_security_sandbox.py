@@ -377,3 +377,197 @@ async def test_canary_trap_fifo_fallback_triggers_when_inotify_exhausted(tmp_pat
     finally:
         watcher.stop()
         watcher._libc.inotify_init1 = orig_init  # type: ignore[assignment]
+
+
+def test_scoped_dbus_keyring_exception_applies_to_all_llm_calls_in_safe_sandbox(tmp_path: Path) -> None:
+    """Scoped xdg-dbus-proxy socket (org.freedesktop.secrets) is mounted for ANY LLM call
+    (coding-cli such as agy/claude/gemini/codex, cli-agent, or brain-backed runners) under
+    safe_sandbox with cli_auth_passthrough=True — never for non-LLM cli-engine runs,
+    airgapped runs, or cli_auth_passthrough=False."""
+    from agent_hub.models import SecurityCapabilities
+    from agent_hub.runner.sandbox import (
+        DEFAULT_LLM_DBUS_SERVICES,
+        build_sandbox_plan,
+        llm_dbus_services_for_run,
+    )
+
+    assert DEFAULT_LLM_DBUS_SERVICES == ["org.freedesktop.secrets"]
+    assert llm_dbus_services_for_run(
+        security_profile="safe_sandbox", cli_auth_passthrough=True, adapter="coding-cli", runner_cli="agy"
+    ) == ["org.freedesktop.secrets"]
+    assert llm_dbus_services_for_run(
+        security_profile="safe_sandbox", cli_auth_passthrough=True, adapter="coding-cli", runner_cli="claude"
+    ) == ["org.freedesktop.secrets"]
+    assert llm_dbus_services_for_run(
+        security_profile="safe_sandbox", cli_auth_passthrough=True, adapter="cli-agent", brain_id="api:anthropic"
+    ) == ["org.freedesktop.secrets"]
+    assert llm_dbus_services_for_run(
+        security_profile="safe_sandbox", cli_auth_passthrough=True, adapter="cli-engine", brain_id="api:ollama"
+    ) == ["org.freedesktop.secrets"]
+    assert (
+        llm_dbus_services_for_run(
+            security_profile="safe_sandbox", cli_auth_passthrough=True, adapter="cli-engine", runner_cli=None
+        )
+        == []
+    )
+    assert (
+        llm_dbus_services_for_run(
+            security_profile="airgapped", cli_auth_passthrough=True, adapter="coding-cli", runner_cli="agy"
+        )
+        == []
+    )
+    assert (
+        llm_dbus_services_for_run(
+            security_profile="safe_sandbox", cli_auth_passthrough=False, adapter="cli-agent", brain_id="api:openai"
+        )
+        == []
+    )
+
+    ws = tmp_path / "ws"
+    art = tmp_path / "artifacts"
+    run_dir = tmp_path / "run"
+    ws.mkdir()
+    art.mkdir()
+    run_dir.mkdir()
+    fake_dbus = tmp_path / "dbus-auth.sock"
+    fake_dbus.write_text("", encoding="utf-8")
+
+    caps = SecurityCapabilities(
+        platform="linux",
+        bwrap_installed=True,
+        bwrap_works=True,
+        strace_installed=False,
+        strace_works=False,
+        recommended_backend="bwrap",
+    )
+
+    # 1. safe_sandbox + coding-cli (agy, claude, gemini) -> mounts scoped D-Bus socket
+    for cli_name in ("agy", "claude", "gemini"):
+        plan_cli = build_sandbox_plan(
+            argv=["/bin/true"],
+            cwd=ws,
+            target_path=ws,
+            worktree_path=None,
+            artifact_dir=art,
+            run_dir=run_dir,
+            extra_ro_dirs=[],
+            full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+            explicit_profile_keys=set(),
+            security_profile="safe_sandbox",
+            network_policy="allowlist",
+            network_allowlist=None,
+            scrub_env=True,
+            cli_auth_passthrough=True,
+            runner_cli=cli_name,
+            adapter="coding-cli",
+            exec_mode="stream",
+            dbus_proxy_path=fake_dbus,
+            capabilities_override=caps,
+        )
+        assert plan_cli.env.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/tmp/agent-hub-dbus.sock"
+        assert "/tmp/agent-hub-dbus.sock" in plan_cli.wrapped_argv
+        assert any(m.path == "/tmp/agent-hub-dbus.sock" and m.role == "cli_auth" for m in plan_cli.mounts)
+        assert any("org.freedesktop.secrets" in n for n in plan_cli.notes)
+
+    # 2. safe_sandbox + cli-agent (model-API LLM call) -> mounts scoped D-Bus socket
+    plan_agent = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli=None,
+        adapter="cli-agent",
+        brain_id="api:anthropic",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert plan_agent.env.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=/tmp/agent-hub-dbus.sock"
+    assert "/tmp/agent-hub-dbus.sock" in plan_agent.wrapped_argv
+
+    # 3. safe_sandbox + non-LLM deterministic cli-engine -> NEVER mounts D-Bus socket
+    plan_non_llm = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli=None,
+        adapter="cli-engine",
+        brain_id=None,
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_non_llm.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_non_llm.wrapped_argv
+
+    # 4. airgapped + LLM call -> NEVER mounts D-Bus socket
+    plan_air = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="airgapped",
+        network_policy="none",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=True,
+        runner_cli="agy",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_air.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_air.wrapped_argv
+
+    # 5. safe_sandbox + LLM call + cli_auth_passthrough=False -> NEVER mounts D-Bus socket
+    plan_no_pass = build_sandbox_plan(
+        argv=["/bin/true"],
+        cwd=ws,
+        target_path=ws,
+        worktree_path=None,
+        artifact_dir=art,
+        run_dir=run_dir,
+        extra_ro_dirs=[],
+        full_env={"PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"},
+        explicit_profile_keys=set(),
+        security_profile="safe_sandbox",
+        network_policy="allowlist",
+        network_allowlist=None,
+        scrub_env=True,
+        cli_auth_passthrough=False,
+        runner_cli="agy",
+        adapter="coding-cli",
+        exec_mode="stream",
+        dbus_proxy_path=fake_dbus,
+        capabilities_override=caps,
+    )
+    assert "DBUS_SESSION_BUS_ADDRESS" not in plan_no_pass.env
+    assert "/tmp/agent-hub-dbus.sock" not in plan_no_pass.wrapped_argv
+

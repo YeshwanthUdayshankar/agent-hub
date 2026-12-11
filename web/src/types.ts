@@ -509,6 +509,9 @@ export interface GoalCampaignRecord {
   max_tokens_budget?: number | null;
   max_duration_seconds?: number | null;
   auto_resume?: boolean;
+  playbook_id?: string | null;
+  playbook_name?: string | null;
+  pinned_asset_ids?: string[];
   campaign_worktrees: Record<string, Record<string, string>>;
   planner_summary: string;
   final_report_md: string;
@@ -1638,4 +1641,41 @@ export interface GitHubCloneBuildResponse {
   asset: AssetInfo | null;
   cloned_repo: RepoInfo | null;
   scan: { repos: number; assets: number; components?: number };
+}
+
+export interface GoalPlaybookStage {
+  id: string;
+  title: string;
+  objective_template: string;
+  anchor: string;
+  run_mode: "direct" | "agent";
+  allow_edits: boolean;
+  skip_if_exists: string[];
+  depends_on_prev: boolean;
+  acceptance_criteria: string[];
+}
+
+export interface GoalPlaybookRecord {
+  id: string;
+  name: string;
+  description: string;
+  source_repo: string | null;
+  asset_id: string | null;
+  asset_name: string | null;
+  mcp_server_id: string | null;
+  stages: GoalPlaybookStage[];
+  instructions: string;
+  is_default: boolean;
+  repo_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalPlaybookFromGitHubResponse {
+  playbook: GoalPlaybookRecord;
+  asset: AssetInfo | null;
+  cloned_repo_path: string;
+  reused_existing_clone: boolean;
+  security: GitHubSecurityScan;
+  scan: { repos: number; assets: number };
 }

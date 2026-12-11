@@ -60,11 +60,13 @@ from agent_hub.runner.goal_planner import (
     evaluate_graph_wakeup,
     generate_goal_plan,
     render_execution_plan_markdown,
+    resolve_playbook_for_repos,
     verify_intent_outcome,
 )
 from agent_hub.runner.mcp_client import call_mcp_tool
 from agent_hub.runner.orchestrator import RunOrchestrator
-from agent_hub.runner.providers import ModelPool, resolve_brain_pool
+from agent_hub.runner.providers import ModelPool, ResolvedBrain, resolve_brain_pool
+from agent_hub.runner.sandbox import can_proxy_cli_keyring_auth
 from agent_hub.runner.worktree import (
     apply_worktree_changes,
     create_worktree,
@@ -76,6 +78,122 @@ from agent_hub.runner.worktree import (
 from agent_hub.scanner import scan_workspace, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+
+def _cli_has_sandbox_auth(
+    cli_id: str | None,
+    env: dict[str, str],
+    *,
+    home: Path | None = None,
+    security_profile: str = "safe_sandbox",
+) -> bool:
+    """Return True if a coding CLI can authenticate inside a strict OS sandbox
+    (bwrap / Seatbelt).
+
+    CLIs that store OAuth tokens in mounted credential files (or accept API keys
+    via env profiles) return True; OS-keyring CLIs in CLI_AUTH_DBUS_SERVICES (such as
+    ``agy``) return True under ``safe_sandbox`` when a filtered ``xdg-dbus-proxy``
+    exception can safely expose ``org.freedesktop.secrets`` (never under ``airgapped``).
+    """
+    cid = (cli_id or "").strip().lower()
+    base_home = (home or Path.home()).resolve()
+    can_dbus_keyring = security_profile == "safe_sandbox" and can_proxy_cli_keyring_auth(cid, env)
+    if cid == "agy":
+        has_agy_state = (base_home / ".config" / "antigravity").is_dir() or (
+            base_home / ".gemini" / "antigravity-cli"
+        ).is_dir()
+        return has_agy_state and can_dbus_keyring
+    if cid == "claude":
+        return (
+            (base_home / ".claude" / ".credentials.json").is_file()
+            or bool(env.get("ANTHROPIC_API_KEY"))
+            or ((base_home / ".claude").is_dir() and can_dbus_keyring)
+        )
+    if cid == "gemini":
+        return (
+            (base_home / ".gemini" / "oauth_creds.json").is_file()
+            or bool(env.get("GEMINI_API_KEY") or env.get("GOOGLE_API_KEY"))
+            or ((base_home / ".gemini").is_dir() and can_dbus_keyring)
+        )
+    if cid == "codex":
+        return (
+            (base_home / ".codex" / "auth.json").is_file()
+            or bool(env.get("OPENAI_API_KEY"))
+            or ((base_home / ".codex").is_dir() and can_dbus_keyring)
+        )
+    if cid == "opencode":
+        return (
+            (base_home / ".local" / "share" / "opencode" / "auth.json").is_file()
+            or any(
+                bool(env.get(k))
+                for k in (
+                    "ANTHROPIC_API_KEY",
+                    "OPENAI_API_KEY",
+                    "GEMINI_API_KEY",
+                    "OPENROUTER_API_KEY",
+                )
+            )
+            or ((base_home / ".config" / "opencode").is_dir() and can_dbus_keyring)
+        )
+    return False
+
+
+def _select_worker_brain(
+    pool: ModelPool,
+    *,
+    prefer_coding_cli: bool,
+    security_profile: str,
+    explicit_brain_pool: bool,
+    env: dict[str, str],
+    home: Path | None = None,
+) -> ResolvedBrain | None:
+    """Select the healthiest worker brain while respecting strict-sandbox auth compatibility."""
+    in_strict_sandbox = security_profile in ("safe_sandbox", "airgapped")
+    if prefer_coding_cli and not explicit_brain_pool:
+        for cand in pool.brains:
+            if cand.kind != "coding-cli" or not pool.is_healthy(cand.id):
+                continue
+            if in_strict_sandbox and not _cli_has_sandbox_auth(
+                cand.coding_cli_id, env, home=home, security_profile=security_profile
+            ):
+                continue
+            return cand
+
+    # Prefer healthy direct model APIs (no OS keyring dependency inside strict sandboxes).
+    for cand in pool.brains:
+        if cand.kind == "model-api" and pool.is_healthy(cand.id):
+            return cand
+
+    # If only coding CLIs are healthy in a strict sandbox (auto mode), pick one with
+    # verified sandbox auth before falling back to unauthenticated CLIs.
+    if in_strict_sandbox and not explicit_brain_pool:
+        for cand in pool.brains:
+            if (
+                cand.kind == "coding-cli"
+                and pool.is_healthy(cand.id)
+                and _cli_has_sandbox_auth(
+                    cand.coding_cli_id, env, home=home, security_profile=security_profile
+                )
+            ):
+                return cand
+
+    return pool.next_healthy(prefer_kind="model-api")
+
+
+_AUTH_FAILURE_MARKERS: tuple[str, ...] = (
+    "authentication required",
+    "authentication failed",
+    "authentication timed out",
+    "not logged in",
+    "invalid api key",
+    "401 unauthorized",
+    "please log in",
+)
+
+
+def _looks_like_auth_failure(text: str) -> bool:
+    low = text.lower()
+    return any(tok in low for tok in _AUTH_FAILURE_MARKERS)
 
 
 @dataclass
@@ -1010,8 +1128,42 @@ class GoalOrchestrator:
             )
         )
 
-        all_repos = {r.id: r for r in await self.db.list_repos()}
+        all_repos_list = await self.db.list_repos()
+        all_repos = {r.id: r for r in all_repos_list}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
+
+        # Auto-resolve target repo from prompt when user didn't pass explicit target_repo_ids
+        # (excluding managed cloned capability repos under <data_dir>/repos/ like github--spec-kit!)
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        if not valid_repo_ids:
+            prompt_low = req.goal_prompt.lower()
+            user_repos = [
+                r
+                for r in all_repos_list
+                if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+            ]
+            # Longest repo name first so 'agent-hub-local' beats 'agent'
+            for r in sorted(user_repos, key=lambda x: len(x.name), reverse=True):
+                rname = r.name.lower()
+                if len(rname) >= 3 and re.search(rf"(?<![a-z0-9_-]){re.escape(rname)}(?![a-z0-9_-])", prompt_low):
+                    valid_repo_ids.append(r.id)
+                    break
+
+        # Resolve active Goal Playbook (explicit override -> workspace/repo default -> none)
+        active_playbook = None
+        if req.playbook_id:
+            active_playbook = await self.db.get_goal_playbook(req.playbook_id)
+            if active_playbook is None:
+                raise FileNotFoundError(f"Goal playbook not found: {req.playbook_id}")
+        elif req.use_default_playbook:
+            active_playbook = await self.db.get_default_goal_playbook(valid_repo_ids)
+
+        merged_pinned: list[str] = []
+        for aid in list(req.pinned_asset_ids):
+            if aid and aid not in merged_pinned:
+                merged_pinned.append(aid)
+        if active_playbook and active_playbook.asset_id and active_playbook.asset_id not in merged_pinned:
+            merged_pinned.append(active_playbook.asset_id)
 
         parent: GoalCampaignRecord | None = None
         parent_facts: list[GoalFactRecord] = []
@@ -1067,6 +1219,9 @@ class GoalOrchestrator:
             max_tokens_budget=req.max_tokens_budget,
             max_duration_seconds=req.max_duration_seconds,
             auto_resume=req.auto_resume,
+            playbook_id=active_playbook.id if active_playbook else None,
+            playbook_name=active_playbook.name if active_playbook else None,
+            pinned_asset_ids=merged_pinned,
             created_at=now,
             updated_at=now,
         )
@@ -1147,6 +1302,8 @@ class GoalOrchestrator:
         self._active[campaign_id] = act
         assets = await self.db.list_assets()
         detail_msg = f"Catalog: {len(all_repos)} repo(s), {len(assets)} agent/skill/CLI capability(ies) · Pool size: {len(pool.brains)}"
+        if active_playbook is not None:
+            detail_msg += f" · Active Playbook: {active_playbook.name} ({len(active_playbook.stages)} stage(s))"
         if parent is not None:
             detail_msg += f" · Inherited {len(parent_facts)} fact(s) & {inherited_traces} trace(s) from {parent.id}"
         await self._emit_event(
@@ -1297,10 +1454,16 @@ class GoalOrchestrator:
             self._active[campaign_id] = act
 
         all_repos_list = await self.db.list_repos()
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        user_repos_list = [
+            r
+            for r in all_repos_list
+            if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+        ]
         target_repos = (
             [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
             if campaign.target_repo_ids
-            else all_repos_list
+            else user_repos_list
         )
         assets = await self.db.list_assets()
         mcp_servers = await self.db.list_mcp_servers()
@@ -1322,6 +1485,22 @@ class GoalOrchestrator:
         def _on_failover(failed_id: str, next_id: str, msg: str) -> None:
             failover_notes.append((failed_id, next_id, msg))
 
+        playbook_context: dict[str, Any] | None = None
+        if campaign.playbook_id:
+            pb = await self.db.get_goal_playbook(campaign.playbook_id)
+            if pb is not None:
+                playbook_context = resolve_playbook_for_repos(pb, target_repos, campaign.goal_prompt)
+                skipped = playbook_context.get("skipped_stages") or []
+                if skipped:
+                    skipped_summary = ", ".join(f"{s['title']} ({s['reason']})" for s in skipped)
+                    await self._emit_event(
+                        campaign_id,
+                        "planner",
+                        f"Playbook '{pb.name}' auto-skipped {len(skipped)} already-initialized stage(s)",
+                        skipped_summary,
+                        {"playbook_id": pb.id, "skipped_stages": skipped},
+                    )
+
         try:
             plan_res = await asyncio.to_thread(
                 generate_goal_plan,
@@ -1337,6 +1516,7 @@ class GoalOrchestrator:
                 workspace_knowledge=ws_knowledge,
                 context_pack=context_pack,
                 all_repos=all_repos_list,
+                playbook_context=playbook_context,
                 revision_feedback=revision_feedback,
                 on_failover=_on_failover,
             )
@@ -1765,10 +1945,16 @@ class GoalOrchestrator:
 
         _, env = await self._build_pool_for_campaign(campaign)
         all_repos_list = await self.db.list_repos()
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        user_repos_list = [
+            r
+            for r in all_repos_list
+            if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+        ]
         target_repos = (
             [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
             if campaign.target_repo_ids
-            else all_repos_list
+            else user_repos_list
         )
         assets = await self.db.list_assets()
         intents = await self.db.list_goal_intents(campaign_id)
@@ -2040,8 +2226,30 @@ class GoalOrchestrator:
         use_target_path = None if use_target_repo_id else str(scratch_ws)
         use_isolation = "worktree" if (use_target_repo_id and shared_wt_path is not None) else "direct"
 
-        # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover
-        primary_brain = act.pool.next_healthy(prefer_kind="model-api")
+        # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover.
+        # For edit-enabled skill/subagent/coding tasks (not CLI engines) without an explicit user brain_pool,
+        # prefer a sandbox-compatible coding CLI (one with file-based credentials such as claude/gemini/codex,
+        # skipping OS-keyring-only CLIs like agy inside bwrap safe_sandbox) before falling back to model-api.
+        prefer_coding_cli = bool(
+            intent.allow_edits
+            and not campaign.brain_pool
+            and intent.assigned_asset_kind != "cli-engine"
+            and not intent.cli_command
+        )
+        worker_env, _ = build_run_env(
+            self.config,
+            run_id=campaign.id,
+            target_path=cdir,
+            artifact_dir=cdir,
+            env_profile=campaign.env_profile,
+        )
+        primary_brain = _select_worker_brain(
+            act.pool,
+            prefer_coding_cli=prefer_coding_cli,
+            security_profile=campaign.security_profile,
+            explicit_brain_pool=bool(campaign.brain_pool),
+            env=worker_env,
+        )
         fallback_brains: list[dict[str, Any]] = []
         if primary_brain is not None and primary_brain.kind == "model-api":
             for b in act.pool.brains:
@@ -2280,6 +2488,26 @@ class GoalOrchestrator:
             )
             intent_status = "completed" if ver_status != "failed" else "failed"
             worker_failed = intent_status == "failed"
+            if worker_failed and chosen_brain_id != "direct-cli":
+                log_tail = ""
+                if lp.is_file():
+                    try:
+                        raw_log = lp.read_text(encoding="utf-8", errors="replace")
+                        log_tail = raw_log[-2048:]
+                    except OSError:
+                        log_tail = ""
+                err_probe = f"{summary_line} {' '.join(f.detail for f in facts[:2])} {log_tail}"
+                if _looks_like_auth_failure(err_probe):
+                    nxt_b, fail_msg = act.pool.mark_failed(
+                        chosen_brain_id, "Authentication failed inside sandbox", rate_limited=False
+                    )
+                    await self._emit_event(
+                        campaign.id,
+                        "failover",
+                        f"Brain '{chosen_brain_id}' auth failed inside sandbox — failing over",
+                        fail_msg + (f" (next: {nxt_b.id})" if nxt_b else ""),
+                        {"failed_brain": chosen_brain_id, "next_brain": nxt_b.id if nxt_b else None},
+                    )
             try:
                 await self.db.insert_learning_episode(
                     LearningEpisodeRecord(

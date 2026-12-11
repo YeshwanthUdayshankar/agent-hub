@@ -53,13 +53,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let structuredDetail: Record<string, unknown> | null = null;
     try {
-      const err = (await res.json()) as { detail?: string };
-      if (err.detail) detail = err.detail;
+      const err = (await res.json()) as { detail?: string | Record<string, unknown> };
+      if (typeof err.detail === "string" && err.detail) {
+        detail = err.detail;
+      } else if (err.detail && typeof err.detail === "object") {
+        structuredDetail = err.detail;
+        if (typeof err.detail.message === "string" && err.detail.message) {
+          detail = err.detail.message;
+        }
+      }
     } catch {
       // ignore
     }
-    throw new Error(detail);
+    const e = new Error(detail) as Error & {
+      status?: number;
+      detail?: Record<string, unknown> | null;
+    };
+    e.status = res.status;
+    e.detail = structuredDetail;
+    throw e;
   }
   const ct = res.headers.get("content-type") || "";
   if (ct.includes("application/json")) {
@@ -334,11 +348,51 @@ export const api = {
     max_tokens_budget?: number | null;
     max_duration_seconds?: number | null;
     auto_resume?: boolean;
+    playbook_id?: string | null;
+    use_default_playbook?: boolean;
+    pinned_asset_ids?: string[];
   }) =>
     request<GoalCampaignRecord>("/api/goals", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  goalPlaybooks: () => request<import("./types").GoalPlaybookRecord[]>("/api/goal-playbooks"),
+  createGoalPlaybook: (payload: {
+    name: string;
+    description?: string;
+    source_repo?: string | null;
+    asset_id?: string | null;
+    mcp_server_id?: string | null;
+    stages?: import("./types").GoalPlaybookStage[];
+    instructions?: string;
+    is_default?: boolean;
+    repo_ids?: string[];
+  }) =>
+    request<import("./types").GoalPlaybookRecord>("/api/goal-playbooks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createGoalPlaybookFromGitHub: (payload: {
+    repo: string;
+    wrapper_kind?: "auto" | "skill" | "mcp";
+    name?: string | null;
+    description?: string | null;
+    set_as_default?: boolean;
+    repo_ids?: string[];
+    overwrite?: boolean;
+    allow_risky?: boolean;
+  }) =>
+    request<import("./types").GoalPlaybookFromGitHubResponse>("/api/goal-playbooks/from-github", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setDefaultGoalPlaybook: (playbookId: string, is_default: boolean) =>
+    request<import("./types").GoalPlaybookRecord>(`/api/goal-playbooks/${playbookId}/set-default`, {
+      method: "POST",
+      body: JSON.stringify({ is_default }),
+    }),
+  deleteGoalPlaybook: (playbookId: string) =>
+    request<{ deleted: string }>(`/api/goal-playbooks/${playbookId}`, { method: "DELETE" }),
   goalDetail: (id: string) => request<GoalDetailResponse>(`/api/goals/${id}`),
   deleteGoal: (id: string) => request<{ deleted: string }>(`/api/goals/${id}`, { method: "DELETE" }),
   updateGoalIntent: (
@@ -1086,6 +1140,8 @@ export const api = {
     content_md?: string | null;
     overwrite?: boolean;
     allow_risky?: boolean;
+    pin_for_all_goals?: boolean;
+    repo_ids?: string[];
   }) =>
     request<import("./types").GitHubImportResponse>("/api/github/skills/import", {
       method: "POST",
@@ -1098,6 +1154,8 @@ export const api = {
     description?: string | null;
     overwrite?: boolean;
     allow_risky?: boolean;
+    pin_for_all_goals?: boolean;
+    repo_ids?: string[];
   }) =>
     request<import("./types").GitHubCloneBuildResponse>("/api/github/skills/clone", {
       method: "POST",

@@ -546,6 +546,12 @@ class ModelPool:
     def brains(self) -> list[ResolvedBrain]:
         return [e.brain for e in self._entries]
 
+    def is_healthy(self, brain_id: str) -> bool:
+        entry = self._by_id.get(brain_id)
+        if entry is None:
+            return False
+        return entry.cooldown_until <= time.monotonic()
+
     def next_healthy(self, *, prefer_kind: str | None = None) -> ResolvedBrain | None:
         if not self._entries:
             return None

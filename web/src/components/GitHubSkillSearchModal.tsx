@@ -60,6 +60,7 @@ export function GitHubSkillSearchModal({ onClose, onImported }: Props) {
   const [customMarkdown, setCustomMarkdown] = useState<string | null>(null);
   const [overwrite, setOverwrite] = useState(false);
   const [allowRisky, setAllowRisky] = useState(false);
+  const [pinForAllGoals, setPinForAllGoals] = useState(false);
 
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +185,7 @@ export function GitHubSkillSearchModal({ onClose, onImported }: Props) {
           description: customDescription.trim() || null,
           overwrite,
           allow_risky: allowRisky,
+          pin_for_all_goals: pinForAllGoals,
         });
         onImported(res.asset);
       } else {
@@ -199,6 +201,7 @@ export function GitHubSkillSearchModal({ onClose, onImported }: Props) {
           content_md: customMarkdown !== null ? customMarkdown : null,
           overwrite,
           allow_risky: allowRisky,
+          pin_for_all_goals: pinForAllGoals,
         });
         onImported(res.asset);
       }
@@ -699,6 +702,15 @@ export function GitHubSkillSearchModal({ onClose, onImported }: Props) {
                           <span>Allow despite critical findings</span>
                         </label>
                       )}
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-violet-300">
+                        <input
+                          type="checkbox"
+                          checked={pinForAllGoals}
+                          onChange={(e) => setPinForAllGoals(e.target.checked)}
+                          className="rounded border-violet-500/60 bg-slate-950"
+                        />
+                        Pin as default methodology for all Goals
+                      </label>
                     </div>
                     <button
                       type="button"

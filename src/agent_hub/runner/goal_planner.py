@@ -19,6 +19,7 @@ from agent_hub.models import (
     GoalFactRecord,
     GoalInstallRequestRecord,
     GoalIntentRecord,
+    GoalPlaybookRecord,
     McpServerRecord,
     RepoInfo,
     RunRecord,
@@ -347,6 +348,77 @@ def build_capability_catalog(
     }
 
 
+def resolve_playbook_for_repos(
+    playbook: GoalPlaybookRecord,
+    target_repos: list[RepoInfo],
+    goal_prompt: str,
+) -> dict[str, Any]:
+    """Evaluate a GoalPlaybookRecord against target repositories.
+
+    Checks each stage's `skip_if_exists` markers on disk so already-initialized setup stages
+    (such as `constitution.md` or `.specify/memory/constitution.md`) are skipped automatically
+    on subsequent goals against the same repository.
+    """
+    active_stages: list[dict[str, Any]] = []
+    skipped_stages: list[dict[str, str]] = []
+    check_roots = [Path(r.path) for r in target_repos if r.path and Path(r.path).is_dir()]
+
+    for st in playbook.stages:
+        matched_marker: str | None = None
+        if st.skip_if_exists and check_roots:
+            # Skip only when every inspected target repo already has one of the marker paths
+            all_have = True
+            first_hit: str | None = None
+            for root in check_roots:
+                hit = next((m for m in st.skip_if_exists if (root / m).exists()), None)
+                if hit is None:
+                    all_have = False
+                    break
+                if first_hit is None:
+                    first_hit = hit
+            if all_have and first_hit is not None:
+                matched_marker = first_hit
+
+        if matched_marker is not None:
+            skipped_stages.append(
+                {
+                    "id": st.id,
+                    "title": st.title,
+                    "reason": f"Already initialized (`{matched_marker}` exists in target repo)",
+                }
+            )
+            continue
+
+        rendered_obj = (
+            st.objective_template.replace("{{goal_prompt}}", goal_prompt.strip())
+            .replace("{goal_prompt}", goal_prompt.strip())
+        )
+        active_stages.append(
+            {
+                "id": st.id,
+                "title": st.title,
+                "objective": rendered_obj[:1400],
+                "anchor": st.anchor,
+                "run_mode": st.run_mode,
+                "allow_edits": st.allow_edits,
+                "depends_on_prev": st.depends_on_prev,
+                "acceptance_criteria": list(st.acceptance_criteria),
+            }
+        )
+
+    return {
+        "playbook_id": playbook.id,
+        "name": playbook.name,
+        "source_repo": playbook.source_repo,
+        "asset_id": playbook.asset_id,
+        "asset_name": playbook.asset_name or playbook.name,
+        "mcp_server_id": playbook.mcp_server_id,
+        "instructions": playbook.instructions[:2000],
+        "active_stages": active_stages,
+        "skipped_stages": skipped_stages,
+    }
+
+
 def _build_dual_graph_snapshot(
     campaign: GoalCampaignRecord,
     target_repos: list[RepoInfo],
@@ -357,6 +429,7 @@ def _build_dual_graph_snapshot(
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
     context_pack: dict[str, Any] | None = None,
     all_repos: list[RepoInfo] | None = None,
+    playbook_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     facts_by_anchor: dict[str, list[dict[str, Any]]] = {}
     for f in facts[-60:]:
@@ -376,6 +449,8 @@ def _build_dual_graph_snapshot(
         "phase": campaign.phase,
         "parent_campaign_id": campaign.parent_campaign_id,
         "goal_prompt": campaign.goal_prompt,
+        **({"required_methodology": playbook_context} if playbook_context else {}),
+        **({"pinned_asset_ids": list(campaign.pinned_asset_ids)} if campaign.pinned_asset_ids else {}),
         "prior_goal_history": campaign.goal_history[-10:],
         "previous_report_excerpt": (campaign.final_report_md or "")[:1800],
         "scope_policy": {
@@ -645,6 +720,7 @@ def generate_goal_plan(
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
     context_pack: dict[str, Any] | None = None,
     all_repos: list[RepoInfo] | None = None,
+    playbook_context: dict[str, Any] | None = None,
     revision_feedback: str | None = None,
     on_failover: Callable[[str, str, str], None] | None = None,
 ) -> PlannerPlanResult:
@@ -659,6 +735,7 @@ def generate_goal_plan(
         workspace_knowledge=workspace_knowledge,
         context_pack=context_pack,
         all_repos=all_repos,
+        playbook_context=playbook_context,
     )
     system_prompt = (
         "You are the Strategist Planner in Agent Hub's ARTEX-inspired Dual-Graph Goal Orchestrator.\n"
@@ -666,6 +743,12 @@ def generate_goal_plan(
         "minimal, high-leverage multi-step Intent DAG using the available CLI Engines, Skills, Subagents, "
         "and Repositories to achieve the user's goal.\n\n"
         "Rules:\n"
+        "0. MANDATORY PLAYBOOK METHODOLOGY (HIGHEST PRIORITY): If `required_methodology` is present in the snapshot, "
+        "the user pinned this workflow/playbook as their default methodology. You MUST structure the Intent DAG "
+        "following `required_methodology.active_stages` in order, assign `required_methodology.asset_id` (the pinned Skill/Asset — "
+        "NEVER substitute an unrelated CLI engine from the playbook's cloned repo) to those steps, ALWAYS set `target_repo_id` "
+        "to the user's target project repository (NEVER the playbook's own cloned repo), honor `scope_policy.allow_edits`, "
+        "and NEVER schedule stages listed in `required_methodology.skipped_stages` (already initialized in the repository).\n"
         "1. Prefer registered CLI Engines (either `run_mode='direct'` for fast deterministic checks or "
         "`run_mode='agent'` for inspect-fix-verify loops) and matching Skills/Subagents from `available_capabilities`.\n"
         "   - IMPORTANT: In `run_mode='direct'`, a `cli-engine` executes its fixed manifest command and ignores `cli_command`. "
@@ -743,11 +826,17 @@ def generate_goal_plan(
     if not pool.brains:
         # Deterministic fallback plan when no LLM brains are configured at all
         fallback_intents, fallback_installs = _build_heuristic_fallback_plan(
-            config, campaign, target_repos, assets, all_repos=all_repos
+            config,
+            campaign,
+            target_repos,
+            assets,
+            all_repos=all_repos,
+            playbook_context=playbook_context,
         )
+        pb_label = f" using pinned playbook '{playbook_context['name']}'" if playbook_context else ""
         return PlannerPlanResult(
             title=campaign.title or campaign.goal_prompt[:60],
-            summary="Deterministic plan generated from discovered capabilities (no LLM brain configured).",
+            summary=f"Deterministic plan generated{pb_label} (no LLM brain configured).",
             intents=fallback_intents,
             install_requests=fallback_installs,
             brain_used="heuristic",
@@ -768,10 +857,33 @@ def generate_goal_plan(
         assets_by_id=assets_by_id,
         allow_edits_global=campaign.allow_edits,
     )
+    # Deterministic guardrails for pinned Goal Playbooks & explicit single-repo scope:
+    # prevent small local planners from substituting a playbook's own cloned CLI/repo.
+    pb_asset_id = (playbook_context or {}).get("asset_id")
+    cloned_root_prefix = str(config.cloned_repos_dir.resolve()) + "/"
+    single_target_repo = campaign.target_repo_ids[0] if len(campaign.target_repo_ids) == 1 else None
+    for it in intents:
+        if single_target_repo and it.target_repo_id != single_target_repo:
+            it.target_repo_id = single_target_repo
+        if pb_asset_id and pb_asset_id in assets_by_id:
+            assigned_obj = assets_by_id.get(it.assigned_asset_id or "")
+            is_cloned_cli = bool(
+                assigned_obj
+                and assigned_obj.kind == "cli-engine"
+                and str(Path(assigned_obj.path).resolve()).startswith(cloned_root_prefix)
+            )
+            if is_cloned_cli or (it.anchor.startswith("playbook:") and not it.assigned_asset_id):
+                it.assigned_asset_id = pb_asset_id
+                it.run_mode = "agent"
     install_requests = _parse_planned_installs(parsed.get("install_requests") or [], assets)
     if not intents:
         intents, fallback_installs = _build_heuristic_fallback_plan(
-            config, campaign, target_repos, assets, all_repos=all_repos
+            config,
+            campaign,
+            target_repos,
+            assets,
+            all_repos=all_repos,
+            playbook_context=playbook_context,
         )
         if not install_requests:
             install_requests = fallback_installs
@@ -793,9 +905,44 @@ def _build_heuristic_fallback_plan(
     assets: list[AssetInfo],
     *,
     all_repos: list[RepoInfo] | None = None,
+    playbook_context: dict[str, Any] | None = None,
 ) -> tuple[list[PlannedIntentSpec], list[PlannedInstallSpec]]:
     prompt_l = campaign.goal_prompt.lower()
     matched_repo = next((r for r in target_repos if r.name.lower() in prompt_l), None)
+    default_repo_id = (
+        matched_repo.id
+        if matched_repo
+        else (target_repos[0].id if len(target_repos) == 1 else (campaign.target_repo_ids[0] if campaign.target_repo_ids else None))
+    )
+
+    # If a pinned Goal Playbook is active with concrete stages, emit its exact workflow DAG deterministically!
+    if playbook_context and playbook_context.get("active_stages"):
+        pb_asset_id = playbook_context.get("asset_id")
+        valid_asset_ids = {a.id for a in assets}
+        bound_asset = pb_asset_id if (pb_asset_id and pb_asset_id in valid_asset_ids) else None
+        pb_intents: list[PlannedIntentSpec] = []
+        prev_ref: str | None = None
+        for idx, st in enumerate(playbook_context["active_stages"][: campaign.max_intents], start=1):
+            ref_id = f"step_{idx}"
+            deps = [prev_ref] if (st.get("depends_on_prev", True) and prev_ref) else []
+            pb_intents.append(
+                PlannedIntentSpec(
+                    ref_id=ref_id,
+                    title=str(st.get("title") or f"Stage {idx}")[:120],
+                    objective=str(st.get("objective") or campaign.goal_prompt)[:1400],
+                    anchor=str(st.get("anchor") or f"playbook:stage_{idx}")[:120],
+                    depends_on_refs=deps,
+                    assigned_asset_id=bound_asset,
+                    run_mode="direct" if st.get("run_mode") == "direct" and bound_asset else "agent",
+                    target_repo_id=default_repo_id,
+                    allow_edits=bool(st.get("allow_edits", True)) and campaign.allow_edits,
+                    acceptance_criteria=list(st.get("acceptance_criteria") or []),
+                )
+            )
+            prev_ref = ref_id
+        if pb_intents:
+            return pb_intents, []
+
     install_reqs: list[PlannedInstallSpec] = []
 
     needs_web_search = any(
@@ -1418,14 +1565,36 @@ def verify_intent_outcome(
         [summary_line, *(f.title + " " + f.detail for f in facts)]
     ).lower()
     failures: list[str] = []
+    expects_file_output = False
     for crit in criteria:
         cl = crit.lower()
-        if any(kw in cl for kw in ("modify file", "patch ", "edit ", "create diff", "update file")) and intent.allow_edits:
+        if any(
+            kw in cl
+            for kw in (
+                "modify file",
+                "create file",
+                "write ",
+                "patch ",
+                "edit ",
+                "create diff",
+                "update file",
+                "implement",
+            )
+        ) and intent.allow_edits:
+            expects_file_output = True
             if not diff_files and not artifacts:
                 failures.append(f"Criterion '{crit}' expected file changes/artifacts, but none were produced.")
         if any(kw in cl for kw in ("zero errors", "0 errors", "all tests pass", "pytest pass")):
             if "assertionerror" in combined_text or "traceback (most recent call last)" in combined_text:
                 failures.append(f"Criterion '{crit}' failed: output contains test/runtime failure trace.")
+
+    if intent.allow_edits and not diff_files and not artifacts:
+        if intent.anchor.startswith("playbook:") and not expects_file_output:
+            failures.append(
+                f"Edit-enabled playbook step '{intent.title}' produced 0 file changes and 0 artifacts."
+            )
+        elif "reached maximum step limit" in combined_text:
+            failures.append("Worker hit maximum step limit without producing any file changes or artifacts.")
 
     if failures:
         return "failed", " | ".join(failures)[:600]

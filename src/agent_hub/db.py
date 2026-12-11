@@ -22,6 +22,8 @@ from agent_hub.models import (
     GoalFactRecord,
     GoalInstallRequestRecord,
     GoalIntentRecord,
+    GoalPlaybookRecord,
+    GoalPlaybookStage,
     InventoryComponentRecord,
     InventorySubjectKind,
     InventorySummaryResponse,
@@ -559,6 +561,24 @@ CREATE TABLE IF NOT EXISTS routing_stats (
 
 CREATE INDEX IF NOT EXISTS idx_routing_stats_ctx ON routing_stats(task_cluster, repo_id, asset_id);
 CREATE INDEX IF NOT EXISTS idx_routing_stats_brain ON routing_stats(brain_id);
+
+CREATE TABLE IF NOT EXISTS goal_playbooks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  source_repo TEXT,
+  asset_id TEXT,
+  asset_name TEXT,
+  mcp_server_id TEXT,
+  stages_json TEXT NOT NULL DEFAULT '[]',
+  instructions TEXT NOT NULL DEFAULT '',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  repo_ids_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_goal_playbooks_default ON goal_playbooks(is_default, updated_at DESC);
 """
 
 
@@ -638,6 +658,15 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
             ("goal_install_requests", "mcp_server_id", "TEXT"),
             ("goal_install_requests", "candidate_repos_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("goal_install_requests", "trust_score", "INTEGER"),
+        ],
+    ),
+    (
+        7,
+        "goal_playbooks_and_pinned_defaults",
+        [
+            ("goal_campaigns", "playbook_id", "TEXT"),
+            ("goal_campaigns", "playbook_name", "TEXT"),
+            ("goal_campaigns", "pinned_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
         ],
     ),
 ]
@@ -1451,6 +1480,9 @@ class HubDatabase:
             max_tokens_budget=r["max_tokens_budget"] if "max_tokens_budget" in r.keys() else None,
             max_duration_seconds=r["max_duration_seconds"] if "max_duration_seconds" in r.keys() else None,
             auto_resume=bool(r["auto_resume"]) if "auto_resume" in r.keys() else True,
+            playbook_id=r["playbook_id"] if "playbook_id" in r.keys() else None,
+            playbook_name=r["playbook_name"] if "playbook_name" in r.keys() else None,
+            pinned_asset_ids=json.loads(r["pinned_asset_ids_json"] or "[]") if "pinned_asset_ids_json" in r.keys() else [],
             campaign_worktrees=json.loads(r["campaign_worktrees_json"] or "{}"),
             planner_summary=r["planner_summary"] or "",
             final_report_md=r["final_report_md"] or "",
@@ -1540,9 +1572,10 @@ class HubDatabase:
                   brain_pool_json, model_override, env_profile, security_profile, network_allowlist_json,
                   allow_edits, auto_approve_adaptive, max_intents, max_parallel_workers,
                   max_steps_per_worker, max_tokens_budget, max_duration_seconds, auto_resume,
+                  playbook_id, playbook_name, pinned_asset_ids_json,
                   campaign_worktrees_json, planner_summary, final_report_md,
                   error_message, total_tokens, created_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     g.id,
@@ -1568,6 +1601,9 @@ class HubDatabase:
                     g.max_tokens_budget,
                     g.max_duration_seconds,
                     int(g.auto_resume),
+                    g.playbook_id,
+                    g.playbook_name,
+                    json.dumps(g.pinned_asset_ids),
                     json.dumps(g.campaign_worktrees),
                     g.planner_summary,
                     g.final_report_md,
@@ -1631,6 +1667,9 @@ class HubDatabase:
             "max_tokens_budget": "max_tokens_budget",
             "max_duration_seconds": "max_duration_seconds",
             "auto_resume": "auto_resume",
+            "playbook_id": "playbook_id",
+            "playbook_name": "playbook_name",
+            "pinned_asset_ids": "pinned_asset_ids_json",
             "campaign_worktrees": "campaign_worktrees_json",
             "planner_summary": "planner_summary",
             "final_report_md": "final_report_md",
@@ -1645,7 +1684,7 @@ class HubDatabase:
             if key not in col_map:
                 continue
             col = col_map[key]
-            if key in ("brain_pool", "campaign_worktrees", "goal_history", "network_allowlist"):
+            if key in ("brain_pool", "campaign_worktrees", "goal_history", "network_allowlist", "pinned_asset_ids"):
                 val = json.dumps(val)
             elif key in ("auto_approve_adaptive", "allow_edits", "auto_resume"):
                 val = int(bool(val))
@@ -3401,3 +3440,143 @@ class HubDatabase:
             params,
         )
         return [self._row_to_routing_stat(r) for r in await cur.fetchall()]
+
+    # ------------------------------------------------------------------
+    # Goal Playbooks & Pinned Default Methodologies
+    # ------------------------------------------------------------------
+
+    def _row_to_goal_playbook(self, r: aiosqlite.Row) -> GoalPlaybookRecord:
+        raw_stages = json.loads(r["stages_json"] or "[]")
+        stages: list[GoalPlaybookStage] = []
+        for s in raw_stages:
+            if isinstance(s, dict):
+                try:
+                    stages.append(GoalPlaybookStage(**s))
+                except Exception:
+                    continue
+        return GoalPlaybookRecord(
+            id=r["id"],
+            name=r["name"],
+            description=r["description"] or "",
+            source_repo=r["source_repo"],
+            asset_id=r["asset_id"],
+            asset_name=r["asset_name"],
+            mcp_server_id=r["mcp_server_id"],
+            stages=stages,
+            instructions=r["instructions"] or "",
+            is_default=bool(r["is_default"]),
+            repo_ids=json.loads(r["repo_ids_json"] or "[]"),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    async def upsert_goal_playbook(self, pb: GoalPlaybookRecord) -> GoalPlaybookRecord:
+        async with self._write_lock:
+            # If this playbook is marked global default (repo_ids empty), clear prior global default
+            if pb.is_default and not pb.repo_ids:
+                await self.conn.execute(
+                    "UPDATE goal_playbooks SET is_default = 0 WHERE id != ? AND repo_ids_json = '[]'",
+                    (pb.id,),
+                )
+            await self.conn.execute(
+                """
+                INSERT INTO goal_playbooks (
+                  id, name, description, source_repo, asset_id, asset_name, mcp_server_id,
+                  stages_json, instructions, is_default, repo_ids_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  name=excluded.name,
+                  description=excluded.description,
+                  source_repo=excluded.source_repo,
+                  asset_id=excluded.asset_id,
+                  asset_name=excluded.asset_name,
+                  mcp_server_id=excluded.mcp_server_id,
+                  stages_json=excluded.stages_json,
+                  instructions=excluded.instructions,
+                  is_default=excluded.is_default,
+                  repo_ids_json=excluded.repo_ids_json,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    pb.id,
+                    pb.name,
+                    pb.description,
+                    pb.source_repo,
+                    pb.asset_id,
+                    pb.asset_name,
+                    pb.mcp_server_id,
+                    json.dumps([s.model_dump() for s in pb.stages]),
+                    pb.instructions,
+                    int(pb.is_default),
+                    json.dumps(pb.repo_ids),
+                    pb.created_at,
+                    pb.updated_at,
+                ),
+            )
+            await self.conn.commit()
+        return pb
+
+    async def list_goal_playbooks(self) -> list[GoalPlaybookRecord]:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_playbooks ORDER BY is_default DESC, updated_at DESC"
+        )
+        return [self._row_to_goal_playbook(r) for r in await cur.fetchall()]
+
+    async def get_goal_playbook(self, playbook_id: str) -> GoalPlaybookRecord | None:
+        cur = await self.conn.execute("SELECT * FROM goal_playbooks WHERE id = ?", (playbook_id,))
+        r = await cur.fetchone()
+        return self._row_to_goal_playbook(r) if r else None
+
+    async def get_goal_playbook_by_asset(self, asset_id: str) -> GoalPlaybookRecord | None:
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_playbooks WHERE asset_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (asset_id,),
+        )
+        r = await cur.fetchone()
+        return self._row_to_goal_playbook(r) if r else None
+
+    async def get_default_goal_playbook(
+        self, target_repo_ids: list[str] | None = None
+    ) -> GoalPlaybookRecord | None:
+        """Resolve the highest-priority active default playbook:
+        1. Repo-scoped default playbook matching any of target_repo_ids
+        2. Global default playbook (repo_ids == [])
+        """
+        cur = await self.conn.execute(
+            "SELECT * FROM goal_playbooks WHERE is_default = 1 ORDER BY updated_at DESC"
+        )
+        rows = [self._row_to_goal_playbook(r) for r in await cur.fetchall()]
+        tset = set(target_repo_ids or [])
+        if tset:
+            for pb in rows:
+                if pb.repo_ids and any(rid in tset for rid in pb.repo_ids):
+                    return pb
+        for pb in rows:
+            if not pb.repo_ids:
+                return pb
+        return None
+
+    async def set_default_goal_playbook(
+        self, playbook_id: str, *, is_default: bool, now_iso: str
+    ) -> GoalPlaybookRecord | None:
+        pb = await self.get_goal_playbook(playbook_id)
+        if pb is None:
+            return None
+        async with self._write_lock:
+            if is_default and not pb.repo_ids:
+                await self.conn.execute(
+                    "UPDATE goal_playbooks SET is_default = 0 WHERE id != ? AND repo_ids_json = '[]'",
+                    (playbook_id,),
+                )
+            await self.conn.execute(
+                "UPDATE goal_playbooks SET is_default = ?, updated_at = ? WHERE id = ?",
+                (int(is_default), now_iso, playbook_id),
+            )
+            await self.conn.commit()
+        return await self.get_goal_playbook(playbook_id)
+
+    async def delete_goal_playbook(self, playbook_id: str) -> bool:
+        async with self._write_lock:
+            cur = await self.conn.execute("DELETE FROM goal_playbooks WHERE id = ?", (playbook_id,))
+            await self.conn.commit()
+            return (cur.rowcount or 0) > 0

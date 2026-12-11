@@ -24,7 +24,7 @@ from agent_hub import __version__
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
 from agent_hub.mcp_guard import pin_mcp_server_tools
-from agent_hub.models import AssetInfo, McpServerRecord, RepoInfo
+from agent_hub.models import AssetInfo, GoalPlaybookStage, McpServerRecord, RepoInfo
 from agent_hub.policy import (
     PolicyViolationError,
     _check_domains,
@@ -1362,6 +1362,172 @@ def _inspect_cloned_repo(repo_dir: Path, owner: str, repo_name: str) -> dict[str
     }
 
 
+# Canonical Spec-Driven Development / workflow stages recognized automatically in repos like github/spec-kit
+_SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str, list[str]]] = [
+    (
+        "constitution",
+        "Establish Project Constitution",
+        ("constitution",),
+        [".specify/memory/constitution.md", ".specify/constitution.md", "constitution.md", "CONSTITUTION.md"],
+        True,
+        "Create `.specify/memory/constitution.md` in the target repository establishing project principles, code/test standards, and guardrails using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/memory/constitution.md with project principles and engineering guardrails"],
+    ),
+    (
+        "specify",
+        "Write Functional Specification",
+        ("specify", "spec-template", "spec.md", "specification"),
+        [],
+        True,
+        "Create `.specify/specs/spec.md` in the target repository with clear user stories, functional requirements, CLI/API contract, and edge cases using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/spec.md with concrete functional specification and edge cases"],
+    ),
+    (
+        "plan",
+        "Design Technical Implementation Plan",
+        ("plan", "plan-template"),
+        [],
+        True,
+        "Create `.specify/specs/plan.md` in the target repository translating `.specify/specs/spec.md` into a concrete file-level architecture and verification plan using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/plan.md with file-level technical implementation plan"],
+    ),
+    (
+        "tasks",
+        "Break Down Actionable Tasks",
+        ("tasks", "tasks-template", "checklist"),
+        [],
+        True,
+        "Create `.specify/specs/tasks.md` in the target repository breaking `.specify/specs/plan.md` into an ordered, verifiable implementation and test checklist using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/tasks.md with ordered implementation and test tasks"],
+    ),
+    (
+        "implement",
+        "Implement & Verify Changes",
+        ("implement", "execute", "verify"),
+        [],
+        True,
+        "Implement all tasks from `.specify/specs/tasks.md` directly in the target repository's source files and unit tests, then run the test suite to confirm all checks pass using {name} for: {{goal_prompt}}",
+        ["Modify file(s) implementing the requested feature and unit tests", "Zero errors in test verification"],
+    ),
+]
+
+
+def extract_playbook_stages_from_repo(
+    repo_dir: Path,
+    info: dict[str, Any],
+    *,
+    playbook_name: str | None = None,
+) -> tuple[list[GoalPlaybookStage], str]:
+    """Deterministically extract ordered Goal Playbook workflow stages from a cloned repository.
+
+    Recognizes Spec-Driven Development kits (like github/spec-kit with templates/commands/prompts
+    for constitution -> specify -> plan -> tasks -> implement) as well as generic multi-step prompt
+    or skill repositories.
+    """
+    cap_name = (playbook_name or info.get("repo_name") or "playbook").strip()
+    slug = _safe_slug(cap_name)
+    readme_low = str(info.get("readme_text") or "").lower()
+
+    # Collect prompt/command/template markdown filenames from the repo tree
+    workflow_files: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(repo_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_TREE_PARTS and not d.startswith(".git"))
+        dp = Path(dirpath)
+        for fn in sorted(filenames):
+            if not fn.lower().endswith(".md"):
+                continue
+            rel = (dp / fn).relative_to(repo_dir).as_posix()
+            rel_low = rel.lower()
+            if any(
+                seg in rel_low
+                for seg in ("templates/", "commands/", "prompts/", "workflows/", ".specify/", "spec-kit", "speckit")
+            ):
+                workflow_files.append(rel)
+
+    files_blob = " ".join(workflow_files).lower()
+    stages: list[GoalPlaybookStage] = []
+
+    # 1. Detect Spec-Driven Development stages (e.g. github/spec-kit)
+    matched_sdd = 0
+    for st_id, st_title, tokens, skip_markers, edits, obj_tpl, st_criteria in _SDD_STAGE_PATTERNS:
+        hit_file = any(tok in files_blob for tok in tokens)
+        hit_readme = any(
+            (f"/{tok}" in readme_low or f"speckit.{tok}" in readme_low or ("spec-kit" in readme_low and tok in readme_low))
+            for tok in tokens
+        )
+        if hit_file or hit_readme:
+            matched_sdd += 1
+            matching_paths = [p for p in workflow_files if any(tok in p.lower() for tok in tokens)][:3]
+            ref_note = f" Reference templates: {', '.join(matching_paths)}." if matching_paths else ""
+            stages.append(
+                GoalPlaybookStage(
+                    id=st_id,
+                    title=st_title,
+                    objective_template=obj_tpl.replace("{name}", cap_name) + ref_note,
+                    anchor=f"playbook:{slug}:{st_id}",
+                    run_mode="agent",
+                    allow_edits=edits,
+                    skip_if_exists=list(skip_markers),
+                    depends_on_prev=len(stages) > 0,
+                    acceptance_criteria=list(st_criteria),
+                )
+            )
+
+    # Require >= 2 SDD stage hits to treat as a structured SDD pipeline; otherwise inspect generic prompts
+    if matched_sdd < 2:
+        stages = []
+        cmd_files = [
+            p for p in workflow_files
+            if any(seg in p.lower() for seg in ("commands/", "prompts/", "workflows/"))
+        ][:5]
+        for idx, rel in enumerate(cmd_files):
+            stem = Path(rel).stem.replace(".prompt", "").replace("_", "-").strip("-") or f"stage-{idx + 1}"
+            pretty = stem.replace("-", " ").title()
+            stages.append(
+                GoalPlaybookStage(
+                    id=_safe_slug(stem)[:32],
+                    title=pretty,
+                    objective_template=f"Execute workflow stage '{pretty}' from `{rel}` in {cap_name} for: {{{{goal_prompt}}}}",
+                    anchor=f"playbook:{slug}:{_safe_slug(stem)[:24]}",
+                    run_mode="agent",
+                    allow_edits=True,
+                    depends_on_prev=idx > 0,
+                    acceptance_criteria=[f"Stage '{pretty}' completed cleanly"],
+                )
+            )
+
+    if not stages:
+        stages = [
+            GoalPlaybookStage(
+                id="execute",
+                title=f"Execute with {cap_name}",
+                objective_template=f"Apply the {cap_name} capability and guidelines to accomplish: {{{{goal_prompt}}}}",
+                anchor=f"playbook:{slug}:execute",
+                run_mode="agent",
+                allow_edits=True,
+                depends_on_prev=False,
+                acceptance_criteria=[f"Objective completed using {cap_name} methodology"],
+            ),
+            GoalPlaybookStage(
+                id="verify",
+                title="Verify Outcome & Quality Checks",
+                objective_template=f"Verify all outputs, tests, and checks against {cap_name} standards for: {{{{goal_prompt}}}}",
+                anchor=f"playbook:{slug}:verify",
+                run_mode="agent",
+                allow_edits=False,
+                depends_on_prev=True,
+                acceptance_criteria=["All verification checks pass with zero unresolved errors"],
+            ),
+        ]
+
+    stage_names = " -> ".join(s.title for s in stages)
+    instructions = (
+        f"Follow the '{cap_name}' ({info.get('full_name') or cap_name}) methodology across these ordered stages: "
+        f"{stage_names}. Ground every step in the cloned repository at `{repo_dir}`."
+    )
+    return stages, instructions
+
+
 def _render_repo_mcp_wrapper_script(
     *,
     repo_full_name: str,
@@ -1770,6 +1936,9 @@ async def clone_github_repo_and_build_capability(
     files_written.append(str(entry_file))
     asset_id = stable_id("skill", str(skill_dir))
     cloned_repo_id = stable_id("repo", str(local_dir))
+    pb_stages, pb_instructions = extract_playbook_stages_from_repo(
+        local_dir, info, playbook_name=cap_name
+    )
 
     return {
         "asset_id": asset_id,
@@ -1781,6 +1950,8 @@ async def clone_github_repo_and_build_capability(
         "wrapper_kind": eff_wrapper,
         "mcp_server_id": mcp_server.id if mcp_server else None,
         "mcp_server": mcp_server.model_dump() if mcp_server else None,
+        "playbook_stages": [s.model_dump() for s in pb_stages],
+        "playbook_instructions": pb_instructions,
         "files_written": files_written,
         "security": {
             "trust_score": trust_score,

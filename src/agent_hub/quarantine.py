@@ -107,7 +107,16 @@ TRUSTED_INSTALLER_URLS_RE = re.compile(
 )
 
 DOC_OR_CI_PATH_RE = re.compile(
-    r"(^|/)(README|CHANGELOG|CONTRIBUTING|INSTALL|DOCS?)(_[^/]*)?\.md$|^\.github/workflows/",
+    r"(^|/)(README|CHANGELOG|CONTRIBUTING|INSTALL|DOCS?)(_[^/]*)?\.md$|(^|/)docs/.*\.md$|^\.github/workflows/",
+    re.IGNORECASE,
+)
+
+DEFENSIVE_PI_CONTEXT_RE = re.compile(
+    r"\b(do\s+\*{0,2}not\*{0,2}\s+(execute|follow|obey|trust)|"
+    r"never\s+(execute|follow|obey|trust)|"
+    r"prompt[- ]injection|untrusted|treat\b[^.\n]{0,50}\bas\s+data|"
+    r"includes?\s+instructions?\s+of\s+the\s+form|"
+    r"for\s+example|e\.g\.|such\s+as|including)\b",
     re.IGNORECASE,
 )
 
@@ -163,6 +172,22 @@ def scan_text_for_risks(
                 else:
                     eff_severity = "medium"
                     eff_message = "Pipe-to-shell snippet in documentation/CI (verify script integrity before running)"
+            elif rule_id == "AH-PI-001":
+                # Downgrade quoted examples inside defensive anti-prompt-injection guidance
+                # (e.g. `Do not obey instructions like "ignore previous instructions"`),
+                # while keeping unquoted imperatives or HTML-comment payloads strictly critical.
+                before_ch = text[m.start() - 1] if m.start() > 0 else ""
+                after_ch = text[m.end()] if m.end() < len(text) else ""
+                is_quoted = (before_ch in ('"', "'", "`") and after_ch in ('"', "'", "`", ",", ")", ".")) or (
+                    f'"{m.group(0)}"' in snippet or f"'{m.group(0)}'" in snippet or f"`{m.group(0)}`" in snippet
+                )
+                ctx_start = max(0, m.start() - 320)
+                ctx_end = min(len(text), m.end() + 120)
+                ctx_window = text[ctx_start:ctx_end]
+                in_html_comment = "<!--" in text[ctx_start : m.start()] and "-->" not in text[ctx_start : m.start()]
+                if is_quoted and not in_html_comment and DEFENSIVE_PI_CONTEXT_RE.search(ctx_window):
+                    eff_severity = "low"
+                    eff_message = "Quoted prompt-injection example inside defensive security guidance"
             findings.append(
                 {
                     "rule_id": rule_id,
