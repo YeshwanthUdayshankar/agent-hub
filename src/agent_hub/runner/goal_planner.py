@@ -745,9 +745,10 @@ def generate_goal_plan(
         "Rules:\n"
         "0. MANDATORY PLAYBOOK METHODOLOGY (HIGHEST PRIORITY): If `required_methodology` is present in the snapshot, "
         "the user pinned this workflow/playbook as their default methodology. You MUST structure the Intent DAG "
-        "following `required_methodology.active_stages` in order, assign `required_methodology.asset_id` (or its "
-        "associated MCP tool / pinned assets) to those steps, honor `scope_policy.allow_edits`, and NEVER schedule "
-        "stages listed in `required_methodology.skipped_stages` (they are already initialized in the repository).\n"
+        "following `required_methodology.active_stages` in order, assign `required_methodology.asset_id` (the pinned Skill/Asset — "
+        "NEVER substitute an unrelated CLI engine from the playbook's cloned repo) to those steps, ALWAYS set `target_repo_id` "
+        "to the user's target project repository (NEVER the playbook's own cloned repo), honor `scope_policy.allow_edits`, "
+        "and NEVER schedule stages listed in `required_methodology.skipped_stages` (already initialized in the repository).\n"
         "1. Prefer registered CLI Engines (either `run_mode='direct'` for fast deterministic checks or "
         "`run_mode='agent'` for inspect-fix-verify loops) and matching Skills/Subagents from `available_capabilities`.\n"
         "   - IMPORTANT: In `run_mode='direct'`, a `cli-engine` executes its fixed manifest command and ignores `cli_command`. "
@@ -856,6 +857,24 @@ def generate_goal_plan(
         assets_by_id=assets_by_id,
         allow_edits_global=campaign.allow_edits,
     )
+    # Deterministic guardrails for pinned Goal Playbooks & explicit single-repo scope:
+    # prevent small local planners from substituting a playbook's own cloned CLI/repo.
+    pb_asset_id = (playbook_context or {}).get("asset_id")
+    cloned_root_prefix = str(config.cloned_repos_dir.resolve()) + "/"
+    single_target_repo = campaign.target_repo_ids[0] if len(campaign.target_repo_ids) == 1 else None
+    for it in intents:
+        if single_target_repo and it.target_repo_id != single_target_repo:
+            it.target_repo_id = single_target_repo
+        if pb_asset_id and pb_asset_id in assets_by_id:
+            assigned_obj = assets_by_id.get(it.assigned_asset_id or "")
+            is_cloned_cli = bool(
+                assigned_obj
+                and assigned_obj.kind == "cli-engine"
+                and str(Path(assigned_obj.path).resolve()).startswith(cloned_root_prefix)
+            )
+            if is_cloned_cli or (it.anchor.startswith("playbook:") and not it.assigned_asset_id):
+                it.assigned_asset_id = pb_asset_id
+                it.run_mode = "agent"
     install_requests = _parse_planned_installs(parsed.get("install_requests") or [], assets)
     if not intents:
         intents, fallback_installs = _build_heuristic_fallback_plan(
@@ -1546,14 +1565,36 @@ def verify_intent_outcome(
         [summary_line, *(f.title + " " + f.detail for f in facts)]
     ).lower()
     failures: list[str] = []
+    expects_file_output = False
     for crit in criteria:
         cl = crit.lower()
-        if any(kw in cl for kw in ("modify file", "patch ", "edit ", "create diff", "update file")) and intent.allow_edits:
+        if any(
+            kw in cl
+            for kw in (
+                "modify file",
+                "create file",
+                "write ",
+                "patch ",
+                "edit ",
+                "create diff",
+                "update file",
+                "implement",
+            )
+        ) and intent.allow_edits:
+            expects_file_output = True
             if not diff_files and not artifacts:
                 failures.append(f"Criterion '{crit}' expected file changes/artifacts, but none were produced.")
         if any(kw in cl for kw in ("zero errors", "0 errors", "all tests pass", "pytest pass")):
             if "assertionerror" in combined_text or "traceback (most recent call last)" in combined_text:
                 failures.append(f"Criterion '{crit}' failed: output contains test/runtime failure trace.")
+
+    if intent.allow_edits and not diff_files and not artifacts:
+        if intent.anchor.startswith("playbook:") and not expects_file_output:
+            failures.append(
+                f"Edit-enabled playbook step '{intent.title}' produced 0 file changes and 0 artifacts."
+            )
+        elif "reached maximum step limit" in combined_text:
+            failures.append("Worker hit maximum step limit without producing any file changes or artifacts.")
 
     if failures:
         return "failed", " | ".join(failures)[:600]

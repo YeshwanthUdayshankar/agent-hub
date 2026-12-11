@@ -798,6 +798,103 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
         </div>
       )}
 
+      {/* Final Deliverables Banner (Created Docs, Code/Tests & 1-Click PR / Apply) */}
+      {totalChanges > 0 && (() => {
+        const allChangedFiles = worktree_diffs.flatMap((d) =>
+          d.files.map((f) => ({ repo: d.repo_name, repoId: d.repo_id, branch: d.branch, file: f }))
+        );
+        const docFiles = allChangedFiles.filter((x) => x.file.toLowerCase().endsWith(".md"));
+        const codeFiles = allChangedFiles.filter((x) => !x.file.toLowerCase().endsWith(".md"));
+        return (
+          <div className="rounded-xl border border-emerald-600/45 bg-emerald-950/25 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                <div>
+                  <div className="text-xs font-bold text-emerald-200">
+                    Deliverables Ready ({docFiles.length} doc(s), {codeFiles.length} code/test file(s))
+                  </div>
+                  <div className="text-[11px] text-emerald-300/80">
+                    Isolated in campaign worktree — review docs &amp; diff, then open a PR or apply directly.
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab("report")}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  Inspect Diff &amp; Report
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    setPrRepoId(
+                      worktree_diffs.find((d) => d.has_changes)?.repo_id ||
+                        worktree_diffs[0]?.repo_id ||
+                        "__first__"
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/60 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  <GitPullRequest className="h-3.5 w-3.5" /> Create Pull Request
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleApplyWorktrees()}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  Apply to Target Repo
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                  Generated Specs &amp; Docs ({docFiles.length})
+                </div>
+                {docFiles.length === 0 ? (
+                  <div className="text-[11px] text-slate-500">No Markdown docs created.</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {docFiles.map((d) => (
+                      <span
+                        key={`${d.repoId}:${d.file}`}
+                        className="rounded border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-mono text-[10px] text-violet-200"
+                      >
+                        {d.file}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                  Modified Code &amp; Tests ({codeFiles.length})
+                </div>
+                {codeFiles.length === 0 ? (
+                  <div className="text-[11px] text-slate-500">No code/test files modified yet.</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {codeFiles.map((c) => (
+                      <span
+                        key={`${c.repoId}:${c.file}`}
+                        className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-mono text-[10px] text-sky-200"
+                      >
+                        {c.file}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Planning Spinner Banner */}
       {campaign.status === "planning" && (
         <div className="flex items-center gap-3 rounded-xl border border-sky-700/50 bg-sky-950/30 px-4 py-3.5 text-xs text-sky-200">

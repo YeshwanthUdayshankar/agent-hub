@@ -24,6 +24,7 @@ import type {
   GoalCampaignRecord,
   GoalPlaybookRecord,
   GoalStatus,
+  RepoInfo,
   SecurityProfile,
 } from "../types";
 
@@ -31,6 +32,7 @@ interface Props {
   brains: BrainInfo[];
   envProfiles: EnvProfileSummary[];
   goals: GoalCampaignRecord[];
+  repos?: RepoInfo[];
   playbooks?: GoalPlaybookRecord[];
   onRefresh: () => void;
   onSelectGoal: (goalId: string) => void;
@@ -89,12 +91,14 @@ export function GoalsView({
   brains,
   envProfiles,
   goals,
+  repos = [],
   playbooks = [],
   onRefresh,
   onSelectGoal,
 }: Props) {
   const [goalPrompt, setGoalPrompt] = useState("");
   const [title, setTitle] = useState("");
+  const [selectedRepoId, setSelectedRepoId] = useState("");
   const [parentCampaignId, setParentCampaignId] = useState("");
   const [securityProfile, setSecurityProfile] = useState<SecurityProfile>("safe_sandbox");
   const [envProfile, setEnvProfile] = useState("");
@@ -191,6 +195,7 @@ export function GoalsView({
       const created = await api.createGoal({
         title: title.trim(),
         goal_prompt: goalPrompt.trim(),
+        target_repo_ids: selectedRepoId ? [selectedRepoId] : [],
         parent_campaign_id: parentCampaignId || null,
         brain_pool: selectedBrains,
         env_profile: envProfile || null,
@@ -428,6 +433,24 @@ export function GoalsView({
               />
             </div>
             <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                Target Repository
+              </label>
+              <select
+                aria-label="Target Repository"
+                value={selectedRepoId}
+                onChange={(e) => setSelectedRepoId(e.target.value)}
+                className="mb-2.5 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+              >
+                <option value="">Auto-detect from prompt</option>
+                {repos
+                  .filter((r) => !r.path.includes("/agent-hub/repos/"))
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+              </select>
               <label className="mb-1 block text-xs font-medium text-slate-300">
                 Campaign Title (optional)
               </label>

@@ -1363,14 +1363,15 @@ def _inspect_cloned_repo(repo_dir: Path, owner: str, repo_name: str) -> dict[str
 
 
 # Canonical Spec-Driven Development / workflow stages recognized automatically in repos like github/spec-kit
-_SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str]] = [
+_SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str, list[str]]] = [
     (
         "constitution",
         "Establish Project Constitution",
         ("constitution",),
         [".specify/memory/constitution.md", ".specify/constitution.md", "constitution.md", "CONSTITUTION.md"],
         True,
-        "Establish project principles, architecture standards, and guardrails using {name} for: {{goal_prompt}}",
+        "Create `.specify/memory/constitution.md` in the target repository establishing project principles, code/test standards, and guardrails using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/memory/constitution.md with project principles and engineering guardrails"],
     ),
     (
         "specify",
@@ -1378,7 +1379,8 @@ _SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str]
         ("specify", "spec-template", "spec.md", "specification"),
         [],
         True,
-        "Author a clear, testable specification (user stories, requirements, edge cases) using {name} for: {{goal_prompt}}",
+        "Create `.specify/specs/spec.md` in the target repository with clear user stories, functional requirements, CLI/API contract, and edge cases using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/spec.md with concrete functional specification and edge cases"],
     ),
     (
         "plan",
@@ -1386,7 +1388,8 @@ _SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str]
         ("plan", "plan-template"),
         [],
         True,
-        "Translate the specification into a concrete technical architecture and file-level plan using {name} for: {{goal_prompt}}",
+        "Create `.specify/specs/plan.md` in the target repository translating `.specify/specs/spec.md` into a concrete file-level architecture and verification plan using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/plan.md with file-level technical implementation plan"],
     ),
     (
         "tasks",
@@ -1394,7 +1397,8 @@ _SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str]
         ("tasks", "tasks-template", "checklist"),
         [],
         True,
-        "Break the technical plan into ordered, verifiable implementation tasks using {name} for: {{goal_prompt}}",
+        "Create `.specify/specs/tasks.md` in the target repository breaking `.specify/specs/plan.md` into an ordered, verifiable implementation and test checklist using {name} for: {{goal_prompt}}",
+        ["Modify file .specify/specs/tasks.md with ordered implementation and test tasks"],
     ),
     (
         "implement",
@@ -1402,7 +1406,8 @@ _SDD_STAGE_PATTERNS: list[tuple[str, str, tuple[str, ...], list[str], bool, str]
         ("implement", "execute", "verify"),
         [],
         True,
-        "Implement the planned tasks cleanly in the isolated worktree and run tests/verification using {name} for: {{goal_prompt}}",
+        "Implement all tasks from `.specify/specs/tasks.md` directly in the target repository's source files and unit tests, then run the test suite to confirm all checks pass using {name} for: {{goal_prompt}}",
+        ["Modify file(s) implementing the requested feature and unit tests", "Zero errors in test verification"],
     ),
 ]
 
@@ -1444,7 +1449,7 @@ def extract_playbook_stages_from_repo(
 
     # 1. Detect Spec-Driven Development stages (e.g. github/spec-kit)
     matched_sdd = 0
-    for st_id, st_title, tokens, skip_markers, edits, obj_tpl in _SDD_STAGE_PATTERNS:
+    for st_id, st_title, tokens, skip_markers, edits, obj_tpl, st_criteria in _SDD_STAGE_PATTERNS:
         hit_file = any(tok in files_blob for tok in tokens)
         hit_readme = any(
             (f"/{tok}" in readme_low or f"speckit.{tok}" in readme_low or ("spec-kit" in readme_low and tok in readme_low))
@@ -1464,7 +1469,7 @@ def extract_playbook_stages_from_repo(
                     allow_edits=edits,
                     skip_if_exists=list(skip_markers),
                     depends_on_prev=len(stages) > 0,
-                    acceptance_criteria=[f"Stage '{st_title}' completed with documented output/artifacts"],
+                    acceptance_criteria=list(st_criteria),
                 )
             )
 

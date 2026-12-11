@@ -1011,8 +1011,26 @@ class GoalOrchestrator:
             )
         )
 
-        all_repos = {r.id: r for r in await self.db.list_repos()}
+        all_repos_list = await self.db.list_repos()
+        all_repos = {r.id: r for r in all_repos_list}
         valid_repo_ids = [rid for rid in req.target_repo_ids if rid in all_repos]
+
+        # Auto-resolve target repo from prompt when user didn't pass explicit target_repo_ids
+        # (excluding managed cloned capability repos under <data_dir>/repos/ like github--spec-kit!)
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        if not valid_repo_ids:
+            prompt_low = req.goal_prompt.lower()
+            user_repos = [
+                r
+                for r in all_repos_list
+                if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+            ]
+            # Longest repo name first so 'agent-hub-local' beats 'agent'
+            for r in sorted(user_repos, key=lambda x: len(x.name), reverse=True):
+                rname = r.name.lower()
+                if len(rname) >= 3 and re.search(rf"(?<![a-z0-9_-]){re.escape(rname)}(?![a-z0-9_-])", prompt_low):
+                    valid_repo_ids.append(r.id)
+                    break
 
         # Resolve active Goal Playbook (explicit override -> workspace/repo default -> none)
         active_playbook = None
@@ -1319,10 +1337,16 @@ class GoalOrchestrator:
             self._active[campaign_id] = act
 
         all_repos_list = await self.db.list_repos()
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        user_repos_list = [
+            r
+            for r in all_repos_list
+            if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+        ]
         target_repos = (
             [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
             if campaign.target_repo_ids
-            else all_repos_list
+            else user_repos_list
         )
         assets = await self.db.list_assets()
         mcp_servers = await self.db.list_mcp_servers()
@@ -1804,10 +1828,16 @@ class GoalOrchestrator:
 
         _, env = await self._build_pool_for_campaign(campaign)
         all_repos_list = await self.db.list_repos()
+        cloned_root = self.config.cloned_repos_dir.resolve()
+        user_repos_list = [
+            r
+            for r in all_repos_list
+            if not str(Path(r.path).resolve()).startswith(str(cloned_root) + "/")
+        ]
         target_repos = (
             [r for r in all_repos_list if r.id in set(campaign.target_repo_ids)]
             if campaign.target_repo_ids
-            else all_repos_list
+            else user_repos_list
         )
         assets = await self.db.list_assets()
         intents = await self.db.list_goal_intents(campaign_id)
@@ -2079,8 +2109,18 @@ class GoalOrchestrator:
         use_target_path = None if use_target_repo_id else str(scratch_ws)
         use_isolation = "worktree" if (use_target_repo_id and shared_wt_path is not None) else "direct"
 
-        # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover
-        primary_brain = act.pool.next_healthy(prefer_kind="model-api")
+        # Pick healthiest brain from ModelPool + prepare fallback chain for mid-loop 429 failover.
+        # For edit-enabled skill/subagent/coding tasks (not CLI engines) without an explicit user brain_pool,
+        # prefer an installed coding CLI (claude/gemini/agy) over a small local Ollama model when available.
+        prefer_coding_cli = bool(
+            intent.allow_edits
+            and not campaign.brain_pool
+            and intent.assigned_asset_kind != "cli-engine"
+            and not intent.cli_command
+        )
+        primary_brain = act.pool.next_healthy(
+            prefer_kind="coding-cli" if prefer_coding_cli else "model-api"
+        )
         fallback_brains: list[dict[str, Any]] = []
         if primary_brain is not None and primary_brain.kind == "model-api":
             for b in act.pool.brains:

@@ -274,3 +274,46 @@ def test_quarantine_scanner_distinguishes_defensive_docs_from_real_prompt_inject
     f_hid = scan_text_for_risks(hidden, relpath="SKILL.md", is_doc_or_schema=True)
     assert any(f["severity"] == "critical" for f in f_hid)
 
+
+def test_verifier_rejects_empty_noop_playbook_edit_step() -> None:
+    """An edit-enabled playbook step that writes 0 files and 0 artifacts must FAIL verification, not pass silently."""
+    from agent_hub.models import GoalIntentRecord
+    from agent_hub.runner.goal_planner import verify_intent_outcome
+
+    now = utc_now_iso()
+    intent = GoalIntentRecord(
+        id="int_pb_noop",
+        campaign_id="goal_pb",
+        seq=1,
+        title="Implement & Verify Changes",
+        objective="Implement --json-only flag in repo-linter",
+        anchor="playbook:spec-kit:implement",
+        dedup_key="pb_noop",
+        allow_edits=True,
+        acceptance_criteria=["Modify file(s) implementing the requested feature and unit tests"],
+        created_at=now,
+    )
+    st_fail, notes = verify_intent_outcome(
+        intent=intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=[],
+        facts=[],
+        summary_line="Reached maximum step limit (10 steps).",
+    )
+    assert st_fail == "failed"
+    assert "expected file changes" in notes.lower() or "0 file changes" in notes.lower()
+
+    st_ok, _ = verify_intent_outcome(
+        intent=intent,
+        run_status="succeeded",
+        exit_code=0,
+        artifacts=[],
+        diff_files=["src/repo_linter/cli.py", "tests/test_cli.py"],
+        facts=[],
+        summary_line="All tests passed",
+    )
+    assert st_ok == "verified"
+
+

@@ -936,6 +936,7 @@ export function App() {
                 brains={brains}
                 envProfiles={envProfiles}
                 goals={goals}
+                repos={repos}
                 playbooks={goalPlaybooks}
                 onRefresh={() => void refreshAll()}
                 onSelectGoal={(gid) => setSelectedGoalId(gid)}
