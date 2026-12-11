@@ -57,6 +57,7 @@ import { BootstrapModal } from "./components/BootstrapModal";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
 import { InventoryDrawerModal, tagChipStyle } from "./components/InventoryDrawerModal";
+import { GitHubSkillSearchModal } from "./components/GitHubSkillSearchModal";
 import { LearningLabView } from "./components/LearningLabView";
 import { RegisterCliModal } from "./components/RegisterCliModal";
 import { SecurityLabView } from "./components/SecurityLabView";
@@ -116,6 +117,7 @@ export function App() {
   const [policySavedMsg, setPolicySavedMsg] = useState<string | null>(null);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [showRegisterCli, setShowRegisterCli] = useState(false);
+  const [showGitHubSkillSearch, setShowGitHubSkillSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"all" | "repo" | "workspace" | "global">("all");
   const [libraryKindFilter, setLibraryKindFilter] = useState<LibraryKindFilter>("all");
@@ -1181,7 +1183,15 @@ export function App() {
                     or any run.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowGitHubSkillSearch(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    Search GitHub Skills
+                  </button>
                   <button
                     type="button"
                     onClick={() => setTemplateModalCtx({})}
@@ -2308,6 +2318,23 @@ export function App() {
           onSuccess={() => {
             void refreshAll();
             if (selectedAssetId) void refreshSelectedAsset(selectedAssetId);
+          }}
+        />
+      )}
+
+      {showGitHubSkillSearch && (
+        <GitHubSkillSearchModal
+          onClose={() => setShowGitHubSkillSearch(false)}
+          onImported={(asset) => {
+            setShowGitHubSkillSearch(false);
+            void refreshAll();
+            if (asset) {
+              setScopeFilter("all");
+              setLibraryKindFilter(asset.kind);
+              setSection("library");
+              setSelectedAssetId(asset.id);
+              void refreshSelectedAsset(asset.id);
+            }
           }}
         />
       )}

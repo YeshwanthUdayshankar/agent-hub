@@ -627,8 +627,8 @@ export interface GoalInstallRequestRecord {
   phase: number;
   capability_id: string | null;
   name: string;
-  kind: "cli-engine" | "subagent" | "skill";
-  install_kind: "builtin_agent" | "package_cli" | "skill_md" | "subagent_md";
+  kind: "cli-engine" | "subagent" | "skill" | "mcp-server";
+  install_kind: "builtin_agent" | "package_cli" | "skill_md" | "subagent_md" | "github_repo";
   vetted?: boolean;
   description: string;
   reason: string;
@@ -639,6 +639,13 @@ export interface GoalInstallRequestRecord {
   base_args: string[];
   content_md: string | null;
   network_hosts: string[];
+  source_repo?: string | null;
+  search_query?: string | null;
+  wrapper_kind?: "auto" | "skill" | "mcp";
+  cloned_repo_path?: string | null;
+  mcp_server_id?: string | null;
+  candidate_repos?: GitHubRepoSearchItem[];
+  trust_score?: number | null;
   used_by_intent_ids: string[];
   status: GoalInstallStatus;
   installed_asset_id: string | null;
@@ -1539,4 +1546,96 @@ export interface SecurityHardenResponse {
   anti_pattern_id: string | null;
   probe_id: string | null;
   probe_path: string | null;
+}
+
+export interface GitHubRepoSearchItem {
+  full_name: string;
+  name: string;
+  owner: string;
+  owner_avatar_url?: string | null;
+  html_url: string;
+  clone_url: string;
+  description: string;
+  short_summary: string;
+  stargazers_count: number;
+  forks_count: number;
+  language: string | null;
+  topics: string[];
+  default_branch: string;
+  updated_at?: string | null;
+  license_spdx?: string | null;
+  skill_signals: string[];
+  already_cloned?: boolean;
+  local_repo_path?: string | null;
+  recommended_wrapper?: "skill" | "mcp";
+}
+
+export interface GitHubRepoSearchResponse {
+  query: string;
+  effective_query: string;
+  keywords?: string;
+  mode: "smart" | "skills" | "all";
+  total_count: number;
+  items: GitHubRepoSearchItem[];
+}
+
+export interface GitHubDiscoveredAsset {
+  kind: "skill" | "subagent";
+  path: string;
+  skill_dir: string;
+  suggested_name: string;
+  supporting_files: string[];
+}
+
+export interface GitHubSecurityFinding {
+  rule_id: string;
+  severity: string;
+  file_path: string;
+  start_line: number;
+  message: string;
+  snippet: string;
+}
+
+export interface GitHubSecurityScan {
+  trust_score: number;
+  recommended_tier: string;
+  findings: GitHubSecurityFinding[];
+}
+
+export interface GitHubRepoPreviewResponse {
+  repo: GitHubRepoSearchItem;
+  readme: string;
+  readme_excerpt: string;
+  discovered_assets: GitHubDiscoveredAsset[];
+  target_clone_path?: string;
+  synthesized_skill_md: string;
+  synthesized_subagent_md: string;
+  security: GitHubSecurityScan;
+}
+
+export interface GitHubImportResponse {
+  asset_id: string;
+  saved_path: string;
+  files_written: string[];
+  source_repo: string;
+  security: GitHubSecurityScan;
+  asset: AssetInfo | null;
+  scan: { repos: number; assets: number; components?: number };
+}
+
+export interface GitHubCloneBuildResponse {
+  asset_id: string;
+  saved_path: string;
+  cloned_repo_path: string;
+  cloned_repo_id: string;
+  reused_existing_clone: boolean;
+  source_repo: string;
+  wrapper_kind: "skill" | "mcp";
+  mcp_server_id: string | null;
+  mcp_server: McpServerRecord | null;
+  files_written: string[];
+  security: GitHubSecurityScan;
+  asset: AssetInfo | null;
+  cloned_repo: RepoInfo | null;
+  scan: { repos: number; assets: number; components?: number };
 }

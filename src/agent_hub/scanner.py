@@ -973,22 +973,27 @@ def scan_workspace(config: HubConfig) -> tuple[list[RepoInfo], list[AssetInfo]]:
     seen_asset_paths: set[str] = set()
     engines_by_id: dict[str, AssetInfo] = {}
 
-    for root in config.roots:
+    repo_containers: list[tuple[Path, bool]] = [(r, True) for r in config.roots]
+    if config.cloned_repos_dir.is_dir():
+        repo_containers.append((config.cloned_repos_dir, False))
+
+    for root, scan_root_assets in repo_containers:
         if not root.is_dir():
             continue
 
-        # Workspace-level assets directly under root (e.g., <workspace-root>/.agents/skills)
-        _scan_container_for_skills_and_agents(
-            root,
-            repo_id=None,
-            repo_name=root.name,
-            scope="workspace",
-            ignore_dirs=ignore_dirs,
-            ignore_globs=ignore_globs,
-            now=now,
-            seen_paths=seen_asset_paths,
-            assets=assets,
-        )
+        if scan_root_assets:
+            # Workspace-level assets directly under root (e.g., <workspace-root>/.agents/skills)
+            _scan_container_for_skills_and_agents(
+                root,
+                repo_id=None,
+                repo_name=root.name,
+                scope="workspace",
+                ignore_dirs=ignore_dirs,
+                ignore_globs=ignore_globs,
+                now=now,
+                seen_paths=seen_asset_paths,
+                assets=assets,
+            )
 
         # Direct child project directories
         for child in sorted(root.iterdir()):
@@ -1253,7 +1258,10 @@ def _collect_watch_dirs(config: HubConfig) -> list[Path]:
         except OSError:
             pass
 
-    for root in config.roots:
+    watch_roots = list(config.roots)
+    if config.cloned_repos_dir.is_dir():
+        watch_roots.append(config.cloned_repos_dir)
+    for root in watch_roots:
         if not root.is_dir():
             continue
         _add(root)
@@ -1289,6 +1297,8 @@ def _collect_watch_dirs(config: HubConfig) -> list[Path]:
                 _add_skill_tree(gdir / "skills")
                 _add(gdir / "agents")
 
+    _add_skill_tree(config.config_dir / "skills")
+    _add(config.config_dir / "agents")
     for reg in config.registry_dirs:
         _add(reg)
 

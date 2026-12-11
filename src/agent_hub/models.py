@@ -642,6 +642,9 @@ GoalInstallStatus = Literal["proposed", "installing", "installed", "rejected", "
 
 class GoalInstallApproveRequest(BaseModel):
     confirm_package_name: str | None = None
+    selected_repo: str | None = None
+    wrapper_kind: Literal["auto", "skill", "mcp"] | None = None
+    allow_risky: bool = False
 
 
 class GoalInstallRequestRecord(BaseModel):
@@ -650,8 +653,8 @@ class GoalInstallRequestRecord(BaseModel):
     phase: int = 1
     capability_id: str | None = None
     name: str
-    kind: Literal["cli-engine", "subagent", "skill"] = "cli-engine"
-    install_kind: Literal["builtin_agent", "package_cli", "skill_md", "subagent_md"] = "builtin_agent"
+    kind: Literal["cli-engine", "subagent", "skill", "mcp-server"] = "cli-engine"
+    install_kind: Literal["builtin_agent", "package_cli", "skill_md", "subagent_md", "github_repo"] = "builtin_agent"
     vetted: bool = True
     description: str = ""
     reason: str = ""
@@ -662,6 +665,13 @@ class GoalInstallRequestRecord(BaseModel):
     base_args: list[str] = Field(default_factory=list)
     content_md: str | None = None
     network_hosts: list[str] = Field(default_factory=list)
+    source_repo: str | None = None
+    search_query: str | None = None
+    wrapper_kind: Literal["auto", "skill", "mcp"] = "auto"
+    cloned_repo_path: str | None = None
+    mcp_server_id: str | None = None
+    candidate_repos: list[dict[str, Any]] = Field(default_factory=list)
+    trust_score: int | None = None
     used_by_intent_ids: list[str] = Field(default_factory=list)
     status: GoalInstallStatus = "proposed"
     installed_asset_id: str | None = None

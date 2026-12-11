@@ -138,7 +138,7 @@ Open **Runners & Config** to audit configured workspace roots, global agent dire
 
 ---
 
-## 12. Multi-Turn Cross-Repo Coding Agent Session (User Input & Context Continuity)
+## 13. Multi-Turn Cross-Repo Coding Agent Session (User Input & Context Continuity)
 
 Launch any `skill`, `subagent`, `instruction`, or freeform coding task against any local repository with **Multi-turn interactive session** enabled:
 - External skill directories and the run's artifact output folder are automatically exposed via `--add-dir` / `--include-directories`.
@@ -153,7 +153,7 @@ Replying in the inline composer resumes the exact native CLI conversation (`--co
 
 ---
 
-## 13. Failed Run Diagnostics, Error Highlighting & Downloadable Logs
+## 14. Failed Run Diagnostics, Error Highlighting & Downloadable Logs
 
 When any CLI engine or coding agent exits non-zero or hits a runtime/tool error, Agent Hub surfaces a prominent **Run Failed** diagnostic banner with exit-code explanation, extracted error lines (with line numbers), 1-click **Filter Errors**, full startup/exit metadata, and downloadable `.log` files:
 
@@ -174,5 +174,9 @@ For dedicated step-by-step walkthroughs with full screenshots and real captured 
 8. [Unified SARIF 2.1.0 Findings Hub & 22-Item Security Arsenal](journeys/08-sarif-findings-hub-and-security-arsenal.md)
 9. [Goal Orchestrator, Formatted Report & Ed25519 Signed Audit](journeys/09-goal-orchestrator-report-and-signed-audit.md)
 10. [Control Plane Overview, Tier-4 MicroVM Run Modal & Policy-as-Code](journeys/10-isolation-tiers-policy-as-code-and-control-plane.md)
+11. [Unified Human Attention Inbox & Kernel-Enforced Immutable Mandates](journeys/11-attention-inbox-and-immutable-mandates.md)
+12. [Live Sandbox Self-Test, Red-Team Gauntlet & Skill A/B Ablation](journeys/12-sandbox-selftest-gauntlet-and-skill-ablation.md)
+13. [Always-On Event Router, Pass-Through PR Subscriptions & Runtime MCP Rug-Pull Guard](journeys/13-event-router-pr-subscriptions-and-mcp-guard.md)
+14. [Learning Lab, Evolution Proposals & Shared Context Pack](journeys/14-learning-lab-evolution-and-context-pack.md)
 
 

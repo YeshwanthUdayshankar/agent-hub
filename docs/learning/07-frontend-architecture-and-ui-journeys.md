@@ -26,7 +26,7 @@ flowchart TB
 
 ### Key Architectural Patterns (`web/src/`)
 1. **Hash Deep-Linking (`App.tsx`):** Every top-level view (`dashboard`, `inbox`, `goals`, `router`, `security`, `learning`, `graph`, `repos`, `library`, `bundles`, `schedules`, `runs`, `settings`) plus convenience aliases (`attention`, `skills`, `subagents`, `engines`, `instructions`, `mcp-guard`, `subscriptions`, `learning-lab`, `playbooks`) resolves cleanly on load and updates `window.location.hash` on sidebar navigation.
-2. **Code Splitting:** Heavy visualization components (`RelationshipMap` SVG graph) and terminal components (`PtyTerminal` wrapping `@xterm/xterm`) are separated cleanly to keep initial bundle loads fast.
+2. **Code Splitting & Modals:** Heavy visualization components (`RelationshipMap` SVG graph) and terminal components (`PtyTerminal` wrapping `@xterm/xterm`) are separated cleanly to keep initial bundle loads fast. `GitHubSkillSearchModal.tsx` is accessible from the Library and Goal detail views for searching, previewing, importing, or cloning GitHub skill/agent repositories.
 3. **CSRF-Protected Typed API Client (`web/src/api.ts`):** Lazily initializes `/api/session` once and automatically injects `X-Agent-Hub-Token` headers on every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`).
 4. **Live Badge Synchronization:** `refreshAll()` derives live sidebar badge counts from `/api/attention/inbox` (`total_decisions` on **Attention Inbox**, pending Mandate Tickets + MCP alerts on **Event Router**, pending `learning_proposal` count on **Learning Lab**, active/awaiting-input counts on **Runs**).
 
@@ -58,6 +58,6 @@ Every journey below has an illustrated walkthrough in [`docs/journeys/`](../jour
 ## 3. Automated UI E2E & Multi-Viewport Quality Gate
 
 Running `cd web && npm run test:ui` executes [`web/e2e/ui.e2e.mjs`](../../web/e2e/ui.e2e.mjs) against a real FastAPI server + isolated temporary repos + mock CLI session scripts in headless Chrome:
-- Exercises all **23 sequential UI flows** end to end.
+- Exercises all **24 sequential UI flows** end to end (including Flow 24: GitHub Skill & Agent Repository Search, Summary/README Preview & 1-Click Add to Library).
 - Sweeps all **13 top-level sidebar sections** at both **`1440×900`** and **`1280×800`** viewports to verify zero horizontal layout overflow (`scrollWidth <= innerWidth + 2`).
 - Fails the build on any uncaught `pageerror`, `console.error`, or unexpected `HTTP >= 400` response.

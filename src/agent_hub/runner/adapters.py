@@ -319,6 +319,28 @@ def build_cli_engine_plan(
     )
 
 
+def _extract_asset_linked_capability(asset: AssetInfo | None) -> tuple[Path | None, str | None]:
+    """Extract optional `local_repo_path` and `mcp_server_id` from a Skill or Subagent's frontmatter."""
+    if asset is None or asset.kind not in ("skill", "subagent"):
+        return None, None
+    p = Path(asset.path)
+    md_path = (p / "SKILL.md") if (asset.kind == "skill" and p.is_dir()) else (p if p.is_file() else None)
+    if md_path is None or not md_path.is_file():
+        return None, None
+    try:
+        fm, _ = parse_frontmatter(md_path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        return None, None
+    raw_repo_path = str(fm.get("local_repo_path") or "").strip()
+    linked_dir: Path | None = None
+    if raw_repo_path:
+        cand = Path(raw_repo_path).expanduser().resolve()
+        if cand.is_dir():
+            linked_dir = cand
+    raw_mcp_id = str(fm.get("mcp_server_id") or "").strip() or None
+    return linked_dir, raw_mcp_id
+
+
 def _collect_extra_dirs(
     asset: AssetInfo | None,
     ephemeral_assets: list[AssetInfo],
@@ -326,7 +348,7 @@ def _collect_extra_dirs(
     work_dir: Path,
     artifact_dir: Path | None = None,
 ) -> list[Path]:
-    """Collect external directories (skills, subagents, instructions, artifacts) to expose via --add-dir."""
+    """Collect external directories (skills, subagents, instructions, cloned repos, artifacts) to expose via --add-dir."""
     dirs: list[Path] = []
     seen: set[Path] = {work_dir.resolve()}
 
@@ -351,8 +373,12 @@ def _collect_extra_dirs(
 
     if asset is not None:
         _add(Path(asset.path))
+        linked_dir, _ = _extract_asset_linked_capability(asset)
+        _add(linked_dir)
     for ep in ephemeral_assets:
         _add(Path(ep.path))
+        ep_linked_dir, _ = _extract_asset_linked_capability(ep)
+        _add(ep_linked_dir)
     if artifact_dir is not None:
         _add(artifact_dir)
     return dirs
@@ -683,7 +709,22 @@ def build_cli_agent_plan(
     from agent_hub.runner.providers import SHELL_META_RE, probe_cli_binary, validate_cli_binary
 
     extra_ro: list[Path] = []
+    extra_read_roots: list[Path] = []
+    linked_mcp_ids: list[str] = []
     allowed_clis: dict[str, dict[str, Any]] = {}
+
+    for candidate_asset in [asset, *ephemeral_assets]:
+        if candidate_asset is None:
+            continue
+        ap = Path(candidate_asset.path)
+        if ap.exists():
+            extra_ro.append(ap if ap.is_dir() else ap.parent)
+        l_dir, l_mcp = _extract_asset_linked_capability(candidate_asset)
+        if l_dir is not None and l_dir not in extra_read_roots:
+            extra_read_roots.append(l_dir)
+            extra_ro.append(l_dir)
+        if l_mcp and l_mcp not in linked_mcp_ids:
+            linked_mcp_ids.append(l_mcp)
 
     if asset is not None and asset.kind == "cli-engine":
         primary_name, primary_exe, primary_base_args, primary_cwd, eng_ro = _resolve_engine_cli_entry(
@@ -876,6 +917,27 @@ def build_cli_agent_plan(
     session_id = f"cliagent-{run_id}"
     cc = campaign_context or {}
     fallback_brains: list[dict[str, Any]] = list(cc.get("fallback_brains") or [])
+    mcp_servers_spec: list[dict[str, Any]] = []
+    raw_mcp_map: dict[str, Any] = cc.get("mcp_servers_by_id") or {}
+    for mid in linked_mcp_ids:
+        srv_obj = raw_mcp_map.get(mid)
+        if srv_obj is None:
+            continue
+        srv_dict = srv_obj.model_dump() if hasattr(srv_obj, "model_dump") else dict(srv_obj)
+        if srv_dict.get("transport") == "stdio" and srv_dict.get("command") and srv_dict.get("enabled", True):
+            cmd_list = [str(tok) for tok in srv_dict["command"] if str(tok).strip()]
+            for tok in cmd_list:
+                tp = Path(tok)
+                if tp.is_absolute() and tp.exists():
+                    extra_ro.append(tp if tp.is_dir() else tp.parent)
+            mcp_servers_spec.append(
+                {
+                    "id": str(srv_dict["id"]),
+                    "name": str(srv_dict.get("name") or srv_dict["id"]),
+                    "command": cmd_list,
+                    "tools": list(srv_dict.get("tools") or []),
+                }
+            )
     mandate_dict = req.mandate if isinstance(req.mandate, dict) else {}
     mandate_allow_globs = [str(g) for g in (mandate_dict.get("allowed_write_globs") or []) if str(g).strip()]
     mandate_deny_globs = [str(g) for g in (mandate_dict.get("denied_write_globs") or []) if str(g).strip()]
@@ -890,6 +952,8 @@ def build_cli_agent_plan(
         "env_var": brain.env_var,
         "fallback_brains": fallback_brains,
         "work_dir": str(work_dir),
+        "extra_read_roots": [str(p.resolve()) for p in extra_read_roots],
+        "mcp_servers": mcp_servers_spec,
         "artifact_dir": str(artifact_dir),
         "allow_edits": eff_allow_edits,
         "allowed_write_globs": mandate_allow_globs,
@@ -979,6 +1043,15 @@ def build_cli_agent_resume_plan(run_dir: Path, message: str) -> tuple[list[str],
     argv = [runner_py, str(runner_script), "--spec", str(spec_path), "--resume-message", message]
 
     ro_dirs: list[Path] = [runner_script.parent]
+    for rroot in (spec.get("extra_read_roots") or []):
+        rp = Path(str(rroot))
+        if rp.is_dir():
+            ro_dirs.append(rp)
+    for msrv in (spec.get("mcp_servers") or []):
+        for tok in (msrv.get("command") or []):
+            tp = Path(str(tok))
+            if tp.is_absolute() and tp.exists():
+                ro_dirs.append(tp if tp.is_dir() else tp.parent)
     for entry in (spec.get("allowed_clis") or {}).values():
         exe = Path(str(entry.get("executable") or ""))
         if exe.is_file() and not str(exe).startswith(("/usr/", "/bin/", "/sbin/")):

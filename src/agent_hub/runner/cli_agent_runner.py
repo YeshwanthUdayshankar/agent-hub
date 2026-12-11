@@ -79,6 +79,40 @@ def _safe_rel_path(work_dir: Path, raw: str) -> Path:
     return candidate
 
 
+def _extra_read_roots(spec: dict[str, Any]) -> list[Path]:
+    roots: list[Path] = []
+    for raw_r in (spec.get("extra_read_roots") or []):
+        s = str(raw_r).strip()
+        if s:
+            p = Path(s).resolve()
+            if p.is_dir() and p not in roots:
+                roots.append(p)
+    return roots
+
+
+def _safe_read_path(work_dir: Path, spec: dict[str, Any], raw: str) -> tuple[Path, Path]:
+    """Resolve a read-only path inside `work_dir` or any attached `extra_read_roots` (e.g. cloned reference repos)."""
+    raw_clean = (raw or ".").strip()
+    extra_roots = _extra_read_roots(spec)
+    p_obj = Path(raw_clean)
+    if p_obj.is_absolute():
+        candidate = p_obj.resolve()
+        for allowed_root in [work_dir.resolve(), *extra_roots]:
+            try:
+                candidate.relative_to(allowed_root)
+                return candidate, allowed_root
+            except ValueError:
+                continue
+        raise ValueError(f"Path is outside target workspace and mounted cloned repos: {raw!r}")
+
+    candidate = (work_dir / raw_clean).resolve()
+    try:
+        candidate.relative_to(work_dir.resolve())
+        return candidate, work_dir.resolve()
+    except ValueError as exc:
+        raise ValueError(f"Path escapes target workspace: {raw!r}") from exc
+
+
 def _build_tool_defs(spec: dict[str, Any]) -> list[dict[str, Any]]:
     allowed_clis: dict[str, Any] = spec.get("allowed_clis") or {}
     cli_names = list(allowed_clis.keys())
@@ -120,34 +154,35 @@ def _build_tool_defs(spec: dict[str, Any]) -> list[dict[str, Any]]:
         [
             {
                 "name": "list_files",
-                "description": "List files inside the target repository worktree.",
+                "description": "List files inside the target repository worktree (or an attached read-only cloned repository path).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "subdir": {"type": "string", "description": "Optional relative subdirectory (default '.')."},
+                        "subdir": {"type": "string", "description": "Optional relative subdirectory (default '.') or absolute path of a mounted cloned repo."},
                         "pattern": {"type": "string", "description": "Optional glob pattern, e.g. '*.py'."},
                     },
                 },
             },
             {
                 "name": "search_code",
-                "description": "Search for a case-insensitive text substring across files in the target repository worktree.",
+                "description": "Search for a case-insensitive text substring across files in the target repository worktree (or an attached read-only cloned repository).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string", "description": "Substring to search for."},
                         "pattern": {"type": "string", "description": "Optional filename glob filter, e.g. '*.py'."},
+                        "subdir": {"type": "string", "description": "Optional relative subdir or mounted cloned repository path to search within."},
                     },
                     "required": ["query"],
                 },
             },
             {
                 "name": "read_file",
-                "description": "Read a text file inside the target repository worktree.",
+                "description": "Read a text file inside the target repository worktree (or an attached read-only cloned repository path).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Relative file path in the worktree."},
+                        "path": {"type": "string", "description": "Relative file path in the worktree, or full path inside a mounted cloned repo."},
                         "start_line": {"type": "integer", "description": "Optional 1-based start line."},
                         "end_line": {"type": "integer", "description": "Optional 1-based end line."},
                     },
@@ -259,6 +294,28 @@ def _build_tool_defs(spec: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
 
+    seen_tool_names = {t["name"] for t in tools}
+    for srv in (spec.get("mcp_servers") or []):
+        if not isinstance(srv, dict):
+            continue
+        srv_name = str(srv.get("name") or srv.get("id") or "mcp")
+        for mt in (srv.get("tools") or []):
+            if not isinstance(mt, dict) or not mt.get("name"):
+                continue
+            raw_tname = str(mt["name"]).strip()
+            exposed_name = f"mcp__{raw_tname}"
+            if exposed_name in seen_tool_names:
+                continue
+            seen_tool_names.add(exposed_name)
+            schema = mt.get("inputSchema") if isinstance(mt.get("inputSchema"), dict) else {"type": "object", "properties": {}}
+            tools.append(
+                {
+                    "name": exposed_name,
+                    "description": f"[MCP {srv_name}] {str(mt.get('description') or raw_tname)[:500]}",
+                    "parameters": schema,
+                }
+            )
+
     return tools
 
 
@@ -332,7 +389,7 @@ def _execute_tool(
         if name == "list_files":
             subdir = str(args.get("subdir") or ".")
             pattern = str(args.get("pattern") or "")
-            base = _safe_rel_path(work_dir, subdir)
+            base, root_base = _safe_read_path(work_dir, spec, subdir)
             if not base.is_dir():
                 return f"Directory not found: {subdir}", True, None
             matches: list[str] = []
@@ -340,7 +397,7 @@ def _execute_tool(
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 dp = Path(dirpath)
                 for fn in sorted(filenames):
-                    rel = (dp / fn).relative_to(work_dir).as_posix()
+                    rel = (dp / fn).relative_to(root_base).as_posix()
                     if pattern and not (fnmatch.fnmatch(fn, pattern) or fnmatch.fnmatch(rel, pattern)):
                         continue
                     matches.append(rel)
@@ -353,15 +410,19 @@ def _execute_tool(
         if name == "search_code":
             q = str(args.get("query") or "").strip().lower()
             pattern = str(args.get("pattern") or "")
+            subdir_arg = str(args.get("subdir") or ".")
             if not q:
                 return "Error: 'query' cannot be empty.", True, None
+            search_base, root_base = _safe_read_path(work_dir, spec, subdir_arg)
+            if not search_base.is_dir():
+                return f"Directory not found: {subdir_arg}", True, None
             hits: list[str] = []
-            for dirpath, dirnames, filenames in os.walk(work_dir):
+            for dirpath, dirnames, filenames in os.walk(search_base):
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 dp = Path(dirpath)
                 for fn in sorted(filenames):
                     fp = dp / fn
-                    rel = fp.relative_to(work_dir).as_posix()
+                    rel = fp.relative_to(root_base).as_posix()
                     if pattern and not (fnmatch.fnmatch(fn, pattern) or fnmatch.fnmatch(rel, pattern)):
                         continue
                     try:
@@ -383,7 +444,7 @@ def _execute_tool(
 
         if name == "read_file":
             rel = str(args.get("path") or "")
-            target = _safe_rel_path(work_dir, rel)
+            target, _ = _safe_read_path(work_dir, spec, rel)
             if not target.is_file():
                 return f"File not found: {rel}", True, None
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -487,6 +548,66 @@ def _execute_tool(
         if name == "ask_user":
             q = str(args.get("question") or "Please confirm how you would like me to proceed.").strip()
             return "Paused for user input.", False, q
+
+        if name.startswith("mcp__"):
+            raw_tname = name[len("mcp__") :]
+            for srv in (spec.get("mcp_servers") or []):
+                if not isinstance(srv, dict):
+                    continue
+                cmd = [str(tok) for tok in (srv.get("command") or []) if str(tok).strip()]
+                has_tool = any(isinstance(t, dict) and str(t.get("name")) == raw_tname for t in (srv.get("tools") or []))
+                if not cmd or not has_tool:
+                    continue
+                rpc_msgs = [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {},
+                            "clientInfo": {"name": "agent-hub-worker", "version": "1.0.0"},
+                        },
+                    },
+                    {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": raw_tname, "arguments": args or {}},
+                    },
+                ]
+                stdin_data = "\n".join(json.dumps(m) for m in rpc_msgs) + "\n"
+                proc = subprocess.run(
+                    cmd,
+                    input=stdin_data,
+                    capture_output=True,
+                    text=True,
+                    cwd=str(work_dir),
+                    timeout=30,
+                    check=False,
+                )
+                for ln in (proc.stdout or "").splitlines():
+                    s = ln.strip()
+                    if not s.startswith("{"):
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("id") == 2:
+                        if "error" in obj:
+                            return f"MCP error: {obj['error']}", True, None
+                        res_obj = obj.get("result") or {}
+                        parts = [
+                            str(c.get("text") or "")
+                            for c in (res_obj.get("content") or [])
+                            if isinstance(c, dict)
+                        ]
+                        txt = "\n".join(p for p in parts if p).strip() or json.dumps(res_obj)
+                        return txt[:MAX_FILE_READ_CHARS], bool(res_obj.get("isError")), None
+                err_tail = (proc.stderr or proc.stdout or "").strip()[-600:]
+                return f"MCP server did not return tools/call result: {err_tail}", True, None
 
         return f"Unknown tool: {name}", True, None
     except subprocess.TimeoutExpired:

@@ -15,6 +15,12 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.db import HubDatabase
+from agent_hub.github_skills import (
+    clone_github_repo_and_build_capability,
+    find_local_repo_coverage,
+    parse_owner_repo,
+    search_github_skill_repos,
+)
 from agent_hub.learning import (
     build_context_pack,
     recommend_brains,
@@ -40,6 +46,7 @@ from agent_hub.models import (
 )
 from agent_hub.runner.capability_installer import (
     CAPABILITY_BY_ID,
+    build_install_command_preview,
     install_capability_request,
     is_vetted_install_request,
     sanitize_network_hosts,
@@ -598,18 +605,138 @@ class GoalOrchestrator:
         }
         existing = await self.db.list_goal_install_requests(campaign.id)
         existing_keys = {
-            (r.capability_id or r.name.lower())
+            (r.capability_id or r.source_repo or r.name.lower())
             for r in existing
             if r.status in ("proposed", "installing", "installed")
         }
+        all_repos = await self.db.list_repos()
+        all_assets = await self.db.list_assets()
+        mcp_servers = await self.db.list_mcp_servers()
         now = utc_now_iso()
         persisted: list[GoalInstallRequestRecord] = []
         for sp in install_specs:
-            key = sp.capability_id or sp.name.lower()
+            key = sp.capability_id or (sp.source_repo.lower() if sp.source_repo else sp.name.lower())
             if key in existing_keys:
                 continue
-            existing_keys.add(key)
             linked_ids = [ref_to_intent_id[r] for r in sp.used_by_step_refs if r in ref_to_intent_id]
+
+            if sp.install_kind == "github_repo":
+                local_cov = find_local_repo_coverage(
+                    self.config,
+                    repos=all_repos,
+                    assets=all_assets,
+                    mcp_servers=mcp_servers,
+                    repo_slug=sp.source_repo,
+                    query=sp.search_query or sp.name,
+                )
+                if local_cov is not None:
+                    cov_asset = local_cov.get("asset")
+                    if cov_asset is None and local_cov.get("local_repo_path") and parse_owner_repo(str(local_cov.get("repo_slug") or "")):
+                        try:
+                            built = await clone_github_repo_and_build_capability(
+                                self.config,
+                                repo=str(local_cov["repo_slug"]),
+                                db=self.db,
+                                wrapper_kind=sp.wrapper_kind,  # type: ignore[arg-type]
+                                name=sp.name,
+                                description=sp.description,
+                                overwrite=False,
+                                local_repos=all_repos,
+                            )
+                            repos_sc, assets_sc = await asyncio.to_thread(scan_workspace, self.config)
+                            await self.db.replace_catalog(repos_sc, assets_sc)
+                            all_repos = repos_sc
+                            all_assets = assets_sc
+                            cov_asset = await self.db.get_asset(built["asset_id"])
+                        except Exception:
+                            cov_asset = None
+                    if cov_asset is not None:
+                        for iid in linked_ids:
+                            it = await self.db.get_goal_intent(iid)
+                            if it is not None and not it.assigned_asset_id:
+                                await self.db.update_goal_intent(
+                                    iid,
+                                    assigned_asset_id=cov_asset.id,
+                                    assigned_asset_name=cov_asset.name,
+                                    assigned_asset_kind=cov_asset.kind,
+                                    run_mode="agent",
+                                )
+                        await self._emit_event(
+                            campaign.id,
+                            "info",
+                            f"Reusing existing local capability '{cov_asset.name}' ({local_cov.get('repo_slug')})",
+                            "Skipped external GitHub search/clone because a matching repository capability is already available locally.",
+                            {"asset_id": cov_asset.id, "local_repo_path": local_cov.get("local_repo_path")},
+                        )
+                        existing_keys.add(key)
+                        continue
+
+                candidates: list[dict[str, Any]] = []
+                search_q = sp.search_query or sp.source_repo or sp.name
+                try:
+                    gh_res = await search_github_skill_repos(
+                        self.config,
+                        q=search_q,
+                        mode="smart",
+                        limit=5,
+                        local_repos=all_repos,
+                    )
+                    candidates = list(gh_res.get("items") or [])[:5]
+                except Exception as exc:
+                    logger.warning("Goal GitHub candidate search failed for %r: %s", search_q, exc)
+
+                resolved_repo = sp.source_repo
+                if not resolved_repo and candidates:
+                    resolved_repo = str(candidates[0].get("full_name") or "") or None
+                resolved_wrapper = sp.wrapper_kind if sp.wrapper_kind in ("skill", "mcp") else (
+                    str(candidates[0].get("recommended_wrapper") or "auto") if candidates else "auto"
+                )
+                if resolved_wrapper not in ("auto", "skill", "mcp"):
+                    resolved_wrapper = "auto"
+                eff_kind = "mcp-server" if resolved_wrapper == "mcp" else "skill"
+                eff_name = resolved_repo or sp.name
+                cmd_prev = build_install_command_preview(
+                    install_kind="github_repo",
+                    name=eff_name,
+                    source_repo=resolved_repo or search_q,
+                    wrapper_kind=resolved_wrapper,
+                )
+                existing_keys.add(key)
+                if resolved_repo:
+                    existing_keys.add(resolved_repo.lower())
+                rec = GoalInstallRequestRecord(
+                    id=f"inst_{uuid.uuid4().hex[:8]}",
+                    campaign_id=campaign.id,
+                    phase=campaign.phase,
+                    capability_id=None,
+                    name=eff_name,
+                    kind=eff_kind,  # type: ignore[arg-type]
+                    install_kind="github_repo",
+                    vetted=False,
+                    description=sp.description,
+                    reason=sp.reason,
+                    command_preview=cmd_prev,
+                    source_repo=resolved_repo,
+                    search_query=search_q,
+                    wrapper_kind=resolved_wrapper,  # type: ignore[arg-type]
+                    candidate_repos=candidates,
+                    used_by_intent_ids=linked_ids,
+                    status="proposed",
+                    created_at=now,
+                )
+                await self.db.add_goal_install_request(rec)
+                persisted.append(rec)
+                for iid in linked_ids:
+                    it = await self.db.get_goal_intent(iid)
+                    if it is not None and not it.assigned_asset_id:
+                        await self.db.update_goal_intent(
+                            iid,
+                            assigned_asset_name=f"{eff_name} (pending GitHub clone)",
+                            assigned_asset_kind=eff_kind,
+                        )
+                continue
+
+            existing_keys.add(key)
             rec = GoalInstallRequestRecord(
                 id=f"inst_{uuid.uuid4().hex[:8]}",
                 campaign_id=campaign.id,
@@ -652,6 +779,9 @@ class GoalOrchestrator:
         install_id: str,
         *,
         confirm_package_name: str | None = None,
+        selected_repo: str | None = None,
+        wrapper_kind: str | None = None,
+        allow_risky: bool = False,
     ) -> GoalInstallRequestRecord:
         campaign = await self.db.get_goal(campaign_id)
         if campaign is None:
@@ -675,8 +805,25 @@ class GoalOrchestrator:
             )
         )
 
-        # Validate unvetted package typed confirmation BEFORE mutating status
-        if rec.install_kind == "package_cli" and not is_vetted_install_request(rec):
+        # Validate unvetted package typed confirmation or GitHub repo selection BEFORE mutating status
+        chosen_gh_repo: str | None = None
+        chosen_gh_wrapper: str = rec.wrapper_kind or "auto"
+        if rec.install_kind == "github_repo":
+            fallback_cand = (
+                str(rec.candidate_repos[0].get("full_name") or "").strip()
+                if rec.candidate_repos
+                else ""
+            )
+            raw_sel = (selected_repo or rec.source_repo or fallback_cand).strip()
+            parsed_gh = parse_owner_repo(raw_sel)
+            if parsed_gh is None:
+                raise ValueError(
+                    "Select or enter a valid GitHub repository ('owner/repo') before approving clone."
+                )
+            chosen_gh_repo = f"{parsed_gh[0]}/{parsed_gh[1]}"
+            if wrapper_kind in ("auto", "skill", "mcp"):
+                chosen_gh_wrapper = wrapper_kind
+        elif rec.install_kind == "package_cli" and not is_vetted_install_request(rec):
             expected_pkg = (rec.package_name or "").strip()
             if (confirm_package_name or "").strip() != expected_pkg:
                 raise ValueError(
@@ -688,18 +835,57 @@ class GoalOrchestrator:
         await self._emit_event(
             campaign_id,
             "approval",
-            f"User approved installation of '{rec.name}' ({rec.kind})",
+            f"User approved installation of '{chosen_gh_repo or rec.name}' ({rec.kind})",
             rec.command_preview or rec.reason,
-            {"install_id": install_id, "capability_id": rec.capability_id},
+            {"install_id": install_id, "capability_id": rec.capability_id, "source_repo": chosen_gh_repo},
         )
 
         try:
-            asset_id, install_output = await asyncio.to_thread(
-                install_capability_request,
-                self.config,
-                rec,
-                confirm_package_name=confirm_package_name,
-            )
+            extra_install_fields: dict[str, Any] = {}
+            if rec.install_kind == "github_repo" and chosen_gh_repo is not None:
+                cur_repos = await self.db.list_repos()
+                clone_res = await clone_github_repo_and_build_capability(
+                    self.config,
+                    repo=chosen_gh_repo,
+                    db=self.db,
+                    wrapper_kind=chosen_gh_wrapper,  # type: ignore[arg-type]
+                    name=chosen_gh_repo.split("/")[-1],
+                    description=rec.description,
+                    allow_risky=allow_risky,
+                    local_repos=cur_repos,
+                )
+                asset_id = str(clone_res["asset_id"])
+                eff_wrap = str(clone_res["wrapper_kind"])
+                mcp_id = clone_res.get("mcp_server_id")
+                t_score = int((clone_res.get("security") or {}).get("trust_score") or 100)
+                reused_note = "Reused existing local clone" if clone_res.get("reused_existing_clone") else "Cloned repository"
+                mcp_note = f" + registered MCP Agent '{mcp_id}'" if mcp_id else ""
+                install_output = (
+                    f"{reused_note} '{chosen_gh_repo}' -> {clone_res['cloned_repo_path']}\n"
+                    f"Built {eff_wrap.upper()} capability at {clone_res['saved_path']}{mcp_note} (Trust {t_score}/100)."
+                )
+                extra_install_fields = {
+                    "name": chosen_gh_repo,
+                    "kind": "mcp-server" if eff_wrap == "mcp" else "skill",
+                    "source_repo": chosen_gh_repo,
+                    "wrapper_kind": eff_wrap,
+                    "cloned_repo_path": clone_res["cloned_repo_path"],
+                    "mcp_server_id": mcp_id,
+                    "trust_score": t_score,
+                    "command_preview": build_install_command_preview(
+                        install_kind="github_repo",
+                        name=chosen_gh_repo,
+                        source_repo=chosen_gh_repo,
+                        wrapper_kind=eff_wrap,
+                    ),
+                }
+            else:
+                asset_id, install_output = await asyncio.to_thread(
+                    install_capability_request,
+                    self.config,
+                    rec,
+                    confirm_package_name=confirm_package_name,
+                )
             # Immediately rescan workspace & registry so the new agent/skill is live in the catalog!
             repos, assets = await asyncio.to_thread(scan_workspace, self.config)
             await self.db.replace_catalog(repos, assets)
@@ -744,6 +930,7 @@ class GoalOrchestrator:
                 installed_asset_id=installed_asset.id if installed_asset else asset_id,
                 install_output=install_output[:2000],
                 resolved_at=utc_now_iso(),
+                **extra_install_fields,
             )
             assert updated is not None
             await self._emit_event(
@@ -1149,6 +1336,7 @@ class GoalOrchestrator:
                 mcp_servers=mcp_servers,
                 workspace_knowledge=ws_knowledge,
                 context_pack=context_pack,
+                all_repos=all_repos_list,
                 revision_feedback=revision_feedback,
                 on_failover=_on_failover,
             )
@@ -1322,9 +1510,12 @@ class GoalOrchestrator:
         if pending_installs:
             unvetted_pending = [ir for ir in pending_installs if not is_vetted_install_request(ir)]
             if unvetted_pending:
-                names = ", ".join(f"{ir.name} ({ir.package_name})" for ir in unvetted_pending)
+                names = ", ".join(
+                    f"{ir.name} ({ir.source_repo or ir.search_query or ir.package_name or ir.install_kind})"
+                    for ir in unvetted_pending
+                )
                 raise ValueError(
-                    f"Unvetted package install(s) require individual typed confirmation before executing: {names}"
+                    f"Unvetted GitHub repo clone(s) or package install(s) require individual approval / typed confirmation before executing: {names}"
                 )
             approved_ids = set(req.approve_install_ids) if (req and req.approve_install_ids) else set()
             to_install = (

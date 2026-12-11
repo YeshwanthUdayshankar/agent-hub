@@ -194,11 +194,20 @@ async def remove_link(config: HubConfig, db: HubDatabase, link_id: str) -> None:
     await db.delete_link(link_id)
 
 
+def _allowed_asset_edit_roots(config: HubConfig) -> list[Path]:
+    return [
+        *config.allowed_write_roots(),
+        *config.registry_dirs,
+        (config.config_dir / "skills").resolve(),
+        (config.config_dir / "agents").resolve(),
+    ]
+
+
 def read_asset_content(config: HubConfig, asset: AssetInfo) -> tuple[Path, str]:
     target = Path(asset.path)
     if asset.kind == "skill":
         target = target / "SKILL.md"
-    ensure_within_roots(target, config.allowed_write_roots() + config.registry_dirs)
+    ensure_within_roots(target, _allowed_asset_edit_roots(config))
     return target, target.read_text(encoding="utf-8")
 
 
@@ -206,7 +215,7 @@ def update_asset_content(config: HubConfig, asset: AssetInfo, new_content: str) 
     target = Path(asset.path)
     if asset.kind == "skill":
         target = target / "SKILL.md"
-    safe_target = ensure_within_roots(target, config.allowed_write_roots() + config.registry_dirs)
+    safe_target = ensure_within_roots(target, _allowed_asset_edit_roots(config))
     if asset.kind in ("skill", "subagent") and new_content.startswith("---"):
         lines = new_content.splitlines(keepends=True)
         end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)

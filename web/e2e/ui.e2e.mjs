@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -311,6 +312,114 @@ engines:
 `,
   });
 
+  const b64 = (txt) => Buffer.from(txt, "utf-8").toString("base64");
+  const ghPlaywrightReadme = "# Playwright Agent Skills\n\nBattle-tested Playwright E2E testing workflows for coding agents.\n\n## Usage\n\n```bash\nnpx playwright test --project=chromium\n```\n";
+  const ghPlaywrightSkillMd = "---\nname: e2e-browser-runner\ndescription: Run resilient Playwright Chromium tests with role locators.\n---\n\n# E2E Browser Runner\n\nPrefer getByRole over brittle CSS selectors.\n";
+  const ghFastapiReadme = "# FastAPI Patterns\n\nProduction FastAPI conventions and async testing guide.\n\n## Guidelines\n\nUse Pydantic v2 models and async lifespan context managers.\n";
+
+  const mockGitHubServer = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const p = reqUrl.pathname;
+    const sendJson = (code, obj) => {
+      res.writeHead(code, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+    if (p === "/search/repositories") {
+      return sendJson(200, {
+        total_count: 2,
+        items: [
+          {
+            full_name: "acme/playwright-agent-skills",
+            name: "playwright-agent-skills",
+            owner: { login: "acme" },
+            html_url: "https://github.com/acme/playwright-agent-skills",
+            clone_url: "https://github.com/acme/playwright-agent-skills.git",
+            description: "Reusable SKILL.md pack for resilient Playwright browser E2E testing.",
+            stargazers_count: 512,
+            forks_count: 41,
+            language: "TypeScript",
+            topics: ["agent-skills", "playwright", "claude-skills"],
+            default_branch: "main",
+            updated_at: "2026-11-20T10:00:00Z",
+            license: { spdx_id: "MIT" },
+          },
+          {
+            full_name: "acme/fastapi-patterns",
+            name: "fastapi-patterns",
+            owner: { login: "acme" },
+            html_url: "https://github.com/acme/fastapi-patterns",
+            clone_url: "https://github.com/acme/fastapi-patterns.git",
+            description: "Production FastAPI conventions and async testing guide.",
+            stargazers_count: 289,
+            forks_count: 19,
+            language: "Python",
+            topics: ["fastapi", "python"],
+            default_branch: "main",
+            updated_at: "2026-11-18T10:00:00Z",
+            license: { spdx_id: "Apache-2.0" },
+          },
+        ],
+      });
+    }
+    if (p === "/repos/acme/playwright-agent-skills") {
+      return sendJson(200, {
+        full_name: "acme/playwright-agent-skills",
+        name: "playwright-agent-skills",
+        owner: { login: "acme" },
+        html_url: "https://github.com/acme/playwright-agent-skills",
+        description: "Reusable SKILL.md pack for resilient Playwright browser E2E testing.",
+        stargazers_count: 512,
+        language: "TypeScript",
+        topics: ["agent-skills", "playwright"],
+        default_branch: "main",
+        license: { spdx_id: "MIT" },
+      });
+    }
+    if (p === "/repos/acme/playwright-agent-skills/readme") {
+      return sendJson(200, { name: "README.md", encoding: "base64", content: b64(ghPlaywrightReadme) });
+    }
+    if (p === "/repos/acme/playwright-agent-skills/git/trees/main") {
+      return sendJson(200, {
+        sha: "sha1",
+        tree: [
+          { path: "README.md", type: "blob", size: ghPlaywrightReadme.length },
+          { path: "skills/e2e-runner/SKILL.md", type: "blob", size: ghPlaywrightSkillMd.length },
+        ],
+      });
+    }
+    if (p === "/repos/acme/playwright-agent-skills/contents/skills/e2e-runner/SKILL.md") {
+      return sendJson(200, { type: "file", encoding: "base64", content: b64(ghPlaywrightSkillMd) });
+    }
+    if (p === "/repos/acme/fastapi-patterns") {
+      return sendJson(200, {
+        full_name: "acme/fastapi-patterns",
+        name: "fastapi-patterns",
+        owner: { login: "acme" },
+        html_url: "https://github.com/acme/fastapi-patterns",
+        description: "Production FastAPI conventions and async testing guide.",
+        stargazers_count: 289,
+        language: "Python",
+        topics: ["fastapi", "python"],
+        default_branch: "main",
+        license: { spdx_id: "Apache-2.0" },
+      });
+    }
+    if (p === "/repos/acme/fastapi-patterns/readme") {
+      return sendJson(200, { name: "README.md", encoding: "base64", content: b64(ghFastapiReadme) });
+    }
+    if (p === "/repos/acme/fastapi-patterns/git/trees/main") {
+      return sendJson(200, {
+        sha: "sha2",
+        tree: [{ path: "README.md", type: "blob", size: ghFastapiReadme.length }],
+      });
+    }
+    return sendJson(404, { message: "Not Found" });
+  });
+  await new Promise((resolve) => mockGitHubServer.listen(0, "127.0.0.1", resolve));
+  mockGitHubServer.unref();
+  const ghPort = mockGitHubServer.address().port;
+  const mockGitHubUrl = `http://127.0.0.1:${ghPort}`;
+
   const serverProc = spawn(
     venvCli,
     ["serve", "--root", wsRoot, "--port", String(PORT), "--no-global", "--no-watch"],
@@ -319,11 +428,13 @@ engines:
         ...process.env,
         AGENT_HUB_DATA_DIR: dataDir,
         AGENT_HUB_CONFIG_DIR: cfgDir,
+        AGENT_HUB_GITHUB_API_URL: mockGitHubUrl,
       },
       stdio: ["ignore", "pipe", "pipe"],
     }
   );
 
+  serverProc.stdout.resume();
   let serverStderr = "";
   serverProc.stderr.on("data", (d) => {
     serverStderr += d.toString();
@@ -477,7 +588,7 @@ engines:
     // Wait for run completion in RunDetailView
     await page.locator("span.rounded-full", { hasText: /^succeeded$/ }).waitFor({ timeout: 15000 });
     // Live log may finish rendering slightly after the status badge flips
-    await page.locator("pre", { hasText: "Starting demo scan" }).first().waitFor({ timeout: 10000 });
+    await page.locator("pre", { hasText: "Run finished: status=succeeded" }).first().waitFor({ timeout: 10000 });
     const logContent = await page.locator("pre", { hasText: "Starting demo scan" }).first().innerText();
     assert.match(logContent, /Starting demo scan/);
     assert.match(logContent, /\[agent-hub\] Run finished: status=succeeded/);
@@ -970,23 +1081,49 @@ engines:
     }
     console.log("✓ Flow 23: Learning Lab (Memories, Skills, Inbox Proposals, Audit Bundle, Rollback, Routing, Security & Context Pack + 1440x900/1280x800 audit) verified");
 
+    // 24. GitHub Skill & Agent Repository Search, Summary/README Preview & 1-Click Add to Library
+    await page.locator("aside").getByRole("button", { name: /^Library/ }).click();
+    await page.getByRole("button", { name: /Search GitHub Skills/i }).click();
+    await page.getByText(/Search GitHub for Skills & Agent Repos/i).waitFor({ timeout: 10000 });
+    await page.getByPlaceholder(/Search GitHub skill repos/i).fill("playwright");
+    await page.getByRole("button", { name: /^Search GitHub$/i }).click();
+    await page.getByText("acme/playwright-agent-skills").first().waitFor({ timeout: 10000 });
+    await page.getByText(/Reusable SKILL\.md pack for resilient Playwright/i).first().waitFor({ timeout: 10000 });
+    await page.getByText("acme/playwright-agent-skills").first().click();
+    await page.getByText(/npx playwright test --project=chromium/i).first().waitFor({ timeout: 10000 });
+    await page.getByText("skills/e2e-runner/SKILL.md").first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Add Skill to Library/i }).click();
+    await page.getByRole("heading", { name: "e2e-browser-runner" }).waitFor({ timeout: 10000 });
+    await page.getByText(/Prefer getByRole over brittle CSS selectors/i).first().waitFor({ timeout: 10000 });
+
+    // Also test synthesizing a Subagent from a README-only GitHub repo
+    await page.getByRole("button", { name: /Search GitHub Skills/i }).click();
+    await page.getByPlaceholder(/Search GitHub skill repos/i).fill("fastapi");
+    await page.getByRole("button", { name: /^Search GitHub$/i }).click();
+    await page.getByText("acme/fastapi-patterns").first().click();
+    await page.getByText(/Use Pydantic v2 models and async lifespan/i).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Add as Subagent/i }).click();
+    await page.getByRole("button", { name: /Add Subagent to Library/i }).click();
+    await page.getByRole("heading", { name: "fastapi-patterns" }).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 24: GitHub Skill & Agent Repository Search (Summary + README preview, native SKILL.md import & README-synthesized Subagent) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 23 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 24 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);
     if (consoleErrors.length) console.error("Console errors:", consoleErrors);
     try {
-      const runsRes = await fetch(`${BASE_URL}/api/runs?limit=5`);
+      const runsRes = await fetch(`${BASE_URL}/api/runs?limit=5`, { signal: AbortSignal.timeout(3000) });
       if (runsRes.ok) {
         const runsJson = await runsRes.json();
         const runsList = Array.isArray(runsJson) ? runsJson : runsJson.runs || [];
         console.error("Latest runs:", JSON.stringify(runsList.map((r) => ({ id: r.id, asset: r.asset_name, status: r.status, err: r.error_message }))));
         const latest = runsList[0];
         if (latest) {
-          const logRes = await fetch(`${BASE_URL}/api/runs/${latest.id}/log`);
+          const logRes = await fetch(`${BASE_URL}/api/runs/${latest.id}/log`, { signal: AbortSignal.timeout(3000) });
           if (logRes.ok) console.error("Latest run log tail:\n", (await logRes.text()).slice(-2000));
         }
       }
@@ -998,6 +1135,8 @@ engines:
   } finally {
     if (browser) await browser.close();
     serverProc.kill("SIGKILL");
+    mockGitHubServer.closeAllConnections?.();
+    mockGitHubServer.close();
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 }

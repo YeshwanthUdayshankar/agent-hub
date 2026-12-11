@@ -1,8 +1,8 @@
 # Agent & Skill Control Plane — Requirements & Architecture Specification
 
 > [!NOTE]
-> **Working Name:** `agent-hub` (placeholder — rename freely before repo initialization).
-> **Target Release:** Open-source-ready, local-first web application (zero hardcoded personal paths; fully configurable via CLI flags and config files).
+> **Package / CLI:** `agent-hub` (`agent-hub-local` v0.2.0 on PyPI).
+> **Architecture Scope:** Foundational local-first web application specification (zero hardcoded personal paths; fully configurable via CLI flags and config files). For the complete v0.2.0+ implemented subsystem reference (Goal Orchestrator, 4-Tier OS/MicroVM Sandboxing, 5-Phase Self-Learning Engine, Security Lab, Event Router, and all 188 API routes), see **[docs/ARCHITECTURE_AND_CAPABILITIES.md](ARCHITECTURE_AND_CAPABILITIES.md)** and **[docs/learning/README.md](learning/README.md)**.
 
 ---
 
@@ -17,7 +17,7 @@ This project builds a **local-first Control Plane UI** where the **filesystem re
 | **Build Strategy** | Purpose-built new open-source repo from scratch (no fork baggage) |
 | **v1 Discovery Scope** | Configured workspace roots + global dirs (`~/.agents`, `~/.claude`, `~/.gemini`): `SKILL.md`, Markdown subagents, standalone CLI engines, instruction files (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`), with smart ignore rules |
 | **Cross-Repo Reuse** | Flexible per-action: **Symlink** (default live sync), **Copy/Pin** (with source drift detection), **Ephemeral run-time attach** (zero repo mutation), plus **New Repo Bootstrap** wizard |
-| **v1 Execution Adapters** | Pluggable adapter interface with 2 built-ins in v1: **(1) Standalone CLI Engines** (manifest-driven `argv`) and **(2) Auto-detected Coding Agent CLIs** (`agy`, `gemini`, `claude`, `codex`, `opencode`); stdio MCP Tool Runner deferred to v2 |
+| **Execution Adapters** | Pluggable adapter interface supporting **(1) Standalone CLI Engines** (manifest-driven `argv` or zero-YAML auto-detected/registered CLIs), **(2) Auto-detected Coding Agent CLIs** (`agy`, `gemini`, `claude`, `codex`, `opencode`) + **CLI-as-Agent** + direct model APIs, and **(3) Bidirectional MCP** (sandboxed stdio/HTTP consumer + `POST /api/mcp` & `agent-hub mcp` producer + Runtime Rug-Pull Guard) |
 | **Isolation Model** | Smart defaults per run: **Git worktree** for mutating coding-agent runs (with diff review + apply/discard); **direct target path** for read-only or self-sandboxed CLI engines; user-overridable per run |
 | **Live Execution UX** | **Hybrid viewer**: structured live log stream + artifact/diff inspector by default, plus embedded interactive **PTY terminal (`xterm.js`)** for interactive CLIs and HITL TUIs |
 | **Engine Manifests** | **Dual discovery**: optional repo-local `agent-hub.yaml` AND central registry/overrides inside the hub config directory (non-invasive for existing repos) |
@@ -243,6 +243,9 @@ engines:
 
 ## 4. Data Model (SQLite — Rebuildable Index + Run Ledger)
 
+> [!NOTE]
+> The four core tables below illustrate the foundational catalog and run ledger. The live database (`~/.local/share/agent-hub/hub.db`) now spans **27 tables across 6 forward migrations** in `src/agent_hub/db.py` (adding Goal Orchestrator, MCP, Workspace Knowledge, Security Lab, Inventory/SBOM, and 5-Phase Self-Learning tables). See [docs/learning/02-system-architecture-and-data-model.md](learning/02-system-architecture-and-data-model.md) for the complete table map.
+
 ```sql
 -- Discovered repos (rebuilt on scan)
 CREATE TABLE repos (
@@ -314,6 +317,8 @@ CREATE TABLE runs (
 
 ## 5. API Contract (REST + WebSockets)
 
+> Below is the core catalog/run API contract. The full FastAPI control plane exposes **188 routes across `server.py` and 9 mounted routers** (`automation`, `github_skills`, `goals`, `inventory`, `learning`, `mcp`, `pro`, `security_lab`, `super_agent`)—see [docs/ARCHITECTURE_AND_CAPABILITIES.md](ARCHITECTURE_AND_CAPABILITIES.md#4-api-surface-summary) for the full endpoint summary.
+
 | Endpoint | Purpose |
 |---|---|
 | `GET /api/health` | Daemon health, version, detected coding CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`), Langfuse reachability |
@@ -323,6 +328,7 @@ CREATE TABLE runs (
 | `GET /api/assets` / `GET /api/assets/{id}` | Search/filter assets (`?kind=&repo_id=&q=`); full content, files list, drift status |
 | `PUT /api/assets/{id}/content` | Save edited Markdown/YAML with frontmatter validation |
 | `POST /api/assets/{id}/attach` | Symlink or Copy/Pin an asset into target repo(s) or global dirs |
+| `GET /api/github/skills/search` / `preview` / `file` / `POST .../import` / `clone` | Search GitHub for skill/agent repos, inspect short summaries + `README.md` + raw files + static Trust Scorecards, import native `SKILL.md` packs or synthesize Skills/Subagents, or run hardened repo clones into `<data_dir>/repos` as Skills or stdio MCP servers |
 | `POST /api/links/{id}/sync` / `DELETE /api/links/{id}` | Pull source updates into drifted copy; unlink/remove asset from target repo |
 | `GET /api/runs` / `GET /api/runs/{id}` | List runs; inspect metadata, diff summary, and discovered artifacts |
 | `POST /api/runs` | Validate inputs & launch a run (returns `run_id` and stream/PTY WS URL) |
@@ -368,40 +374,44 @@ CREATE TABLE runs (
 
 ---
 
-## 8. Proposed Repository Structure
+## 8. Repository Structure
 
 ```text
 agent-hub/
-├── pyproject.toml                  # Python 3.12+, uv, FastAPI, aiosqlite, watchdog, pyyaml, pytest
+├── pyproject.toml                  # Python 3.12+, uv, FastAPI, aiosqlite, watchdog, pyyaml, typer, httpx
 ├── README.md
 ├── LICENSE
+├── Dockerfile
+├── Formula/
+│   └── agent-hub.rb                # Wheel-backed Homebrew formula
+├── deploy/webhook/                 # Render / Fly.io / Docker manifests for Polar/Dodo license webhook
 ├── docs/
+│   ├── ARCHITECTURE_AND_CAPABILITIES.md
 │   ├── REQUIREMENTS.md             # Checked-in copy of this spec
-│   └── MANIFEST_SPEC.md            # agent-hub.yaml reference & examples
+│   ├── MANIFEST_SPEC.md            # agent-hub.yaml reference & examples
+│   ├── learning/                   # 8-chapter product & technical handbook
+│   └── journeys/                   # 14 end-to-end visual walkthroughs
 ├── examples/
-│   └── engines/                    # Sample central registry manifests (e.g. generic CLI, scanner, HITL)
+│   └── engines/                    # Sample central registry manifests (scanner, HITL TUI)
+├── scripts/                        # verify_all.sh, build_release.py, issue_license.py, license_webhook_server.py
+├── site/                           # Zero-dependency GitHub/Cloudflare Pages landing & Polar.sh pricing site
 ├── src/agent_hub/
-│   ├── cli.py                      # `agent-hub serve`, `agent-hub scan`, `agent-hub doctor`
+│   ├── cli.py                      # `agent-hub serve`, `scan`, `doctor`, `mcp`, `service`
 │   ├── config.py                   # Roots, ignore globs, ports, Langfuse URL, config loading
-│   ├── db.py                       # SQLite migrations & repository layer
-│   ├── scanner/                    # Repo, SKILL.md, subagent, instruction, and manifest detectors
-│   ├── linker/                     # Symlink, Copy/Pin, drift detection, New Repo bootstrapper
-│   ├── runner/
-│   │   ├── orchestrator.py         # Run lifecycle, concurrency, artifact capture
-│   │   ├── worktree.py             # Git worktree create/diff/apply/discard
-│   │   ├── pty_session.py          # Stdlib PTY manager for xterm.js
-│   │   ├── env_redactor.py         # .env loader, env profiles, secret scrubber
-│   │   └── adapters/
-│   │       ├── base.py             # RunnerAdapter protocol
-│   │       ├── cli_engine.py       # Manifest-driven argv runner
-│   │       └── coding_cli.py       # Auto-detected agy/gemini/claude/codex/opencode driver
-│   └── api/                        # FastAPI routers + WebSocket endpoints + static SPA mount
-├── web/                            # React + Vite + TypeScript + Tailwind + xterm.js SPA
+│   ├── db.py                       # SQLite migrations (v6, 27 tables) & repository layer
+│   ├── scanner.py                  # Repo, SKILL.md, subagent, instruction, and manifest detectors
+│   ├── linker.py                   # Symlink, Copy/Pin, drift detection, New Repo bootstrapper
+│   ├── github_skills.py            # GitHub search, preview, Trust Scorecard, import & hardened clone
+│   ├── server.py                   # FastAPI app factory, core routes, WS buses & static SPA mount
+│   ├── routers/                    # 9 APIRouter modules (automation, github_skills, goals, inventory, learning, mcp, pro, security_lab, super_agent)
+│   ├── runner/                     # Orchestrator, Goal Planner/Orchestrator, Adapters, 4-Tier Sandbox, Worktrees, PTY, Redactor
+│   ├── learning/                   # 5-Phase Self-Learning Engine (Poison Guard, Memory, Context Pack, Eval, Evolver, Bandit, Synthesizer, Hardener)
+│   └── builtin_tools/              # Built-in web_search_agent & mcp_skill_auditor
+├── web/                            # React 18 + Vite + TypeScript + Tailwind + xterm.js SPA
 │   ├── package.json
+│   ├── e2e/                        # Playwright E2E suite (24 flows) & screenshot/demo scripts
 │   └── src/
-└── tests/
-    ├── backend/                    # pytest unit & integration tests (scanner, linker, worktree, PTY, redactor)
-    └── e2e/                        # Smoke tests against fixture workspaces
+└── tests/                          # Pytest behavioral, sandbox, security-lab, learning, GitHub skills & packaging suites
 ```
 
 ---
@@ -409,20 +419,20 @@ agent-hub/
 ## 9. Phased Delivery Plan & Acceptance Criteria
 
 ### Phase 1 — Core Discovery, Catalog & Cross-Repo Reuse (`v0.1`)
-- [ ] CLI (`uv run agent-hub serve --root ...`, `doctor`, `scan`) starts cleanly on `127.0.0.1:8765`.
-- [ ] Discovers all repos, `SKILL.md` skills, `.claude/agents/*.md` subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, global `~/.agents` & `~/.claude` assets, and dual-source CLI engine manifests while skipping noisy dirs.
-- [ ] UI displays Repositories, Skills, Subagents, and Engines with instant search and Markdown/YAML preview + validated inline editing.
-- [ ] Users can **Symlink** or **Copy/Pin** any skill or subagent into another repo, detect drift on copied assets, sync updates, and bootstrap a **New Repo** pre-wired with chosen assets.
-- [ ] Unit + integration tests cover scanner edge cases, symlink/copy/drift, and path traversal rejection.
+- [x] CLI (`uv run agent-hub serve --root ...`, `doctor`, `scan`) starts cleanly on `127.0.0.1:8765`.
+- [x] Discovers all repos, `SKILL.md` skills, `.claude/agents/*.md` subagents, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, global `~/.agents` & `~/.claude` assets, and dual-source CLI engine manifests while skipping noisy dirs.
+- [x] UI displays Repositories, Skills, Subagents, and Engines with instant search and Markdown/YAML preview + validated inline editing.
+- [x] Users can **Symlink** or **Copy/Pin** any skill or subagent into another repo, detect drift on copied assets, sync updates, and bootstrap a **New Repo** pre-wired with chosen assets.
+- [x] Unit + integration tests cover scanner edge cases, symlink/copy/drift, and path traversal rejection.
 
 ### Phase 2 — Unified Runner, Worktrees & Hybrid PTY UI (`v0.2`)
-- [ ] **Standalone CLI Engine Adapter** executes manifest-defined engines (validated end-to-end with sample manifests such as `vulnbox` and `psirt-agent-engine`) with typed UI forms, live streaming logs, cancellation, and artifact viewing (Markdown/JSON/SARIF/`.patch`).
-- [ ] **Coding Agent CLI Adapter** auto-detects installed CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`) and runs skills/subagents against any target repo with optional **ephemeral skill attach**.
-- [ ] **Git Worktree Isolation** works end-to-end: run in worktree → inspect unified diff in UI → Apply or Discard cleanly.
-- [ ] **Interactive PTY Mode (`xterm.js`)** supports live keyboard input, terminal resize, and HITL TUI prompts while recording redacted logs.
-- [ ] Secret redaction, opt-in `.env`/env-profile loading, and optional Langfuse trace deep-linking verified by tests.
+- [x] **Standalone CLI Engine Adapter** executes manifest-defined engines (validated end-to-end with sample manifests) with typed UI forms, live streaming logs, cancellation, and artifact viewing (Markdown/JSON/SARIF/`.patch`).
+- [x] **Coding Agent CLI Adapter** auto-detects installed CLIs (`agy`, `gemini`, `claude`, `codex`, `opencode`) and runs skills/subagents against any target repo with optional **ephemeral skill attach**.
+- [x] **Git Worktree Isolation** works end-to-end: run in worktree → inspect unified diff in UI → Apply or Discard cleanly.
+- [x] **Interactive PTY Mode (`xterm.js`)** supports live keyboard input, terminal resize, and HITL TUI prompts while recording redacted logs.
+- [x] Secret redaction, opt-in `.env`/env-profile loading, and optional Langfuse trace deep-linking verified by tests.
 
-### Phase 3 — Workflows, MCP & Polish (`v0.3`, Post-v1 Roadmap)
-- [ ] **stdio MCP Tool Runner Adapter** (connects to MCP servers like `vulnbox mcp`, lists tools, renders invoke forms).
-- [ ] **Multi-Step Pipelines** (chain a CLI engine scan into a coding-agent remediation run with a human review gate in between).
-- [ ] **Package & Release Polish**: single-wheel PyPI/GitHub release bundling pre-built frontend assets (`uvx agent-hub serve`).
+### Phase 3 — Workflows, MCP & Polish (`v0.2.0` Delivered)
+- [x] **Bidirectional MCP Consumer & Producer** (connects to external stdio/HTTP MCP servers with SHA-256 Rug-Pull Guard, and exposes 19 tools + 3 resources via `POST /api/mcp` & `agent-hub mcp`).
+- [x] **Multi-Step Autonomous Goal Orchestrator** (ARTEX Strategist Planner, human approval gates, isolated worktree Workers, deterministic Verifier, checkpoints & Phase continuation).
+- [x] **Package & Release Polish**: single-wheel PyPI/Docker/Homebrew release bundling pre-built frontend assets (`uvx agent-hub-local serve`).

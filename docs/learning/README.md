@@ -31,7 +31,7 @@ Welcome to the **`docs/learning/`** handbook for **Agent Hub** (`agent-hub-local
 | Chapter | Focus | Key Topics Covered |
 |---|---|---|
 | [**01 — Product & Mental Model**](01-product-and-mental-model.md) | Product & UX foundations | Core domain objects, workspace scanning, Symlink/Copy/Ephemeral attach, Agent Bundles, Inbox-first control |
-| [**02 — System Architecture & Data Model**](02-system-architecture-and-data-model.md) | Backend core & schemas | FastAPI control plane, 8 mounted routers, SQLite schema (`26` tables + migrations), WebSocket buses, loopback CSRF |
+| [**02 — System Architecture & Data Model**](02-system-architecture-and-data-model.md) | Backend core & schemas | FastAPI control plane, 9 mounted routers, SQLite schema (`27` tables + `6` migrations), WebSocket buses, loopback CSRF |
 | [**03 — Execution Engine & Goal Orchestrator**](03-execution-engine-and-goal-orchestrator.md) | Running agents & campaigns | Run lifecycle, CLI adapters & session resume, PTY terminal, Git worktrees & PRs, `ModelPool`, Strategist Planner, Verifier, Dual-Graph Memory |
 | [**04 — Security, Sandboxing & Governance**](04-security-sandboxing-and-governance.md) | Zero-trust isolation | 4-tier sandboxes, cBPF `seccomp`, Honeypot Canary `SIGKILL`, Zero-Key LLM Gateway, Immutable Mandates, Quarantine Lab, Gauntlet, A/B Arena, SARIF Hub, MCP Rug-Pull Guard, Ed25519 Audit Bundles |
 | [**05 — Self-Learning & ARTEX Shared Graph**](05-self-learning-and-artex-shared-graph.md) | Adaptive evolution (Phases 1–5) | Poison Guard, Scoped Memories & Playbooks, Context Pack compiler, GEPA Pareto Evolution & rollback, UCB1 Bandit & `$0` local parity, Negative-Lift Pruning, Auto-Skill Synthesis, Security Hardening, Graph Event Bridge, 19-tool MCP bus |

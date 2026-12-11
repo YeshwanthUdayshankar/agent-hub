@@ -46,6 +46,7 @@ from agent_hub.models import (
 )
 from agent_hub.policy import PolicyViolationError
 from agent_hub.routers.automation import router as automation_router
+from agent_hub.routers.github_skills import router as github_skills_router
 from agent_hub.routers.goals import router as goals_router
 from agent_hub.routers.inventory import router as inventory_router
 from agent_hub.routers.learning import router as learning_router
@@ -205,6 +206,7 @@ def create_app(config: HubConfig) -> FastAPI:
     app.state.do_scan = do_scan
 
     app.include_router(automation_router)
+    app.include_router(github_skills_router)
     app.include_router(goals_router)
     app.include_router(inventory_router)
     app.include_router(learning_router)

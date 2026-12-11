@@ -73,6 +73,10 @@ class HubConfig(BaseModel):
         return self.data_dir / "worktrees"
 
     @property
+    def cloned_repos_dir(self) -> Path:
+        return self.data_dir / "repos"
+
+    @property
     def env_profiles_dir(self) -> Path:
         return self.config_dir / "env-profiles"
 
@@ -96,6 +100,7 @@ class HubConfig(BaseModel):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        self.cloned_repos_dir.mkdir(parents=True, exist_ok=True)
         self.config_dir.mkdir(parents=True, exist_ok=True)
         (self.config_dir / "engines").mkdir(parents=True, exist_ok=True)
         self.env_profiles_dir.mkdir(parents=True, exist_ok=True)
