@@ -507,4 +507,35 @@ async def test_upgrade_reasoning_gate_filters_bad_proposals_and_discovers_user_g
             assert ev_card["recommended_layer"] == "skill_or_mcp"
 
 
+def test_extract_rate_limit_telemetry_parses_anthropic_openai_and_429() -> None:
+    from agent_hub.runner.llm_client import extract_rate_limit_telemetry
+
+    t_anth = extract_rate_limit_telemetry(
+        "https://api.anthropic.com/v1/messages",
+        {
+            "anthropic-ratelimit-tokens-remaining": "20000",
+            "anthropic-ratelimit-tokens-limit": "100000",
+            "anthropic-ratelimit-tokens-reset": "2026-12-11T15:00:00Z",
+        },
+        status_code=200,
+    )
+    assert t_anth is not None
+    assert t_anth["brain_id"] == "api:anthropic"
+    assert t_anth["remaining_pct"] == 20.0
+    assert t_anth["reset_at"] == "2026-12-11T15:00:00Z"
+    assert t_anth["cooldown_seconds"] is None
+
+    t_oai = extract_rate_limit_telemetry(
+        "https://api.openai.com/v1/chat/completions",
+        {"retry-after": "45"},
+        status_code=429,
+    )
+    assert t_oai is not None
+    assert t_oai["brain_id"] == "api:openai"
+    assert t_oai["cooldown_seconds"] == 45.0
+
+    assert extract_rate_limit_telemetry("http://127.0.0.1:11434/v1/chat/completions", {}) is None
+
+
+
 

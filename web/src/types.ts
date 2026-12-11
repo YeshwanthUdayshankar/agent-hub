@@ -1028,7 +1028,8 @@ export type AttentionItemKind =
   | "run_input"
   | "worktree_ready"
   | "router_ticket"
-  | "learning_proposal";
+  | "learning_proposal"
+  | "control_plane_upgrade";
 
 export type AttentionCategory = "security" | "approvals" | "agent_output" | "learning";
 

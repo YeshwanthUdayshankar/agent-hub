@@ -180,15 +180,26 @@ class ControlPlaneConductor:
         config: HubConfig,
         db: HubDatabase,
         goal_orchestrator: GoalOrchestrator,
+        *,
+        on_event: Any = None,
     ) -> None:
         self.config = config
         self.db = db
         self.goal_orchestrator = goal_orchestrator
+        self._on_event = on_event
         self.governor = LLMGovernor(config, db)
         self._loop_task: asyncio.Task[None] | None = None
         self._stop_ev = asyncio.Event()
         self._wake_ev = asyncio.Event()
         self._tick_lock = asyncio.Lock()
+
+    async def _notify_update(self, reason: str = "updated") -> None:
+        if self._on_event is None:
+            return
+        try:
+            await self._on_event({"type": "control_plane_updated", "reason": reason})
+        except Exception:
+            pass
 
     async def bootstrap(self) -> None:
         """Idempotently seed default Control Plane state, specialist agents, and Core Goals."""
@@ -598,6 +609,7 @@ class ControlPlaneConductor:
                     )
                 )
 
+            await self._notify_update(reason=f"tick:{reason}")
             return {
                 "state": state.model_dump(),
                 "decisions": decisions,
@@ -1193,6 +1205,7 @@ class ControlPlaneConductor:
             status="running" if campaign_id else "idle",
             summary=f"Evaluated '{action.title}': {scorecard.total_score}/100 ({action.status}).",
         )
+        await self._notify_update(reason="upgrade_proposed")
         return action
 
     async def resolve_action(
@@ -1273,6 +1286,7 @@ class ControlPlaneConductor:
             metadata=new_meta,
             resolved_at=now,
         )
+        await self._notify_update(reason=f"action_{req.decision}")
         return updated
 
     async def get_overview(self) -> ControlPlaneOverviewResponse:

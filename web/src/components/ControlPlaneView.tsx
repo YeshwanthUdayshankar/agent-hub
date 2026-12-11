@@ -256,8 +256,13 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 15000);
-    return () => window.clearInterval(timer);
+    const onWsUpdate = () => void load();
+    window.addEventListener("agent-hub:control-plane-updated", onWsUpdate);
+    const timer = window.setInterval(() => void load(), 30000);
+    return () => {
+      window.removeEventListener("agent-hub:control-plane-updated", onWsUpdate);
+      window.clearInterval(timer);
+    };
   }, [load]);
 
   const handleTick = async () => {

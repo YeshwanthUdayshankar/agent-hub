@@ -553,6 +553,7 @@ async def build_attention_inbox(
             limit=15, action_kind="upgrade_proposal", status="pending_approval"
         )
         for up in cp_upgrades:
+            reasoning = (up.metadata or {}).get("reasoning") or {}
             items.append(
                 _attach_grouping(
                     {
@@ -569,6 +570,8 @@ async def build_attention_inbox(
                             "campaign_id": up.campaign_id,
                             "worktree_branch": up.worktree_branch,
                             "verification_status": up.verification_status,
+                            "reasoning_score": reasoning.get("total_score"),
+                            "recommended_layer": reasoning.get("recommended_layer"),
                         },
                     },
                     category="approvals",

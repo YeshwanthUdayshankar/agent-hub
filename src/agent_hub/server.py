@@ -60,6 +60,7 @@ from agent_hub.runner.adapters import detect_coding_clis
 from agent_hub.runner.data_ledger import render_audit_report_markdown
 from agent_hub.runner.env_redactor import check_langfuse_reachable
 from agent_hub.runner.goal_orchestrator import GoalOrchestrator
+from agent_hub.runner.llm_client import set_rate_limit_hook
 from agent_hub.runner.orchestrator import RunOrchestrator
 from agent_hub.runner.providers import detect_brains, probe_cli_binary, register_cli_tool
 from agent_hub.runner.sandbox import detect_security_capabilities
@@ -105,9 +106,20 @@ def create_app(config: HubConfig) -> FastAPI:
 
     orchestrator = RunOrchestrator(config, db, on_run_event=broadcast_event)
     goal_orchestrator = GoalOrchestrator(config, db, orchestrator)
-    control_plane = ControlPlaneConductor(config, db, goal_orchestrator)
+    control_plane = ControlPlaneConductor(
+        config, db, goal_orchestrator, on_event=broadcast_event
+    )
     orchestrator.llm_governor = control_plane.governor
     goal_orchestrator.llm_governor = control_plane.governor
+    set_rate_limit_hook(
+        lambda telem: control_plane.governor.record_provider_rate_limit(
+            telem["brain_id"],
+            remaining_pct=telem.get("remaining_pct"),
+            reset_at=telem.get("reset_at"),
+            label=str(telem.get("label") or ""),
+            cooldown_seconds=telem.get("cooldown_seconds"),
+        )
+    )
     scheduler = ScheduleRunner(db, orchestrator)
     event_router = EventRouterService(config)
 

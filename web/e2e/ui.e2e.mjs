@@ -541,7 +541,7 @@ engines:
     await page.getByRole("button", { name: /^Instructions \(/i }).click();
     await page.getByRole("button", { name: /AGENTS\.md/i }).first().click();
     await page.locator("pre").getByText("Always run pytest before merging.").waitFor();
-    const searchInput = page.getByPlaceholder("Search repos, skills, subagents, CLI engines...");
+    const searchInput = page.getByPlaceholder(/Search repos, skills/i);
     await searchInput.fill("no-such-item-xyz");
     await page.getByText("No matching items found.").waitFor();
     await searchInput.fill("");
@@ -1120,7 +1120,10 @@ engines:
     await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
 
-    // 26. Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agent Blueprints/Capabilities/Run Now & App Upgrades)
+    // 26. Always-On Control Plane + Grouped Sidebar + Live Quota Pill + Global Search + Attention Inbox Upgrade Gate
+    await page.locator("aside").getByText("Operate", { exact: true }).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByText("Safety & Learning", { exact: true }).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByText(/LLM Quota/i).waitFor({ timeout: 10000 });
     await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
     await page.getByRole("heading", { name: /Always-On Control Plane/i }).waitFor({ timeout: 10000 });
     await page.getByText(/LLM Quota & Exhaustion Governor/i).waitFor({ timeout: 10000 });
@@ -1156,11 +1159,15 @@ engines:
     await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
     await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByText(/RECOMMENDED/i).first().waitFor({ timeout: 10000 });
-    await page.getByRole("button", { name: /^Approve$/i }).first().click();
-    await page.getByText(/Upgrade proposal approved/i).waitFor({ timeout: 10000 });
+    // Verify it also surfaces natively as "App Upgrade" inside Attention Inbox with Approve Upgrade action
+    await page.locator("aside").getByRole("button", { name: /^Attention Inbox/ }).click();
+    await page.getByText(/App Upgrade Proposal: Add OpenRouter live credit gauge/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Approve Upgrade/i }).first().click();
+    await page.getByText(/Approved.*upgrade/i).waitFor({ timeout: 10000 });
+    await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
     await page.getByRole("button", { name: /Scan User Goals/i }).click();
     await page.getByText(/Scanned \d+ goal gap|Evaluated \d+ goal-driven/i).waitFor({ timeout: 10000 });
-    console.log("✓ Flow 26: Always-On Control Plane (Deterministic badges, Capability chips, Blueprints, Run Now, 4-Criterion Reasoning Gate & Goal Upgrade Discovery) verified");
+    console.log("✓ Flow 26: Always-On Control Plane, Grouped Sidebar, Quota Pill, 4-Criterion Reasoning Gate & Native Attention Inbox Upgrade Approval verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);

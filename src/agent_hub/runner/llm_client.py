@@ -9,8 +9,93 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
+
+_RATE_LIMIT_HOOK: Callable[[dict[str, Any]], None] | None = None
+
+
+def set_rate_limit_hook(hook: Callable[[dict[str, Any]], None] | None) -> None:
+    """Register an optional host-side callback invoked when LLM API responses include
+    rate-limit headers or HTTP 429 cooldown signals."""
+    global _RATE_LIMIT_HOOK
+    _RATE_LIMIT_HOOK = hook
+
+
+def _infer_brain_id_from_url(url: str) -> str | None:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if "anthropic.com" in host:
+        return "api:anthropic"
+    if "openai.com" in host:
+        return "api:openai"
+    if "googleapis.com" in host:
+        return "api:gemini"
+    if "openrouter.ai" in host:
+        return "api:openrouter"
+    return None
+
+
+def extract_rate_limit_telemetry(
+    url: str,
+    headers: dict[str, str],
+    *,
+    status_code: int = 200,
+) -> dict[str, Any] | None:
+    """Extract normalized remaining quota percentage & cooldown seconds from standard LLM HTTP headers."""
+    brain_id = _infer_brain_id_from_url(url)
+    if not brain_id:
+        return None
+    low = {k.lower(): str(v).strip() for k, v in headers.items() if k and v is not None}
+
+    ratios: list[tuple[float, str]] = []
+    for rem_k, lim_k, lbl in (
+        ("anthropic-ratelimit-tokens-remaining", "anthropic-ratelimit-tokens-limit", "Anthropic tokens"),
+        ("anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-limit", "Anthropic reqs"),
+        ("x-ratelimit-remaining-tokens", "x-ratelimit-limit-tokens", "API tokens"),
+        ("x-ratelimit-remaining-requests", "x-ratelimit-limit-requests", "API reqs"),
+    ):
+        if rem_k in low and lim_k in low:
+            try:
+                rem = float(low[rem_k])
+                lim = float(low[lim_k])
+                if lim > 0:
+                    pct = max(0.0, min(100.0, (rem / lim) * 100.0))
+                    ratios.append((pct, f"{lbl}: {int(rem):,}/{int(lim):,}"))
+            except ValueError:
+                pass
+
+    cooldown_s: float | None = None
+    if status_code == 429:
+        ra = low.get("retry-after", "")
+        try:
+            cooldown_s = max(15.0, min(600.0, float(ra))) if ra else 60.0
+        except ValueError:
+            cooldown_s = 60.0
+
+    if not ratios and cooldown_s is None:
+        return None
+
+    reset_at = (
+        low.get("anthropic-ratelimit-tokens-reset")
+        or low.get("x-ratelimit-reset-tokens")
+        or low.get("x-ratelimit-reset-requests")
+        or None
+    )
+    rem_pct: float | None = None
+    label = "HTTP 429 rate-limited"
+    if ratios:
+        rem_pct, label = min(ratios, key=lambda x: x[0])
+        rem_pct = round(rem_pct, 1)
+
+    return {
+        "brain_id": brain_id,
+        "remaining_pct": rem_pct,
+        "reset_at": reset_at,
+        "label": label,
+        "cooldown_seconds": cooldown_s,
+    }
 
 _TEXT_TOOL_TAG_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _FENCED_TOOL_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -75,8 +160,23 @@ def http_post_json(
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if _RATE_LIMIT_HOOK is not None:
+                try:
+                    telem = extract_rate_limit_telemetry(url, dict(resp.headers.items()), status_code=resp.status)
+                    if telem is not None:
+                        _RATE_LIMIT_HOOK(telem)
+                except Exception:
+                    pass
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as exc:
+        if _RATE_LIMIT_HOOK is not None and exc.code == 429:
+            try:
+                hdrs = dict(exc.headers.items()) if exc.headers else {}
+                telem = extract_rate_limit_telemetry(url, hdrs, status_code=429)
+                if telem is not None:
+                    _RATE_LIMIT_HOOK(telem)
+            except Exception:
+                pass
         err_body = exc.read().decode("utf-8", errors="replace")[:800]
         raise RuntimeError(f"LLM API HTTP {exc.code}: {err_body}") from exc
     except urllib.error.URLError as exc:

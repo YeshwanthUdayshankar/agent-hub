@@ -53,22 +53,38 @@ import type {
   TemplateRecord,
 } from "./types";
 import { AttachModal } from "./components/AttachModal";
-import { AttentionInboxView } from "./components/AttentionInboxView";
+const AttentionInboxView = lazy(() =>
+  import("./components/AttentionInboxView").then((m) => ({ default: m.AttentionInboxView }))
+);
 import { BootstrapModal } from "./components/BootstrapModal";
-import { ControlPlaneView } from "./components/ControlPlaneView";
-import { GoalDetailView } from "./components/GoalDetailView";
-import { GoalsView } from "./components/GoalsView";
+const ControlPlaneView = lazy(() =>
+  import("./components/ControlPlaneView").then((m) => ({ default: m.ControlPlaneView }))
+);
+const GoalDetailView = lazy(() =>
+  import("./components/GoalDetailView").then((m) => ({ default: m.GoalDetailView }))
+);
+const GoalsView = lazy(() =>
+  import("./components/GoalsView").then((m) => ({ default: m.GoalsView }))
+);
 import { InventoryDrawerModal, tagChipStyle } from "./components/InventoryDrawerModal";
 import { GitHubSkillSearchModal } from "./components/GitHubSkillSearchModal";
-import { LearningLabView } from "./components/LearningLabView";
+const LearningLabView = lazy(() =>
+  import("./components/LearningLabView").then((m) => ({ default: m.LearningLabView }))
+);
 import { RegisterCliModal } from "./components/RegisterCliModal";
-import { SecurityLabView } from "./components/SecurityLabView";
-import { SuperAgentRouterView } from "./components/SuperAgentRouterView";
+const SecurityLabView = lazy(() =>
+  import("./components/SecurityLabView").then((m) => ({ default: m.SecurityLabView }))
+);
+const SuperAgentRouterView = lazy(() =>
+  import("./components/SuperAgentRouterView").then((m) => ({ default: m.SuperAgentRouterView }))
+);
 const RelationshipMap = lazy(() =>
   import("./components/RelationshipMap").then((m) => ({ default: m.RelationshipMap }))
 );
 import { RunModal } from "./components/RunModal";
-import { RunDetailView } from "./components/RunDetailView";
+const RunDetailView = lazy(() =>
+  import("./components/RunDetailView").then((m) => ({ default: m.RunDetailView }))
+);
 import { ScheduleModal } from "./components/ScheduleModal";
 import { TemplateModal } from "./components/TemplateModal";
 import { WorkspaceSetupModal } from "./components/WorkspaceSetupModal";
@@ -108,6 +124,11 @@ export function App() {
   const [goalPlaybooks, setGoalPlaybooks] = useState<GoalPlaybookRecord[]>([]);
   const [attentionCount, setAttentionCount] = useState<number>(0);
   const [learningBadgeCount, setLearningBadgeCount] = useState<number>(0);
+  const [cpPendingUpgrades, setCpPendingUpgrades] = useState<number>(0);
+  const [cpLowestQuotaPct, setCpLowestQuotaPct] = useState<number | null>(null);
+  const [cpSoftReservePct, setCpSoftReservePct] = useState<number>(25);
+  const [cpHardReservePct, setCpHardReservePct] = useState<number>(15);
+  const [searchFocused, setSearchFocused] = useState(false);
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [costs, setCosts] = useState<CostAnalyticsResponse | null>(null);
   const [licenseKeyInput, setLicenseKeyInput] = useState("");
@@ -164,7 +185,7 @@ export function App() {
   } | null>(null);
 
   const refreshAll = useCallback(async () => {
-    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, gpb, lic, cst, pol, inb] = await Promise.all([
+    const [h, r, a, rn, tp, sc, lnk, ep, br, gl, gpb, lic, cst, pol, inb, cpOv] = await Promise.all([
       api.health(),
       api.repos(),
       api.assets(),
@@ -180,10 +201,17 @@ export function App() {
       api.costAnalytics().catch(() => null),
       api.policy().catch(() => null),
       api.attentionInbox().catch(() => null),
+      api.controlPlaneOverview().catch(() => null),
     ]);
     if (inb) {
       setAttentionCount(inb.total_decisions);
       setLearningBadgeCount(inb.counts_by_kind.learning_proposal || 0);
+    }
+    if (cpOv) {
+      setCpPendingUpgrades(cpOv.summary?.pending_upgrades ?? 0);
+      setCpLowestQuotaPct(cpOv.summary?.lowest_remaining_pct ?? null);
+      setCpSoftReservePct(cpOv.state?.soft_reserve_pct ?? 25);
+      setCpHardReservePct(cpOv.state?.hard_reserve_pct ?? 15);
     }
     setHealth(h);
     setRepos(r);
@@ -306,6 +334,18 @@ export function App() {
         } else if (msgType === "run_updated" && msgStatus !== "catalog_updated") {
           void api.runs().then(setRuns).catch(() => {});
           void api.health().then(setHealth).catch(() => {});
+          void api.attentionInbox().then((ib) => {
+            setAttentionCount(ib.total_decisions);
+            setLearningBadgeCount(ib.counts_by_kind.learning_proposal || 0);
+          }).catch(() => {});
+        } else if (msgType === "control_plane_updated") {
+          window.dispatchEvent(new CustomEvent("agent-hub:control-plane-updated"));
+          void api.controlPlaneOverview().then((cpOv) => {
+            setCpPendingUpgrades(cpOv.summary?.pending_upgrades ?? 0);
+            setCpLowestQuotaPct(cpOv.summary?.lowest_remaining_pct ?? null);
+            setCpSoftReservePct(cpOv.state?.soft_reserve_pct ?? 25);
+            setCpHardReservePct(cpOv.state?.hard_reserve_pct ?? 15);
+          }).catch(() => {});
           void api.attentionInbox().then((ib) => {
             setAttentionCount(ib.total_decisions);
             setLearningBadgeCount(ib.counts_by_kind.learning_proposal || 0);
@@ -494,22 +534,68 @@ export function App() {
 
   const totalLibraryCount = counts.skill + counts.subagent + counts["cli-engine"] + counts.instruction;
 
-  const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
-    { id: "dashboard", label: "Overview", icon: Boxes },
-    { id: "control-plane", label: "Control Plane", icon: Cpu },
-    { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
-    { id: "goals", label: "Goals", icon: Target, count: goals.length },
-    { id: "router", label: "Event Router", icon: Radio },
-    { id: "security", label: "Security Lab", icon: Shield },
-    { id: "learning", label: "Learning Lab", icon: Brain, count: learningBadgeCount || undefined },
-    { id: "graph", label: "Relationship Map", icon: Network },
-    { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
-    { id: "library", label: "Library", icon: Layers, count: totalLibraryCount },
-    { id: "bundles", label: "Agent Bundles", icon: Bookmark, count: templates.length },
-    { id: "schedules", label: "Schedules", icon: Clock, count: schedules.filter((s) => s.enabled).length },
-    { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
-    { id: "settings", label: "Runners & Config", icon: Settings },
+  const navGroups: {
+    group: string;
+    items: { id: Section; label: string; icon: typeof Boxes; count?: number }[];
+  }[] = [
+    {
+      group: "Operate",
+      items: [
+        { id: "dashboard", label: "Overview", icon: Boxes },
+        { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
+        { id: "control-plane", label: "Control Plane", icon: Cpu, count: cpPendingUpgrades || undefined },
+        { id: "goals", label: "Goals", icon: Target, count: goals.length },
+      ],
+    },
+    {
+      group: "Workspace",
+      items: [
+        { id: "repos", label: "Repositories", icon: FolderGit2, count: repos.length },
+        { id: "library", label: "Library", icon: Layers, count: totalLibraryCount },
+        { id: "bundles", label: "Agent Bundles", icon: Bookmark, count: templates.length },
+        { id: "graph", label: "Relationship Map", icon: Network },
+      ],
+    },
+    {
+      group: "Safety & Learning",
+      items: [
+        { id: "security", label: "Security Lab", icon: Shield },
+        { id: "learning", label: "Learning Lab", icon: Brain, count: learningBadgeCount || undefined },
+        { id: "router", label: "Event Router", icon: Radio },
+      ],
+    },
+    {
+      group: "Runtime",
+      items: [
+        { id: "runs", label: "Runs", icon: Activity, count: activeRunsCount || runs.length },
+        { id: "schedules", label: "Schedules", icon: Clock, count: schedules.filter((s) => s.enabled).length },
+        { id: "settings", label: "Runners & Config", icon: Settings },
+      ],
+    },
   ];
+
+  const globalSearchMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return { repos: [] as RepoInfo[], assets: [] as AssetInfo[], goals: [] as GoalCampaignRecord[], runs: [] as RunRecord[] };
+    return {
+      repos: repos.filter((r) => r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q)).slice(0, 4),
+      assets: canonicalAssets
+        .filter((a) => a.name.toLowerCase().includes(q) || (a.description || "").toLowerCase().includes(q))
+        .slice(0, 5),
+      goals: goals
+        .filter((g) => g.title.toLowerCase().includes(q) || g.goal_prompt.toLowerCase().includes(q))
+        .slice(0, 4),
+      runs: runs
+        .filter((rn) => (rn.asset_name || "").toLowerCase().includes(q) || rn.id.toLowerCase().includes(q))
+        .slice(0, 3),
+    };
+  }, [query, repos, canonicalAssets, goals, runs]);
+
+  const hasGlobalMatches =
+    globalSearchMatches.repos.length > 0 ||
+    globalSearchMatches.assets.length > 0 ||
+    globalSearchMatches.goals.length > 0 ||
+    globalSearchMatches.runs.length > 0;
 
   const isCatalogSection = section === "library";
 
@@ -527,62 +613,95 @@ export function App() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  setSection(item.id);
-                  setSelectedRunId(null);
-                  setSelectedRepoId(null);
-                  if (item.id === "goals") setSelectedGoalId(null);
-                  window.history.replaceState(null, "", `#/${item.id}`);
-                }}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? "bg-sky-500/15 text-sky-200"
-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                </span>
-                {item.count !== undefined && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                      item.id === "inbox" && (item.count || 0) > 0
-                        ? "bg-amber-500/25 text-amber-200 font-semibold"
-                        : item.id === "learning" && (item.count || 0) > 0
-                        ? "bg-sky-500/20 text-sky-200 font-semibold"
-                        : item.id === "router" && (item.count || 0) > 0
-                        ? "bg-violet-500/25 text-violet-200 font-semibold"
-                        : item.id === "runs" && awaitingInputCount > 0
-                        ? "bg-violet-500/25 text-violet-200"
-                        : item.id === "runs" && activeRunsCount > 0
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : "bg-slate-800 text-slate-400"
+        <nav className="flex-1 space-y-3 overflow-y-auto p-3">
+          {navGroups.map((grp) => (
+            <div key={grp.group} className="space-y-0.5">
+              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {grp.group}
+              </div>
+              {grp.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setSection(item.id);
+                      setSelectedRunId(null);
+                      setSelectedRepoId(null);
+                      if (item.id === "goals") setSelectedGoalId(null);
+                      window.history.replaceState(null, "", `#/${item.id}`);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-sky-500/15 text-sky-200"
+                        : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
                     }`}
                   >
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="h-4 w-4" />
+                      {item.label}
+                    </span>
+                    {item.count !== undefined && (
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                          (item.id === "inbox" || item.id === "control-plane") && (item.count || 0) > 0
+                            ? "bg-amber-500/25 text-amber-200 font-semibold"
+                            : item.id === "learning" && (item.count || 0) > 0
+                            ? "bg-sky-500/20 text-sky-200 font-semibold"
+                            : item.id === "router" && (item.count || 0) > 0
+                            ? "bg-violet-500/25 text-violet-200 font-semibold"
+                            : item.id === "runs" && awaitingInputCount > 0
+                            ? "bg-violet-500/25 text-violet-200"
+                            : item.id === "runs" && activeRunsCount > 0
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-slate-800 text-slate-400"
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="border-t border-slate-800 p-3 text-[11px] text-slate-500">
-          <div className="flex items-center justify-between">
+        <div className="border-t border-slate-800 p-3 text-[11px] text-slate-500 space-y-1">
+          {cpLowestQuotaPct !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                setSection("control-plane");
+                setSelectedRunId(null);
+                setSelectedRepoId(null);
+                window.history.replaceState(null, "", "#/control-plane");
+              }}
+              className="flex w-full items-center justify-between rounded px-1 py-0.5 text-left hover:bg-slate-800/70"
+              title="Open Control Plane LLM Quota Governor"
+            >
+              <span>LLM Quota</span>
+              <span
+                className={
+                  cpLowestQuotaPct <= cpHardReservePct
+                    ? "font-semibold text-rose-400"
+                    : cpLowestQuotaPct <= cpSoftReservePct
+                    ? "font-semibold text-amber-300"
+                    : "text-emerald-400"
+                }
+              >
+                {Math.round(cpLowestQuotaPct)}% min
+              </span>
+            </button>
+          )}
+          <div className="flex items-center justify-between px-1">
             <span>Langfuse</span>
             <span className={health?.langfuse_reachable ? "text-emerald-400" : "text-slate-500"}>
               {health?.langfuse_reachable ? "Connected" : "Offline"}
             </span>
           </div>
-          <div className="mt-1 flex items-center justify-between">
+          <div className="flex items-center justify-between px-1">
             <span>CLIs ready</span>
             <span className="text-slate-300">
               {health ? health.runners.filter((r) => r.available).length : 0}
@@ -599,10 +718,114 @@ export function App() {
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <input
               value={query}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setSearchFocused(false);
+                  setQuery("");
+                }
+              }}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search repos, skills, subagents, CLI engines..."
+              placeholder="Search repos, skills, subagents, CLI engines, goals, runs..."
               className="w-full rounded-lg border border-slate-800 bg-slate-950 py-1.5 pl-9 pr-3 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
             />
+            {searchFocused && query.trim().length > 0 && section !== "library" && section !== "repos" && (
+              <div className="absolute left-0 right-0 top-10 z-40 max-h-80 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900/95 p-2 shadow-2xl backdrop-blur">
+                {!hasGlobalMatches ? (
+                  <div className="px-2 py-3 text-center text-xs text-slate-500">
+                    No matching repos, assets, goals, or runs for "{query.trim()}".
+                  </div>
+                ) : (
+                  <div className="space-y-2 text-xs">
+                    {globalSearchMatches.repos.length > 0 && (
+                      <div>
+                        <div className="px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-500">Repositories</div>
+                        {globalSearchMatches.repos.map((r) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onMouseDown={() => {
+                              setSelectedRepoId(r.id);
+                              setSelectedRunId(null);
+                              setSection("repos");
+                              setSearchFocused(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <span className="truncate font-medium">{r.name}</span>
+                            <span className="text-[10px] text-slate-500">{r.git_branch || "repo"}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {globalSearchMatches.assets.length > 0 && (
+                      <div>
+                        <div className="px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-500">Library</div>
+                        {globalSearchMatches.assets.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onMouseDown={() => {
+                              setSelectedAssetId(a.id);
+                              setLibraryKindFilter(a.kind);
+                              setSelectedRunId(null);
+                              setSection("library");
+                              setSearchFocused(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <span className="truncate font-medium">{a.name}</span>
+                            <span className="text-[10px] text-sky-400">{a.kind}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {globalSearchMatches.goals.length > 0 && (
+                      <div>
+                        <div className="px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-500">Goals</div>
+                        {globalSearchMatches.goals.map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onMouseDown={() => {
+                              setSelectedGoalId(g.id);
+                              setSelectedRunId(null);
+                              setSection("goals");
+                              setSearchFocused(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <span className="truncate font-medium">{g.title}</span>
+                            <span className="text-[10px] text-emerald-400">{g.status}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {globalSearchMatches.runs.length > 0 && (
+                      <div>
+                        <div className="px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-500">Runs</div>
+                        {globalSearchMatches.runs.map((rn) => (
+                          <button
+                            key={rn.id}
+                            type="button"
+                            onMouseDown={() => {
+                              setSelectedRunId(rn.id);
+                              setSection("runs");
+                              setSearchFocused(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-slate-200 hover:bg-slate-800"
+                          >
+                            <span className="truncate font-medium">{rn.asset_name || rn.id}</span>
+                            <span className="text-[10px] text-slate-400">{rn.status}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -632,6 +855,13 @@ export function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto p-6">
+          <Suspense
+            fallback={
+              <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-xs text-slate-400">
+                Loading view...
+              </div>
+            }
+          >
           {/* Selected Run Detail overrides section */}
           {selectedRunId ? (
             <RunDetailView
@@ -856,6 +1086,7 @@ export function App() {
                 setSection("router");
               }}
               onOpenLearning={() => setSection("learning")}
+              onOpenControlPlane={() => setSection("control-plane")}
               onChanged={() => void refreshAll()}
             />
           ) : section === "router" ? (
@@ -2355,6 +2586,7 @@ export function App() {
               )}
             </div>
           )}
+          </Suspense>
         </main>
       </div>
 
