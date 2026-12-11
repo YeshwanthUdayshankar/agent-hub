@@ -280,6 +280,13 @@ CREATE TABLE IF NOT EXISTS goal_install_requests (
   base_args_json TEXT NOT NULL DEFAULT '[]',
   content_md TEXT,
   network_hosts_json TEXT NOT NULL DEFAULT '[]',
+  source_repo TEXT,
+  search_query TEXT,
+  wrapper_kind TEXT NOT NULL DEFAULT 'auto',
+  cloned_repo_path TEXT,
+  mcp_server_id TEXT,
+  candidate_repos_json TEXT NOT NULL DEFAULT '[]',
+  trust_score INTEGER,
   used_by_intent_ids_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL DEFAULT 'proposed',
   installed_asset_id TEXT,
@@ -619,6 +626,19 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
         5,
         "inventory_tags_and_sbom_components",
         [],
+    ),
+    (
+        6,
+        "github_repo_clone_install_requests",
+        [
+            ("goal_install_requests", "source_repo", "TEXT"),
+            ("goal_install_requests", "search_query", "TEXT"),
+            ("goal_install_requests", "wrapper_kind", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("goal_install_requests", "cloned_repo_path", "TEXT"),
+            ("goal_install_requests", "mcp_server_id", "TEXT"),
+            ("goal_install_requests", "candidate_repos_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("goal_install_requests", "trust_score", "INTEGER"),
+        ],
     ),
 ]
 
@@ -1840,6 +1860,13 @@ class HubDatabase:
             base_args=json.loads(r["base_args_json"] or "[]"),
             content_md=r["content_md"],
             network_hosts=json.loads(r["network_hosts_json"] or "[]"),
+            source_repo=r["source_repo"] if "source_repo" in r.keys() else None,
+            search_query=r["search_query"] if "search_query" in r.keys() else None,
+            wrapper_kind=(r["wrapper_kind"] or "auto") if "wrapper_kind" in r.keys() else "auto",
+            cloned_repo_path=r["cloned_repo_path"] if "cloned_repo_path" in r.keys() else None,
+            mcp_server_id=r["mcp_server_id"] if "mcp_server_id" in r.keys() else None,
+            candidate_repos=json.loads(r["candidate_repos_json"] or "[]") if "candidate_repos_json" in r.keys() else [],
+            trust_score=int(r["trust_score"]) if ("trust_score" in r.keys() and r["trust_score"] is not None) else None,
             used_by_intent_ids=json.loads(r["used_by_intent_ids_json"] or "[]"),
             status=r["status"] or "proposed",
             installed_asset_id=r["installed_asset_id"],
@@ -1855,9 +1882,11 @@ class HubDatabase:
                 INSERT INTO goal_install_requests (
                   id, campaign_id, phase, capability_id, name, kind, install_kind, vetted, description,
                   reason, command_preview, package_manager, package_name, binary, base_args_json,
-                  content_md, network_hosts_json, used_by_intent_ids_json, status,
+                  content_md, network_hosts_json, source_repo, search_query, wrapper_kind,
+                  cloned_repo_path, mcp_server_id, candidate_repos_json, trust_score,
+                  used_by_intent_ids_json, status,
                   installed_asset_id, install_output, created_at, resolved_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     req.id,
@@ -1877,6 +1906,13 @@ class HubDatabase:
                     json.dumps(req.base_args),
                     req.content_md,
                     json.dumps(req.network_hosts),
+                    req.source_repo,
+                    req.search_query,
+                    req.wrapper_kind,
+                    req.cloned_repo_path,
+                    req.mcp_server_id,
+                    json.dumps(req.candidate_repos),
+                    req.trust_score,
                     json.dumps(req.used_by_intent_ids),
                     req.status,
                     req.installed_asset_id,
@@ -1903,6 +1939,15 @@ class HubDatabase:
         self, install_id: str, **fields: Any
     ) -> GoalInstallRequestRecord | None:
         col_map = {
+            "name": "name",
+            "kind": "kind",
+            "description": "description",
+            "command_preview": "command_preview",
+            "source_repo": "source_repo",
+            "wrapper_kind": "wrapper_kind",
+            "cloned_repo_path": "cloned_repo_path",
+            "mcp_server_id": "mcp_server_id",
+            "trust_score": "trust_score",
             "status": "status",
             "installed_asset_id": "installed_asset_id",
             "install_output": "install_output",

@@ -29,7 +29,7 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **New Repo Bootstrapping** | Guided wizard to initialize a new repository (`python-uv`, `node-ts`, `go`, `empty`) with `git init`, `AGENTS.md`, and pre-wired skills/subagents. |
 | **Goal Orchestrator (ARTEX-Style Autonomy)** | Dedicated **Goals** tab for high-level objectives across all discovered Agents, CLI Engines, Skills, and MCP tools: a zero-tool **Strategist Planner** builds a reviewable Intent DAG with acceptance criteria and pauses for your permission (**Plan → Approve → Execute**), runs isolated sandboxed **Workers** + **Verifier** checks backed by SQLite **Dual-Graph Memory**, **Token/Time Budgets**, **Durable Auto-Resume**, **Workspace Knowledge Store**, **Saved Phase Checkpoints & Follow-Up Continuation**, and **`ModelPool` automatic 429/quota failover**. |
 | **MCP Consumer & Producer** | Register external stdio or HTTP **MCP servers** (sandboxed via `bwrap` for stdio) so their tools join the Planner's capability pool, AND expose Agent Hub itself as an **MCP Server** (`POST /api/mcp` and `agent-hub mcp` stdio bridge) so Claude Code, `agy`, and Gemini CLI can delegate long-horizon goals directly to Agent Hub. |
-| **Permission-Gated Capability Installer** | When a Goal requires a missing capability (e.g., **Web Search Agent**, **Research Analyst Subagent**, **Security Auditor Skill**, or a vetted CLI tool), the Planner asks explicit permission to install & register it before executing (with supply-chain typed confirmation for unvetted packages and isolated per-tool venvs). |
+| **Permission-Gated Capability Installer** | When a Goal requires a missing capability (e.g., **Web Search Agent**, **Research Analyst Subagent**, **Security Auditor Skill**, a vetted CLI tool, or an external **`github_repo`** capability discovered via GitHub search), the Planner asks explicit permission to install/clone & register it before executing (with Trust Scorecard, `policy.yaml` domain/unvetted checks, typed supply-chain confirmation for unvetted packages, and isolated per-tool venvs). |
 | **Unified Execution Engine** | Runs **Standalone CLI Engines** (auto-detected, configured via `agent-hub.yaml`, or added zero-YAML via **+ Register Local CLI**), **Custom Local CLIs**, and **Auto-detected Coding Agent CLIs** (`agy`, `gemini`, `claude`, `codex`, `opencode`) for any `skill`, `subagent`, `instruction` (`AGENTS.md`), or freeform prompt against any target repo. |
 | **Run Any CLI as an Agent (Model-Agnostic)** | Toggle any CLI Engine or ad-hoc local binary (`ruff`, `pytest`, `eslint`, `trivy`, `repo-linter`) from **Direct CLI** to **Run as Agent (Goal-Driven)**: auto-probes `--help`, enforces strict single-CLI discrete `argv` (with optional companion CLI allowlist), and runs with **any available brain**—Anthropic, OpenAI, Gemini, OpenRouter, Ollama/OpenAI-compatible endpoints, or installed Coding CLIs—inside `Safe Sandbox`. |
 | **Multi-Turn Context & User Input** | Captures each coding CLI's native conversation/session ID (`agy --conversation`, `claude --resume`, `gemini --resume`, with transcript context-carry fallback), pauses in `awaiting_input` when the agent asks questions or finishes a turn, and lets you reply inline while preserving full LLM context, isolated worktree state, and artifacts across turns. |
@@ -40,7 +40,9 @@ When you build across multiple repositories, AI assets scatter quickly:
 | **Activity & Chat + Live Diagnostics + PTY** | Streams real-time `stream-json` events into a structured **Activity & Chat** timeline (collapsible tool calls, outputs, errors, token usage, cost) alongside a line-numbered, error-highlighted, filterable, downloadable **Raw Log** (`.log`) with Failure Diagnostic Banners—plus an embedded **`xterm.js` PTY** terminal for interactive TUIs. |
 | **Cron Scheduler & OS Autostart** | Schedule any CLI engine, skill, or subagent on recurring 5-field cron schedules (`0 9 * * 1-5`, `*/15 * * * *`, `@daily`, `@weekly`) with Pause/Resume and **Run Now**, plus 1-command OS startup service installation (`systemd --user` on Linux / `launchd` on macOS). |
 | **Local-First Security & Telemetry** | Loopback-only (`127.0.0.1`), `Host`/`Origin`/CSRF checks, strict path confinement, discrete `argv` execution (zero `sh -c`), mode-`0600` `.env` profiles (keys-only in UI, never persisted in SQLite), automatic log secret redaction, and optional **Langfuse** trace deep-linking. |
-| **Unified Capability Library & Agent Bundles** | One searchable **Library** (`#/library`) unifying `SKILL.md` skills, subagents, CLI engines, and repo instructions (with category & scope filters plus `#/skills`, `#/agents`, `#/engines` deep-links). Compose any **Agent Brain + 1..N Skills + Sandbox Profile + Immutable Mandate** into 1-click reusable **Agent Bundles** (`#/bundles`, with starter presets and cron schedule binding). |
+| **Unified Capability Library, GitHub Skill Search & Agent Bundles** | One searchable **Library** (`#/library`) unifying `SKILL.md` skills, subagents, CLI engines, and repo instructions (with category & scope filters plus `#/skills`, `#/agents`, `#/engines` deep-links). Includes built-in **Search GitHub Skills** to find skill/agent repositories on GitHub, inspect short summaries, `README.md`, Zero-Trust Trust Scorecards, and discovered `SKILL.md` trees, 1-click import native multi-file skills or synthesize ready-to-use `SKILL.md` / Subagents from any repository's README, or run **hardened GitHub Repo Clone & Build** (`POST /api/github/skills/clone` into `<data_dir>/repos` as linked Skills, Subagents, or stdio MCP servers with frontmatter `local_repo_path` / `mcp_server_id` auto-wiring into sandboxed runs). Compose any **Agent Brain + 1..N Skills + Sandbox Profile + Immutable Mandate** into 1-click reusable **Agent Bundles** (`#/bundles`, with starter presets and cron schedule binding). |
+| **5-Phase Self-Learning Engine & Learning Lab (`#/learning`)** | Closed-loop self-improvement (`src/agent_hub/learning/`): **Scoped Playbook Memory** (`global`/`repo`/`skill`/`bundle`) with Markdown mirrors, **Poison Guard** prompt-injection screening, **ARTEX Context Pack** compiler, deterministic 7-check **Eval Suites**, **GEPA Pareto Evolution** with Ed25519-signed 1-click rollback, **UCB1 Contextual Bandit Routing** with `$0` local Ollama parity promotion, negative-lift pruning, **Auto-Skill Synthesis**, security self-hardening Gauntlet probes, and the **19-tool / 3-resource MCP Shared Graph**. |
+| **Deterministic Inventory Tagging & CycloneDX SBOM** | Automatic stack/framework/surface tagging (`inventory_tagger.py`, `routers/inventory.py`) across `pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Dockerfile`, and workflows—generating PURL SBOM components (`GET /api/inventory/sbom`) and supporting custom repo/asset tags. |
 | **Human Attention Inbox & Immutable Mandates** | Top-level **Attention Inbox** (`#/inbox`) is the single human decision control plane—consolidating Mandate violations, Canary `SIGKILL`s, MCP Rug-Pull blocks (with inline schema diff & Re-Pin), Critical/High SARIF alerts, coalesced Router Mandate Tickets, Goal/Install approval gates, multi-turn replies, and verified diffs by **Goal Campaign** and **Category** (with batch triage actions) so noisy tasks never flood your queue. Every run and Goal Worker can carry a SHA-256 **Immutable Execution Mandate** compiled into kernel read-only mounts (`--ro-bind` / `EROFS` across all 4 sandbox tiers), inline write-glob guards, egress domain caps, post-turn compliance gates blocking `apply_worktree` on violations, and Ed25519 Signed Audit Bundles. |
 | **Event Router, PR Subscriptions & MCP Rug-Pull Guard** | Dedicated automation & routing plumbing (`#/router`): zero-tool **Routing Rules & Consolidated Event Telemetry** watch local Git commits, SARIF regressions, and inbound PR/CI events, silently suppress noise, roll up bursty event streams by Goal/Repo, and coalesce repeated triggers into single SHA-256 Mandate Tickets escalated to Attention Inbox; **Pass-Through PR Thread Subscriptions** route follow-up PR comments/CI failures directly to the owning worktree worker without waking the Router; and the **Runtime MCP Tool-Poisoning Guard** pins SHA-256 tool manifests and hard-blocks mutated schemas (`HTTP 403`) before `tools/call` executes. |
 | **Policy-as-Code & Signed Audit Bundles** | Enforce declarative `~/.config/agent-hub/policy.yaml` rules at runtime (block `unrestricted` profile, forbidden egress domains, unvetted installs, adaptive auto-approve, and monthly USD caps) and export tamper-evident Ed25519-signed JSON Audit Bundles (`GET /api/runs/{id}/audit-bundle`, `GET /api/goals/{id}/audit-bundle`, `POST /api/audit-bundle/verify`). |
@@ -52,13 +54,16 @@ When you build across multiple repositories, AI assets scatter quickly:
 
 ```mermaid
 flowchart LR
-    UI["React + Vite + Tailwind + xterm.js SPA"] <-->|"HTTP / WebSocket (127.0.0.1)"| API["FastAPI Daemon (Python 3.12+)"]
-    API --> Scanner["Multi-Format Scanner & Targeted Watcher"]
-    API --> Linker["Cross-Repo Linker (Symlink / Copy / Drift / Bootstrap)"]
-    API --> Runner["Run Orchestrator (CLI Engines / Coding CLIs / Worktrees / PTY)"]
-    API --> DB["SQLite Rebuildable Index & Run Ledger"]
+    UI["React 18 + Vite + Tailwind + xterm.js SPA"] <-->|"HTTP / WebSocket (127.0.0.1)"| API["FastAPI Daemon (server.py + 9 Routers)"]
+    MCPExt["External MCP Clients (POST /api/mcp & stdio)"] <-->|"19 Tools + 3 Resources"| API
+    API --> Scanner["Scanner, Inventory Tagger & CycloneDX SBOM"]
+    API --> Linker["Cross-Repo Linker & GitHub Skill Importer"]
+    API --> Runner["Goal & Run Orchestrator + 4-Tier Sandbox + Mandates"]
+    API --> Security["Security Lab, Event Router & MCP Rug-Pull Guard"]
+    API --> Learning["5-Phase Self-Learning Engine & Context Pack"]
+    API --> DB["SQLite (27 Tables, v6 Migrations)"]
     Scanner & Linker --> FS["Local Filesystem (Source of Truth)"]
-    Runner --> Redactor["Env Profiles & Secret Redactor"]
+    Runner --> Redactor["Env Profiles (0600) & Secret Redactor"]
     Runner -.->|"Session Trace URL"| Langfuse["Optional Local Langfuse"]
 ```
 
@@ -144,11 +149,14 @@ uv run agent-hub serve --root /path/to/your/projects
 
 ## CLI Reference
 
+Both `agent-hub` and `agent-hub-local` console entrypoints expose the same CLI:
+
 | Command | Description |
 |---|---|
 | `agent-hub serve --root <dir>` | Start the web UI and API server on `127.0.0.1:8765`. Repeatable `--root`, plus `--registry-dir`, `--host`, `--port`, `--no-global`, `--no-watch`, `--config`. |
 | `agent-hub scan --root <dir> [--json]` | Run a one-shot discovery scan and print a summary or full JSON inventory. |
 | `agent-hub doctor --root <dir> [--json]` | Print config/data paths, auto-detected coding agent CLIs, Langfuse reachability, OS startup service status, and sandbox capabilities (or full JSON output). |
+| `agent-hub mcp [--url http://127.0.0.1:8765/api/mcp]` | Run Agent Hub as a stdio MCP server (exposing 19 tools and 3 resources for Claude Code, `agy`, Gemini CLI, Cursor, and Hermes). |
 | `agent-hub service install --root <dir>` | Install and enable Agent Hub to start automatically on OS startup (`systemd --user` on Linux, `launchd` on macOS). |
 | `agent-hub service status \| uninstall \| print` | Inspect service status, remove the autostart unit, or print the generated unit file without installing. |
 
@@ -216,6 +224,16 @@ Place mode-`0600` `.env` files inside `~/.config/agent-hub/env-profiles/<profile
 
 ## Testing & Verification
 
+### Canonical 6-Layer Verification Gate (`scripts/verify_all.sh`)
+```bash
+# Fast inner-loop gate (L1 ruff + tsc, L2 full pytest suite)
+./scripts/verify_all.sh --quick
+
+# Full 6-layer pre-PR / release gate (L1-L6: static/types, pytest, OS sandbox & security,
+# React build + 24-flow Playwright E2E, self-contained wheel boot probe, checkout & licensing)
+./scripts/verify_all.sh
+```
+
 ### Backend Unit & Integration Tests (pytest + ruff)
 ```bash
 uv run ruff check src tests
@@ -228,7 +246,7 @@ cd web && npm run build
 ```
 
 ### Automated End-to-End UI Tests (Headless Chrome via Playwright)
-Runs all 18 end-to-end user journeys against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, templates + cron scheduler CRUD + Run Now, interactive relationship map, settings + OS service status, multi-turn cross-repo skill session with native context resume & inline user input, failed run diagnostics, multi-folder setup, Safe Sandbox OS audit + Data Shared, CLI-as-Agent, Goal Orchestrator multi-phase continuation, and Permission-Gated Capability Install) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
+Runs all **24 end-to-end user journeys** against an isolated temporary workspace (dashboard, repos, skills inline edit, cross-repo attach, search, new repo bootstrap, CLI engine stream + secret redaction + artifacts + worktree diff/apply/discard, interactive `xterm.js` PTY keyboard input, Agent Bundles + cron scheduler CRUD + Run Now, interactive relationship map, settings + OS service status, multi-turn cross-repo skill session with native context resume & inline user input, failed run diagnostics, multi-folder setup, Safe Sandbox OS audit + Data Shared, CLI-as-Agent, Goal Orchestrator multi-phase continuation, Permission-Gated Capability Install, Security Lab [Quarantine, Snippet Auditor, Skill A/B Ablation, Playbooks, SARIF, Arsenal], Composable Agent Bundles with Kernel RO Mandates, Event Router + PR Subscriptions + MCP Rug-Pull Guard, consolidated Attention Inbox, Learning Lab + Evolution Proposals + multi-viewport overflow audit, and GitHub Skill & Agent Repo Search/Preview/Import) and asserts **0 uncaught page errors, 0 console errors, and 0 failed HTTP requests**:
 
 ```bash
 cd web
@@ -242,7 +260,7 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
 
 ## Documentation Index
 
-- **[Complete Product & Technical Learning Guide (`docs/learning/`)](docs/learning/README.md)** — Structured 8-chapter handbook covering the full product model, backend architecture & 26-table SQLite schema, Execution Engine & ARTEX Goal Orchestrator, 4-Tier Sandboxing & Governance, 5-Phase Self-Learning Engine, Event Router & Automation, all 14 UI Journeys, and Developer/Ops Operations.
+- **[Complete Product & Technical Learning Guide (`docs/learning/`)](docs/learning/README.md)** — Structured 8-chapter handbook covering the full product model, backend architecture & 27-table SQLite schema (6 migrations), Execution Engine & ARTEX Goal Orchestrator, 4-Tier Sandboxing & Governance, 5-Phase Self-Learning Engine, Event Router & Automation, all 14 UI Journeys, and Developer/Ops Operations.
 - **[docs/ARCHITECTURE_AND_CAPABILITIES.md](docs/ARCHITECTURE_AND_CAPABILITIES.md)** — Complete architecture diagram, module map, security invariants, and full API reference.
 - **[docs/SELF_LEARNING_ARCHITECTURE.md](docs/SELF_LEARNING_ARCHITECTURE.md)** — Implementation status & design spec for Phases 1–5 (Scoped Playbook Memory, GEPA Pareto Evolution, Contextual Bandit Routing, Auto-Skill Synthesis & Learning Lab UI).
 - **[docs/SUPER_AGENT_ARCHITECTURE.md](docs/SUPER_AGENT_ARCHITECTURE.md)** — Next-level Super-Agent design (DeepSeek Router–Worker synthesis, 5-layer agent vs. skill analysis, and 3-level evolution roadmap).

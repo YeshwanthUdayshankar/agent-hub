@@ -534,6 +534,9 @@ class RunOrchestrator:
                 env_profile=req.env_profile,
                 model_override=req.model,
             )
+            mcp_list = await self.db.list_mcp_servers()
+            merged_cc = dict(campaign_context or {})
+            merged_cc.setdefault("mcp_servers_by_id", {s.id: s for s in mcp_list if s.enabled})
             plan = build_cli_agent_plan(
                 self.config,
                 asset=asset,
@@ -544,7 +547,7 @@ class RunOrchestrator:
                 run_dir=run_dir,
                 work_dir=effective_target,
                 artifact_dir=artifact_dir,
-                campaign_context=campaign_context,
+                campaign_context=merged_cc,
             )
             plan.isolation_mode = prelim_isolation
         elif is_custom_cli_direct:

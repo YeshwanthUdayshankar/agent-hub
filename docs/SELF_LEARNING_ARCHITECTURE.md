@@ -10,15 +10,15 @@ This document specifies the architecture and implementation of **Agent Hub's sel
 | **Phase 2: Eval Suites, GEPA Pareto Evolution & Signed Rollback** | **Implemented** | `src/agent_hub/learning/{evaluator,evolver}.py`, `db.py` (`eval_suites`, `eval_runs`, `evolution_proposals`), `audit_bundle.py` (`evolution_proposal`), `attention.py` (`learning_proposal` cards), `routers/learning.py`, `mcp_server.py` (`list_evolution_proposals`) | `tests/test_learning_phase2.py` |
 | **Phase 3: Adaptive Bandit Routing & Negative-Lift Pruning** | **Implemented** | `src/agent_hub/learning/bandit_router.py`, `db.py` (`routing_stats`), `ModelPool.reorder_by_scores()` (`runner/providers.py`), `goal_orchestrator.py`, `server.py` + `routers/security_lab.py`, `routers/learning.py`, `mcp_server.py` (`recommend_brain`, `list_negative_lift`) | `tests/test_learning_phase3.py` |
 | **Phase 4: Auto-Skill Synthesis, Security Self-Hardening & Graph Events** | **Implemented** | `src/agent_hub/learning/{skill_synthesizer,security_hardener,event_bridge}.py`, `policy.py` (`LearningPolicy`), `event_router.py` (`graph_finding`, `failure_spike`, `skill_drift`), `evolver.py` new-file create/rollback, `routers/learning.py`, `mcp_server.py` (`synthesize_skill`, `record_security_incident`) | `tests/test_learning_phase4.py` |
-| **Phase 5: Frontend Learning Lab UI (`#/learning` & `#/inbox` actions)** | **Implemented** | `web/src/components/LearningLabView.tsx`, `web/src/components/AttentionInboxView.tsx` (`learning_proposal` diff preview + Approve/Reject), `web/src/App.tsx` (`#/learning` route & nav badge), `web/src/api.ts`, `web/src/types.ts` | `npm run build` (`tsc -b && vite build`) |
+| **Phase 5: Frontend Learning Lab UI (`#/learning` & `#/inbox` actions)** | **Implemented** | `web/src/components/LearningLabView.tsx`, `web/src/components/AttentionInboxView.tsx` (`learning_proposal` diff preview + Approve/Reject), `web/src/App.tsx` (`#/learning` route & nav badge), `web/src/api.ts`, `web/src/types.ts` | `npm run build` (`tsc -b && vite build`), `web/e2e/ui.e2e.mjs` (Flow #23) |
 
 ---
 
 ## 1. Baseline & Existing Primitives
 
-Today, Agent Hub's only cross-run persistence of learned knowledge is `_index_campaign_knowledge()` in `src/agent_hub/runner/goal_orchestrator.py`, which promotes `verified_fact`, `finding`, and `diff_summary` rows from `goal_facts` (`trust='trusted'`, `confidence='high'`) into `workspace_knowledge` (`src/agent_hub/db.py`), and injects the 15 most recent rows (`list_workspace_knowledge(limit=15)`) into the Goal Orchestrator.
+Prior to Phases 1–5, Agent Hub's only cross-run persistence of learned knowledge was `_index_campaign_knowledge()` in `src/agent_hub/runner/goal_orchestrator.py`, which promotes `verified_fact`, `finding`, and `diff_summary` rows from `goal_facts` (`trust='trusted'`, `confidence='high'`) into `workspace_knowledge` (`src/agent_hub/db.py`), and injected the 15 most recent rows (`list_workspace_knowledge(limit=15)`).
 
-Meanwhile, Agent Hub **already possesses** almost every subsystem required for closed-loop self-improvement:
+Meanwhile, Agent Hub **already possessed** almost every subsystem required for closed-loop self-improvement:
 
 | Existing Primitive | Module(s) | Role in Self-Learning Design |
 | :--- | :--- | :--- |
@@ -32,12 +32,12 @@ Meanwhile, Agent Hub **already possesses** almost every subsystem required for c
 | **Cross-Repo Linker & Drift Sync** | `linker.py` | Propagates approved skills across repositories via symlink/copy + SHA-256 drift detection |
 | **Scheduler, Event Router, Analytics & Signed Bundles** | `scheduler.py`, `event_router.py`, `analytics.py`, `audit_bundle.py`, `policy.py` | Schedules overnight evolution within `policy.yaml` USD caps, triggers on failure spikes, tracks brain costs/savings, and signs rollouts with Ed25519 |
 
-### Key Gaps Addressed by This Design
-1. **Recency-only memory injection:** `list_workspace_knowledge(limit=15)` has no task-relevance scoring, outcome voting (`helpful`/`harmful`), or scoping (`global` / `repo` / `skill` / `bundle`).
-2. **Wasted human & verifier signals:** Clicking *Apply Worktree*, *Discard*, picking an *Arena Winner*, or replying in `awaiting_input` currently teaches the system nothing for future runs.
-3. **Static skills & instructions:** `SKILL.md`, subagents, and `AGENTS.md` do not evolve automatically from failing traces or A/B ablations.
-4. **Static brain selection & `ModelPool` order:** Cost, success rate, and security telemetry recorded in `runs` and `analytics.py` do not dynamically adapt model/bundle selection.
-5. **Untapped security feedback loop:** Real sandbox blocks, SARIF regressions, and MCP rug-pulls do not auto-generate new `gauntlet.py` tests or negative anti-patterns.
+### Key Gaps Addressed by This Implementation
+1. **Recency-only memory injection:** Fixed `limit=15` injection lacked task-relevance scoring, outcome voting (`helpful`/`harmful`), or scoping (`global` / `repo` / `skill` / `bundle`).
+2. **Wasted human & verifier signals:** Clicking *Apply Worktree*, *Discard*, picking an *Arena Winner*, or replying in `awaiting_input` previously taught the system nothing for future runs.
+3. **Static skills & instructions:** `SKILL.md`, subagents, and `AGENTS.md` did not evolve automatically from failing traces or A/B ablations.
+4. **Static brain selection & `ModelPool` order:** Cost, success rate, and security telemetry recorded in `runs` and `analytics.py` did not dynamically adapt model/bundle selection.
+5. **Untapped security feedback loop:** Real sandbox blocks, SARIF regressions, and MCP rug-pulls did not auto-generate new `gauntlet.py` probes or negative anti-patterns.
 
 ---
 
@@ -53,7 +53,7 @@ flowchart TD
         Human["Human Signals (Apply/Discard Diff, Arena Winner, Inbox Replies)"]
     end
 
-    subgraph Learning["Proposed Self-Learning Engine (src/agent_hub/learning/)"]
+    subgraph Learning["Self-Learning Engine (src/agent_hub/learning/)"]
         Collector["1. Experience Collector (Traces, Diffs, Scores, Telemetry, Cost)"]
         Reflector["2. Multi-Signal Reflector (Lessons, Anti-Patterns, Skill Drafts)"]
         PoisonGuard["3. Memory Poisoning & Security Gate (Quarantine + Gauntlet + Policy)"]
@@ -107,7 +107,7 @@ Upgrade `workspace_knowledge` into a **4-scope hierarchical store** (`learning_m
 ---
 
 ### 3.2 Multi-Signal Automatic Reflector
-Attach an asynchronous, non-blocking **Reflector** (`learning/reflector.py`) to terminal lifecycle events across `orchestrator.py`, `goal_orchestrator.py`, `arena.py`, and `attention.py` to convert normal usage into learning deltas without extra manual prompting:
+Terminal lifecycle hooks across `server.py`, `goal_orchestrator.py`, `routers/security_lab.py` (`arena.py`), and `learning/memory_engine.py` (`record_human_verdict`), paired with `learning/evolver.py`, `learning/skill_synthesizer.py`, and `learning/security_hardener.py`, convert normal usage into learning deltas without extra manual prompting:
 
 | Signal Source | Trigger Event | Learning Action |
 | :--- | :--- | :--- |
@@ -190,7 +190,7 @@ Automate self-improvement asynchronously without surrendering human control:
 
 ---
 
-## 4. Proposed Data Schema, Backend Modules & UI Integration
+## 4. Implemented Data Schema, Backend Modules & UI Integration
 
 ### 4.1 SQLite Schema Additions (`src/agent_hub/db.py`)
 

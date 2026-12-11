@@ -373,13 +373,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload || {}),
     }),
-  approveGoalInstall: (campaignId: string, installId: string, confirmPackageName?: string) =>
-    request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/approve`, {
+  approveGoalInstall: (
+    campaignId: string,
+    installId: string,
+    confirmOrOptions?:
+      | string
+      | {
+          confirm_package_name?: string;
+          selected_repo?: string;
+          wrapper_kind?: "auto" | "skill" | "mcp";
+          allow_risky?: boolean;
+        }
+  ) => {
+    const body =
+      typeof confirmOrOptions === "string"
+        ? confirmOrOptions
+          ? { confirm_package_name: confirmOrOptions }
+          : {}
+        : confirmOrOptions || {};
+    return request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/approve`, {
       method: "POST",
-      body: JSON.stringify(
-        confirmPackageName ? { confirm_package_name: confirmPackageName } : {}
-      ),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   rejectGoalInstall: (campaignId: string, installId: string) =>
     request<Record<string, unknown>>(`/api/goals/${campaignId}/installs/${installId}/reject`, {
       method: "POST",
@@ -1024,6 +1040,66 @@ export const api = {
     failure_threshold?: number;
   }) =>
     request<import("./types").GraphTriggerEvaluateResponse>("/api/learning/events/evaluate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // GitHub Skill & Agent Repository Search & Importer
+  searchGitHubSkills: (params?: {
+    q?: string;
+    mode?: "smart" | "skills" | "all";
+    sort?: "relevance" | "stars" | "updated";
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q !== undefined) sp.set("q", params.q);
+    if (params?.mode) sp.set("mode", params.mode);
+    if (params?.sort) sp.set("sort", params.sort);
+    if (params?.limit !== undefined) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return request<import("./types").GitHubRepoSearchResponse>(
+      `/api/github/skills/search${qs ? `?${qs}` : ""}`
+    );
+  },
+  previewGitHubSkillRepo: (repo: string) =>
+    request<import("./types").GitHubRepoPreviewResponse>(
+      `/api/github/skills/preview?repo=${encodeURIComponent(repo)}`
+    ),
+  fetchGitHubRepoFile: (repo: string, path: string, ref?: string) => {
+    const sp = new URLSearchParams({ repo, path });
+    if (ref) sp.set("ref", ref);
+    return request<{
+      repo: string;
+      path: string;
+      content: string;
+      security: import("./types").GitHubSecurityScan;
+    }>(`/api/github/skills/file?${sp.toString()}`);
+  },
+  importGitHubSkillOrAgent: (payload: {
+    repo: string;
+    kind: "skill" | "subagent";
+    source_mode: "native" | "synthesize";
+    source_path?: string | null;
+    supporting_files?: string[] | null;
+    name?: string | null;
+    description?: string | null;
+    content_md?: string | null;
+    overwrite?: boolean;
+    allow_risky?: boolean;
+  }) =>
+    request<import("./types").GitHubImportResponse>("/api/github/skills/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  cloneGitHubRepoAndBuild: (payload: {
+    repo: string;
+    wrapper_kind?: "auto" | "skill" | "mcp";
+    name?: string | null;
+    description?: string | null;
+    overwrite?: boolean;
+    allow_risky?: boolean;
+  }) =>
+    request<import("./types").GitHubCloneBuildResponse>("/api/github/skills/clone", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

@@ -570,6 +570,8 @@ for _pm, _pkg in list(VETTED_PACKAGES):
 
 def is_vetted_install_request(req: GoalInstallRequestRecord) -> bool:
     """Return True if the install request is a built-in/Markdown asset or a vetted package."""
+    if req.install_kind == "github_repo":
+        return False
     if req.install_kind != "package_cli":
         return True
     pm = (req.package_manager or "uv").strip().lower()
@@ -757,8 +759,15 @@ def build_install_command_preview(
     name: str = "",
     package_manager: str | None = None,
     package_name: str | None = None,
+    source_repo: str | None = None,
+    wrapper_kind: str = "auto",
 ) -> str:
     slug = _safe_slug(capability_id or name)
+    if install_kind == "github_repo":
+        repo_label = (source_repo or name or slug).strip()
+        folder = repo_label.lower().replace("/", "--") if "/" in repo_label else slug
+        wrap_label = "MCP Server + Skill" if wrapper_kind == "mcp" else ("Skill / MCP Agent" if wrapper_kind == "auto" else "Skill")
+        return f"git clone --depth 1 https://github.com/{repo_label}.git <data_dir>/repos/{folder}  →  build {wrap_label}"
     if install_kind == "builtin_agent":
         spec = CAPABILITY_BY_ID.get(capability_id or "")
         if spec and spec.kind == "cli-engine":

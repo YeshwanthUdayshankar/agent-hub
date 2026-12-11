@@ -171,9 +171,14 @@ def evaluate_install_policy(
 ) -> list[str]:
     if not policy.enabled:
         return []
-    if policy.forbid_unvetted_installs and install_kind == "package_cli" and not vetted:
-        return ["Installing unvetted third-party packages is forbidden by active policy."]
-    return []
+    violations: list[str] = []
+    if install_kind == "github_repo":
+        violations.extend(_check_domains(policy, ["github.com", "api.github.com"]))
+        if policy.forbid_unvetted_installs and not vetted:
+            violations.append("Cloning unvetted third-party GitHub repositories is forbidden by active policy.")
+    elif policy.forbid_unvetted_installs and install_kind == "package_cli" and not vetted:
+        violations.append("Installing unvetted third-party packages is forbidden by active policy.")
+    return violations
 
 
 def evaluate_learning_policy(

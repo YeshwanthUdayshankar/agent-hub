@@ -66,10 +66,10 @@ The webhook server verifies HMAC-SHA256 / Standard Webhooks signatures, maps pro
 
 ## 3. Deploying the Static Launch & Pricing Site (`site/index.html`)
 
-`site/index.html` is a zero-dependency, single-file responsive landing & pricing page ready for **$0/mo hosting** on **Cloudflare Pages**, **GitHub Pages**, or **Vercel**:
+`site/index.html` is a zero-dependency, single-file responsive landing & pricing page ready for **$0/mo hosting** on **GitHub Pages** (auto-deployed via `.github/workflows/pages.yml`), **Cloudflare Pages**, or **Vercel**:
 
-1. Update the `#checkout-founding-pro` and `#checkout-pro` `href` links in `site/index.html` with your live Polar.sh or Dodo Payments checkout URLs.
-2. Deploy the `site/` directory directly to Cloudflare Pages (`wrangler pages deploy site`) or enable GitHub Pages.
+1. `site/index.html` already includes configurable Polar.sh checkout links tagged with `data-checkout-tier="founding_pro"` and `data-checkout-tier="pro"` (`#checkout-founding-pro` / `#checkout-pro`)—update the `href` targets whenever you rotate or split Polar.sh / Dodo Payments checkout URLs.
+2. Deploy via GitHub Pages (automatic on push to `main` touching `site/**`) or Cloudflare Pages (`wrangler pages deploy site`).
 
 ---
 
@@ -90,15 +90,23 @@ blocked_domains:
   - "webhook.site"
   - "*.ngrok.io"
 allowed_domains_only: []
+learning:
+  enabled: true
+  auto_apply_lessons: false
+  require_inbox_for_skills: true
+  prefer_local_reflector: true
+  monthly_usd_cap: 5.0
+  min_eval_delta: 0.01
+  block_learning_from_quarantine: true
 ```
 
-Violations return **HTTP 403 Forbidden** before any worker process, goal campaign, or third-party installation runs.
+Violations return **HTTP 403 Forbidden** before any worker process, goal campaign, third-party package install, third-party `github_repo` clone, or learning promotion runs (`forbid_unvetted_installs` and `blocked_domains`/`allowed_domains_only` govern `github_repo` installs as well).
 
 ---
 
 ## 5. Tamper-Evident Signed Audit Bundles
 
-Export a cryptographically signed evidence pack for any Run or Goal Campaign:
+Export a cryptographically signed evidence pack for any Run (`GET /api/runs/{id}/audit-bundle`), Goal Campaign (`GET /api/goals/{id}/audit-bundle`), or Evolution Proposal (`GET /api/learning/proposals/{id}/audit-bundle`):
 
 ```bash
 # Download a signed Run or Goal audit bundle

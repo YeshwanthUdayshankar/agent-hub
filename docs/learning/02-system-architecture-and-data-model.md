@@ -9,10 +9,10 @@ flowchart TB
         MCPExt["External MCP Clients (agy, Claude Code, Hermes, Cursor)"]
     end
 
-    subgraph ControlPlane["FastAPI Control Plane (server.py + 8 Routers)"]
+    subgraph ControlPlane["FastAPI Control Plane (server.py + 9 Routers)"]
         direction LR
         CoreAPI["Core API & WebSockets (/api/events, /runs/{id}/stream, /runs/{id}/pty)"]
-        Routers["goals | security_lab | automation | super_agent | learning | inventory | mcp | pro"]
+        Routers["goals | security_lab | automation | super_agent | learning | inventory | mcp | github_skills | pro"]
         Guard["Security Middleware: Loopback Check + Origin/Host Check + Strict CSRF"]
     end
 
@@ -34,7 +34,7 @@ flowchart TB
 
     subgraph Storage["Persistence Layer"]
         Disk["Local Filesystem: Repos, Skills, Playbooks/*.md, gauntlet_probes/*.json, policy.yaml, .env (0600)"]
-        SQLite["SQLite (~/.local/share/agent-hub/agent_hub.db — 26 tables, WAL/FKs)"]
+        SQLite["SQLite (~/.local/share/agent-hub/hub.db — 27 tables, WAL/FKs)"]
     end
 
     SPA <-->|"HTTP + CSRF + WS"| ControlPlane
@@ -50,27 +50,28 @@ flowchart TB
 ## 2. Backend Module & Router Map
 
 ### 2.1 Core Application & Mounted Routers
-Bootstrapped by `create_app()` in `src/agent_hub/server.py`, Agent Hub mounts 8 specialized FastAPI `APIRouter` modules:
+Bootstrapped by `create_app()` in `src/agent_hub/server.py`, Agent Hub mounts 9 specialized FastAPI `APIRouter` modules:
 
 | Router / Module | Path | Primary Responsibilities |
 |---|---|---|
-| **Core Server** | `src/agent_hub/server.py` | Workspace scan, repos/assets/links/runs CRUD, worktree diff/apply/discard, `/api/health`, `/api/brains`, WebSockets (`/api/events`, `/api/runs/{id}/stream`, `/api/runs/{id}/pty`), static SPA serving (`web/dist` or bundled `_web_dist`). |
-| **Goals Router** | `src/agent_hub/routers/goals.py` | Goal campaigns CRUD, approve/replan/pause/resume/cancel/continue/checkpoint, install request approval/rejection, worktree actions, `/api/knowledge`, `/api/goals/{id}/audit-bundle`, live goal WebSocket. |
-| **Security Lab Router** | `src/agent_hub/routers/security_lab.py` | Agent Quarantine intake/probe/verdict, snippet `audit-text`, 1-click Live Sandbox Self-Test, Red-Team Gauntlet, A/B Arena matches, Security Playbooks, Ephemeral Git URL audits, SARIF ingestion/sync/triage, Webhook notifications, Isolation options & gVisor enablement. |
-| **Super-Agent Router** | `src/agent_hub/routers/super_agent.py` | Zero-tool Event Router rules/events/scan/tickets (`dispatch|dismiss`), Pass-Through PR Thread Subscriptions (`bind|deliver|delete`), and Runtime MCP Rug-Pull Guard (`mcp-guard`, `selftest`, `repin`, `disable`, alerts). |
-| **Learning Router** | `src/agent_hub/routers/learning.py` | Phase 1–4 Learning API: scoped memories CRUD + voting + status promotion, episodes, Context Pack compiler, anchor coverage & exclusive leases, Eval Suites/runs, Evolution Proposals (`approve|reject|rollback|audit-bundle`), contextual bandit stats/recommend, negative-lift pruning, auto-skill synthesis, security hardening probes, LearningPolicy, and Graph Event Triggers. |
+| **Core Server** | `src/agent_hub/server.py` | Workspace scan, repos/assets/links/runs CRUD, worktree diff/apply/discard, `/api/health`, `/api/brains`, `/api/cli-tools`, WebSockets (`/api/events`, `/api/runs/{id}/stream`, `/api/runs/{id}/pty`), static SPA serving (`web/dist` or bundled `_web_dist`). |
+| **Goals Router** | `src/agent_hub/routers/goals.py` | Goal campaigns CRUD, approve/replan/pause/resume/cancel/continue/checkpoint, install request approval/rejection (`github_repo` + packages/skills), worktree actions, `/api/knowledge`, `/api/capabilities/installable`, live goal WebSocket. |
+| **Security Lab Router** | `src/agent_hub/routers/security_lab.py` | Attention Inbox (`GET /api/attention/inbox`, `POST /api/attention/acknowledge`), Agent Quarantine intake/probe/verdict, snippet `audit-text`, 1-click Live Sandbox Self-Test, Red-Team Gauntlet, A/B Arena matches, Security Playbooks, Ephemeral Git URL audits, SARIF ingestion/sync/triage, Webhook notifications, Isolation options & gVisor enablement. |
+| **Super-Agent Router** | `src/agent_hub/routers/super_agent.py` | Zero-tool Event Router rules/events/scan/tickets (`dispatch\|dismiss`) and Pass-Through PR Thread Subscriptions (`bind\|deliver\|delete`). |
+| **Learning Router** | `src/agent_hub/routers/learning.py` | Phase 1–4 Learning API: scoped memories CRUD + voting + status promotion, episodes, Context Pack compiler, anchor coverage & exclusive leases, Eval Suites/runs, Evolution Proposals (`approve\|reject\|rollback\|audit-bundle`), contextual bandit stats/recommend, negative-lift pruning, auto-skill synthesis, security hardening probes, LearningPolicy, and Graph Event Triggers. |
 | **Inventory Router** | `src/agent_hub/routers/inventory.py` | Deterministic stack tagging summary, tag queries, CycloneDX-style SBOM component search, custom repo/asset tags, and forced inventory rescan. |
-| **MCP Router** | `src/agent_hub/routers/mcp.py` | External MCP server registration (`stdio`/`http`), tool syncing with SHA-256 pinning, guarded test tool calls, AND the inbound JSON-RPC 2.0 MCP producer endpoint (`POST /api/mcp`). |
-| **Automation Router** | `src/agent_hub/routers/automation.py` | Agent Bundles (`templates`) CRUD + launch, 5-field Cron Schedules CRUD + pause/resume/run-now. |
-| **Pro Router** | `src/agent_hub/routers/pro.py` | Offline Ed25519 license activation (`AHPRO-...`), checkout webhook, cost & local-model USD savings analytics + CSV export, Policy-as-Code (`GET/PUT /api/policy`), 1-click Worktree → PR, and signed Audit Bundle verification (`POST /api/audit-bundle/verify`). |
+| **MCP Router** | `src/agent_hub/routers/mcp.py` | External MCP server registration (`stdio`/`http`), tool syncing with SHA-256 pinning, guarded test tool calls, Runtime MCP Rug-Pull Guard (`mcp-guard`, `selftest`, `repin`, `disable`, alerts), AND the inbound JSON-RPC 2.0 MCP producer endpoint (`POST /api/mcp`). |
+| **GitHub Skills Router** | `src/agent_hub/routers/github_skills.py` | Search GitHub skill/agent repositories, preview summaries/READMEs/Trust Scorecards, fetch raw files, import native `SKILL.md` packs or README-synthesized Skills/Subagents, and run hardened repo clones into `<data_dir>/repos` as Skills or MCP servers. |
+| **Automation Router** | `src/agent_hub/routers/automation.py` | Agent Bundles (`templates`) CRUD + launch, 5-field Cron Schedules CRUD + pause/resume/run-now, and `/api/env-profiles`. |
+| **Pro Router** | `src/agent_hub/routers/pro.py` | Offline Ed25519 license activation (`AHPRO-...`), cost & local-model USD savings analytics + CSV export, Policy-as-Code (`GET/PUT /api/policy`), 1-click Worktree → PR, and signed Audit Bundle export/verification (`GET /api/runs/{id}/audit-bundle`, `GET /api/goals/{id}/audit-bundle`, `POST /api/audit-bundle/verify`). |
 
 ---
 
 ## 3. SQLite Persistence Architecture (`src/agent_hub/db.py`)
 
-Agent Hub uses `aiosqlite` with `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and forward schema migrations tracked inside `schema_migrations`.
+Agent Hub uses `aiosqlite` with `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and 6 forward schema migrations tracked inside `schema_migrations`.
 
-### All 26 Runtime Tables (Grouped by Domain)
+### All 27 Runtime Tables (Grouped by Domain)
 
 | Domain | Tables | Purpose |
 |---|---|---|
@@ -90,13 +91,14 @@ Agent Hub uses `aiosqlite` with `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode
 Agent Hub separates **configuration**, **runtime state/evidence**, and **user code**:
 
 - **Config directory (`~/.config/agent-hub/`):**
-  - `config.yaml`: `workspace_roots`, `include_global_dirs`, `watch_filesystem`, `sandbox_image`, ignore globs, CLI overrides.
+  - `config.yaml`: `roots`, `include_global_dirs`, `watch_filesystem`, `sandbox_image`, `strict_csrf`, ignore globs, CLI overrides.
   - `policy.yaml`: Declarative `OrgPolicy` + nested `LearningPolicy` (`src/agent_hub/policy.py`).
   - `runners.yaml`, `providers.yaml`, `mcp-servers.yaml`: Custom coding CLIs, OpenAI-compatible/cloud providers, MCP registrations.
   - `env-profiles/*.env`: Mode-`0600` secret files referenced by profile name only.
   - `engines/*.yaml`, `custom_tools.json`, `license.key`, `audit_signing.key`: User-defined CLI manifests, Ed25519 keys, offline license token.
 - **Data directory (`~/.local/share/agent-hub/`):**
-  - `agent_hub.db`: SQLite database.
+  - `hub.db`: SQLite database.
+  - `repos/<owner>__<repo>/`: Hardened clones created via GitHub Skill/Capability cloning (`cloned_repos_dir`).
   - `runs/<run_id>/`: Redacted `run.log`, `artifacts/`, `os_audit.json`, `data_shared.json`, worktree snapshots.
   - `campaigns/<campaign_id>/`: Checkpoints (`state.json`, `execution_plan.md`) & snapshots.
   - `worktrees/<run_id>/`: Ephemeral Git worktrees (detached from user's dirty working directory).

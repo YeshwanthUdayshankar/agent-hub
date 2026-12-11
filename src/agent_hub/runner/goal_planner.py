@@ -77,8 +77,8 @@ class PlannedIntentSpec:
 class PlannedInstallSpec:
     capability_id: str | None = None
     name: str = ""
-    kind: str = "cli-engine"  # "cli-engine" | "subagent" | "skill"
-    install_kind: str = "builtin_agent"  # "builtin_agent" | "package_cli" | "skill_md" | "subagent_md"
+    kind: str = "cli-engine"  # "cli-engine" | "subagent" | "skill" | "mcp-server"
+    install_kind: str = "builtin_agent"  # "builtin_agent" | "package_cli" | "skill_md" | "subagent_md" | "github_repo"
     description: str = ""
     reason: str = ""
     command_preview: str = ""
@@ -88,6 +88,9 @@ class PlannedInstallSpec:
     base_args: list[str] = field(default_factory=list)
     content_md: str | None = None
     network_hosts: list[str] = field(default_factory=list)
+    source_repo: str | None = None
+    search_query: str | None = None
+    wrapper_kind: str = "auto"
     used_by_step_refs: list[str] = field(default_factory=list)
 
 
@@ -268,6 +271,7 @@ def build_capability_catalog(
     assets: list[AssetInfo],
     allowed_asset_kinds: list[str],
     mcp_servers: list[McpServerRecord] | None = None,
+    all_repos: list[RepoInfo] | None = None,
 ) -> dict[str, Any]:
     allowed_kinds = set(allowed_asset_kinds or ["cli-engine", "subagent", "skill"])
     cap_assets: list[dict[str, Any]] = []
@@ -302,6 +306,18 @@ def build_capability_catalog(
     installable = [
         c for c in list_installable_capabilities(assets) if not c.get("already_installed")
     ]
+    target_ids = {r.id for r in target_repos}
+    local_ref_repos = [
+        {
+            "id": r.id,
+            "name": r.name,
+            "git_remote": r.git_remote,
+            "stack": r.stack,
+            "readme_excerpt": (r.readme_excerpt or "")[:180],
+        }
+        for r in (all_repos or [])
+        if r.id not in target_ids
+    ]
     return {
         "target_repositories": [
             {
@@ -313,6 +329,7 @@ def build_capability_catalog(
             }
             for r in target_repos
         ],
+        "local_reference_repositories": local_ref_repos[:25],
         "available_capabilities": cap_assets[:45],
         "mcp_tools": mcp_tools[:40],
         "installable_capabilities_requiring_permission": [
@@ -339,6 +356,7 @@ def _build_dual_graph_snapshot(
     mcp_servers: list[McpServerRecord] | None = None,
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
     context_pack: dict[str, Any] | None = None,
+    all_repos: list[RepoInfo] | None = None,
 ) -> dict[str, Any]:
     facts_by_anchor: dict[str, list[dict[str, Any]]] = {}
     for f in facts[-60:]:
@@ -369,7 +387,7 @@ def _build_dual_graph_snapshot(
             "tokens_used_so_far": campaign.total_tokens,
         },
         "catalog": build_capability_catalog(
-            target_repos, assets, campaign.allowed_asset_kinds, mcp_servers=mcp_servers
+            target_repos, assets, campaign.allowed_asset_kinds, mcp_servers=mcp_servers, all_repos=all_repos
         ),
         "workspace_memory": [
             {
@@ -525,13 +543,51 @@ def _parse_planned_installs(
             )
             continue
 
-        # Custom Planner-proposed Skill / Subagent / Package CLI
-        name = str(item.get("name") or "").strip()[:100]
+        # Custom Planner-proposed Skill / Subagent / Package CLI / GitHub Repo Clone
+        raw_ik = str(item.get("install_kind") or "skill_md").strip().lower()
+        if raw_ik not in ("package_cli", "skill_md", "subagent_md", "github_repo"):
+            raw_ik = "skill_md"
+        src_repo = str(item.get("source_repo") or item.get("repo") or "").strip() or None
+        s_query = str(item.get("search_query") or item.get("query") or "").strip()[:160] or None
+        raw_wk = str(item.get("wrapper_kind") or "auto").strip().lower()
+        wrap_kind = raw_wk if raw_wk in ("auto", "skill", "mcp") else "auto"
+        name = str(item.get("name") or src_repo or s_query or "").strip()[:100]
         if not name:
             continue
-        raw_ik = str(item.get("install_kind") or "skill_md").strip().lower()
-        if raw_ik not in ("package_cli", "skill_md", "subagent_md"):
-            raw_ik = "skill_md"
+        if raw_ik == "github_repo":
+            from agent_hub.github_skills import extract_github_search_keywords, parse_owner_repo
+
+            if src_repo:
+                parsed_sr = parse_owner_repo(src_repo)
+                src_repo = f"{parsed_sr[0]}/{parsed_sr[1]}" if parsed_sr else None
+            eff_query = extract_github_search_keywords(s_query or name) or (s_query or name)
+            kind = "mcp-server" if wrap_kind == "mcp" else "skill"
+            key = f"gh:{(src_repo or eff_query).lower()}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            specs.append(
+                PlannedInstallSpec(
+                    capability_id=None,
+                    name=name,
+                    kind=kind,
+                    install_kind="github_repo",
+                    description=str(item.get("description") or reason).strip()[:400],
+                    reason=reason,
+                    command_preview=build_install_command_preview(
+                        install_kind="github_repo",
+                        name=name,
+                        source_repo=src_repo or eff_query,
+                        wrapper_kind=wrap_kind,
+                    ),
+                    source_repo=src_repo,
+                    search_query=eff_query,
+                    wrapper_kind=wrap_kind,
+                    used_by_step_refs=used_by,
+                )
+            )
+            continue
+
         kind_map = {
             "package_cli": "cli-engine",
             "skill_md": "skill",
@@ -588,6 +644,7 @@ def generate_goal_plan(
     mcp_servers: list[McpServerRecord] | None = None,
     workspace_knowledge: list[WorkspaceKnowledgeRecord] | None = None,
     context_pack: dict[str, Any] | None = None,
+    all_repos: list[RepoInfo] | None = None,
     revision_feedback: str | None = None,
     on_failover: Callable[[str, str, str], None] | None = None,
 ) -> PlannerPlanResult:
@@ -601,6 +658,7 @@ def generate_goal_plan(
         mcp_servers=mcp_servers,
         workspace_knowledge=workspace_knowledge,
         context_pack=context_pack,
+        all_repos=all_repos,
     )
     system_prompt = (
         "You are the Strategist Planner in Agent Hub's ARTEX-inspired Dual-Graph Goal Orchestrator.\n"
@@ -624,11 +682,12 @@ def generate_goal_plan(
         "NEVER substitute or invent unrelated sibling repos from the catalog. Only set `allow_edits: true` on steps that "
         "genuinely need to modify code (never if `scope_policy.allow_edits` is false, and keep `allow_edits: false` on all "
         "steps for purely read-only 'scan / audit / review' requests).\n"
-        "6. MISSING CAPABILITIES / INSTALL PERMISSION: If the goal needs an agent, skill, or CLI tool that is NOT in "
-        "`available_capabilities` (e.g. a Web Search Agent, Research Analyst Subagent, Security Auditor Skill, or a CLI package), "
-        "request user permission to install it in `install_requests`. Prefer vetted entries from "
-        "`installable_capabilities_requiring_permission` using `capability_id`, or propose a custom `skill_md`, `subagent_md`, "
-        "or `package_cli`. List the step IDs that need it in `used_by_steps`.\n"
+        "6. MISSING CAPABILITIES / GITHUB REPO DISCOVERY & INSTALL PERMISSION:\n"
+        "   - First check `available_capabilities`, `mcp_tools`, `target_repositories`, and `local_reference_repositories`. If an existing local repository, Skill, Subagent, or MCP tool already covers the task, use it directly — do NOT request a new search or clone.\n"
+        "   - If the goal needs an agent, skill, CLI tool, or open-source GitHub repository / MCP server that is NOT already installed locally, request user permission in `install_requests`:\n"
+        "     a) Prefer vetted built-ins from `installable_capabilities_requiring_permission` using `capability_id`.\n"
+        "     b) When an external GitHub repository, skill pack, or MCP server would help achieve the goal (and no local repo covers it), propose `install_kind: 'github_repo'` with a concise 2-4 keyword `search_query` (and optional `source_repo: 'owner/repo'` if a specific repo is requested) plus `wrapper_kind: 'auto' | 'skill' | 'mcp'`. Agent Hub will search GitHub for candidate repos, ask user permission, clone the approved repo into `<data_dir>/repos`, wrap it into a Skill or MCP Agent, and attach it to the steps listed in `used_by_steps` while executing against the user's target repository.\n"
+        "     c) Otherwise propose a custom `skill_md`, `subagent_md`, or `package_cli`.\n"
         "7. Respond ONLY with valid JSON matching this schema:\n"
         "{\n"
         '  "title": "Short campaign title",\n'
@@ -636,8 +695,11 @@ def generate_goal_plan(
         '  "install_requests": [\n'
         "    {\n"
         '      "capability_id": "web-search-agent (optional if matching installable_capabilities_requiring_permission)",\n'
-        '      "name": "Web Search Agent",\n'
-        '      "install_kind": "builtin_agent | package_cli | skill_md | subagent_md",\n'
+        '      "name": "Capability or GitHub Repo Name",\n'
+        '      "install_kind": "builtin_agent | github_repo | package_cli | skill_md | subagent_md",\n'
+        '      "search_query": "concise GitHub search keywords (for install_kind=github_repo)",\n'
+        '      "source_repo": "owner/repo (optional for install_kind=github_repo)",\n'
+        '      "wrapper_kind": "auto | skill | mcp (optional for install_kind=github_repo)",\n'
         '      "reason": "Why the goal needs this capability",\n'
         '      "used_by_steps": ["step_1"]\n'
         "    }\n"
@@ -680,7 +742,9 @@ def generate_goal_plan(
 
     if not pool.brains:
         # Deterministic fallback plan when no LLM brains are configured at all
-        fallback_intents, fallback_installs = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        fallback_intents, fallback_installs = _build_heuristic_fallback_plan(
+            config, campaign, target_repos, assets, all_repos=all_repos
+        )
         return PlannerPlanResult(
             title=campaign.title or campaign.goal_prompt[:60],
             summary="Deterministic plan generated from discovered capabilities (no LLM brain configured).",
@@ -706,7 +770,9 @@ def generate_goal_plan(
     )
     install_requests = _parse_planned_installs(parsed.get("install_requests") or [], assets)
     if not intents:
-        intents, fallback_installs = _build_heuristic_fallback_plan(campaign, target_repos, assets)
+        intents, fallback_installs = _build_heuristic_fallback_plan(
+            config, campaign, target_repos, assets, all_repos=all_repos
+        )
         if not install_requests:
             install_requests = fallback_installs
 
@@ -721,9 +787,12 @@ def generate_goal_plan(
 
 
 def _build_heuristic_fallback_plan(
+    config: HubConfig,
     campaign: GoalCampaignRecord,
     target_repos: list[RepoInfo],
     assets: list[AssetInfo],
+    *,
+    all_repos: list[RepoInfo] | None = None,
 ) -> tuple[list[PlannedIntentSpec], list[PlannedInstallSpec]]:
     prompt_l = campaign.goal_prompt.lower()
     matched_repo = next((r for r in target_repos if r.name.lower() in prompt_l), None)
@@ -777,6 +846,97 @@ def _build_heuristic_fallback_plan(
                     run_mode="direct",
                     target_repo_id=matched_repo.id if matched_repo else None,
                     allow_edits=False,
+                )
+            ],
+            install_reqs,
+        )
+
+    needs_github_repo = any(
+        kw in prompt_l
+        for kw in (
+            "github repo",
+            "search github",
+            "find a repo",
+            "find repo",
+            "clone repo",
+            "from github",
+            "mcp server",
+            "github.com/",
+        )
+    )
+    if needs_github_repo:
+        from agent_hub.github_skills import (
+            extract_github_search_keywords,
+            find_local_repo_coverage,
+            parse_owner_repo,
+        )
+
+        explicit_slug: str | None = None
+        for tok in campaign.goal_prompt.split():
+            cleaned_tok = tok.strip(",.;:()[]'\"")
+            if "/" in cleaned_tok:
+                p_slug = parse_owner_repo(cleaned_tok)
+                if p_slug:
+                    explicit_slug = f"{p_slug[0]}/{p_slug[1]}"
+                    break
+        kw_q = extract_github_search_keywords(campaign.goal_prompt) or campaign.goal_prompt[:60]
+        local_cov = find_local_repo_coverage(
+            config,
+            repos=all_repos if all_repos is not None else target_repos,
+            assets=assets,
+            repo_slug=explicit_slug,
+            query=kw_q,
+        )
+        if local_cov and local_cov.get("asset"):
+            cov_asset: AssetInfo = local_cov["asset"]
+            return (
+                [
+                    PlannedIntentSpec(
+                        ref_id="step_1",
+                        title=f"Apply {cov_asset.name}",
+                        objective=campaign.goal_prompt,
+                        anchor=f"repo:{matched_repo.name}" if matched_repo else "goal:workspace",
+                        assigned_asset_id=cov_asset.id,
+                        run_mode="agent",
+                        target_repo_id=matched_repo.id if matched_repo else (target_repos[0].id if len(target_repos) == 1 else None),
+                        allow_edits=campaign.allow_edits,
+                    )
+                ],
+                [],
+            )
+        wrap_pref = "mcp" if "mcp" in prompt_l else "auto"
+        req_name = explicit_slug or f"GitHub Capability ({kw_q[:40]})"
+        install_reqs.append(
+            PlannedInstallSpec(
+                capability_id=None,
+                name=req_name,
+                kind="mcp-server" if wrap_pref == "mcp" else "skill",
+                install_kind="github_repo",
+                description=f"Search GitHub for '{kw_q}', clone approved repository into <data_dir>/repos, and build a usable Skill / MCP Agent.",
+                reason="Goal requests external GitHub repository capability not yet available locally.",
+                command_preview=build_install_command_preview(
+                    install_kind="github_repo",
+                    name=req_name,
+                    source_repo=explicit_slug or kw_q,
+                    wrapper_kind=wrap_pref,
+                ),
+                source_repo=explicit_slug,
+                search_query=kw_q,
+                wrapper_kind=wrap_pref,
+                used_by_step_refs=["step_1"],
+            )
+        )
+        return (
+            [
+                PlannedIntentSpec(
+                    ref_id="step_1",
+                    title="Apply Cloned GitHub Capability to Target Repo",
+                    objective=campaign.goal_prompt,
+                    anchor=f"repo:{matched_repo.name}" if matched_repo else "goal:workspace",
+                    assigned_asset_id=None,
+                    run_mode="agent",
+                    target_repo_id=matched_repo.id if matched_repo else (target_repos[0].id if len(target_repos) == 1 else None),
+                    allow_edits=campaign.allow_edits,
                 )
             ],
             install_reqs,

@@ -210,6 +210,8 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   const [continueMode, setContinueMode] = useState<"append" | "fork">("append");
   const [continueAllowEdits, setContinueAllowEdits] = useState<boolean>(true);
   const [pkgConfirmById, setPkgConfirmById] = useState<Record<string, string>>({});
+  const [repoChoiceById, setRepoChoiceById] = useState<Record<string, string>>({});
+  const [wrapperChoiceById, setWrapperChoiceById] = useState<Record<string, "auto" | "skill" | "mcp">>({});
   const [reportMode, setReportMode] = useState<"formatted" | "raw">("formatted");
   const [prRepoId, setPrRepoId] = useState<string | null>(null);
 
@@ -296,11 +298,21 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
     }
   };
 
-  const handleApproveInstall = async (installId: string, confirmPkg?: string) => {
+  const handleApproveInstall = async (
+    installId: string,
+    confirmOrOptions?:
+      | string
+      | {
+          confirm_package_name?: string;
+          selected_repo?: string;
+          wrapper_kind?: "auto" | "skill" | "mcp";
+          allow_risky?: boolean;
+        }
+  ) => {
     setBusy(true);
     setError(null);
     try {
-      await api.approveGoalInstall(goalId, installId, confirmPkg);
+      await api.approveGoalInstall(goalId, installId, confirmOrOptions);
       setSnapshotMsg("Installed and registered requested capability into Agent Hub.");
       setPkgConfirmById((prev) => {
         const next = { ...prev };
@@ -524,6 +536,9 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
   } = detail;
   const needsApproval = campaign.status === "awaiting_approval" || campaign.status === "awaiting_replan";
   const pendingInstalls = install_requests.filter((ir) => ir.status === "proposed");
+  const unvettedPendingInstalls = pendingInstalls.filter(
+    (ir) => ir.vetted === false || ir.install_kind === "github_repo"
+  );
   const canContinue = ["succeeded", "failed", "paused", "cancelled"].includes(campaign.status);
   const seqById = Object.fromEntries(intents.map((i) => [i.id, i.seq]));
   const totalChanges = worktree_diffs.reduce((acc, d) => acc + d.files.length, 0);
@@ -824,7 +839,12 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || unvettedPendingInstalls.length > 0}
+                title={
+                  unvettedPendingInstalls.length > 0
+                    ? "Approve or reject third-party GitHub repo clone(s) / unvetted package(s) below first"
+                    : undefined
+                }
                 onClick={() => void handleApprove(pendingInstalls.length > 0)}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
               >
@@ -833,6 +853,8 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                   ? pendingInstalls.length > 0
                     ? "Installing & Starting..."
                     : "Starting..."
+                  : unvettedPendingInstalls.length > 0
+                  ? `Approve ${unvettedPendingInstalls.length} Repo/Package Below First`
                   : pendingInstalls.length > 0
                   ? `Approve ${pendingInstalls.length} Install${pendingInstalls.length === 1 ? "" : "s"} & Execute`
                   : "Approve & Execute"}
@@ -893,7 +915,11 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-white">{ir.name}</span>
                       <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-200">
-                        {ir.kind === "cli-engine" ? "CLI Agent" : ir.kind}
+                        {ir.install_kind === "github_repo"
+                          ? "GitHub Repo → Skill/MCP"
+                          : ir.kind === "cli-engine"
+                          ? "CLI Agent"
+                          : ir.kind}
                       </span>
                       <span
                         className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
@@ -918,6 +944,134 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                     {ir.command_preview && (
                       <div className="rounded bg-black/40 px-2.5 py-1 font-mono text-[10px] text-sky-200">
                         {ir.command_preview}
+                      </div>
+                    )}
+                    {ir.install_kind === "github_repo" && (ir.status === "proposed" || ir.status === "failed") && (
+                      <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                        {ir.candidate_repos && ir.candidate_repos.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10px] font-semibold text-slate-300">
+                              Candidate GitHub Repositories{ir.search_query ? ` for "${ir.search_query}"` : ""}:
+                            </div>
+                            <div className="grid gap-1.5 sm:grid-cols-2">
+                              {ir.candidate_repos.map((cand) => {
+                                const activeRepo =
+                                  (repoChoiceById[ir.id] ?? ir.source_repo ?? ir.candidate_repos?.[0]?.full_name ?? "") ===
+                                  cand.full_name;
+                                return (
+                                  <button
+                                    key={cand.full_name}
+                                    type="button"
+                                    onClick={() => {
+                                      setRepoChoiceById((prev) => ({ ...prev, [ir.id]: cand.full_name }));
+                                      if (cand.recommended_wrapper) {
+                                        setWrapperChoiceById((prev) => ({ ...prev, [ir.id]: cand.recommended_wrapper! }));
+                                      }
+                                    }}
+                                    className={`rounded-lg border p-2 text-left transition ${
+                                      activeRepo
+                                        ? "border-sky-500 bg-sky-500/15"
+                                        : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="truncate font-mono text-[11px] font-semibold text-white">
+                                        {cand.full_name}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[10px] text-amber-300">
+                                        ★ {cand.stargazers_count.toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <p className="mt-0.5 line-clamp-2 text-[10px] text-slate-300">
+                                      {cand.short_summary}
+                                    </p>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {cand.already_cloned && (
+                                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                                          Already Cloned
+                                        </span>
+                                      )}
+                                      {cand.recommended_wrapper === "mcp" && (
+                                        <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-medium text-violet-200">
+                                          MCP Ready
+                                        </span>
+                                      )}
+                                      {cand.language && (
+                                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] text-slate-300">
+                                          {cand.language}
+                                        </span>
+                                      )}
+                                      <a
+                                        href={cand.html_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        onClick={(ev) => ev.stopPropagation()}
+                                        className="ml-auto inline-flex items-center gap-0.5 text-[9px] text-sky-300 hover:underline"
+                                      >
+                                        GitHub <ExternalLink className="h-2.5 w-2.5" />
+                                      </a>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="min-w-[180px] flex-1">
+                            <label className="mb-0.5 block text-[10px] text-slate-400">
+                              Repository to Clone (owner/repo)
+                            </label>
+                            <input
+                              type="text"
+                              value={
+                                repoChoiceById[ir.id] ??
+                                ir.source_repo ??
+                                ir.candidate_repos?.[0]?.full_name ??
+                                ""
+                              }
+                              onChange={(e) =>
+                                setRepoChoiceById((prev) => ({ ...prev, [ir.id]: e.target.value }))
+                              }
+                              placeholder="owner/repo"
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] text-slate-400">
+                              Capability Wrapper
+                            </label>
+                            <select
+                              value={wrapperChoiceById[ir.id] ?? ir.wrapper_kind ?? "auto"}
+                              onChange={(e) =>
+                                setWrapperChoiceById((prev) => ({
+                                  ...prev,
+                                  [ir.id]: e.target.value as "auto" | "skill" | "mcp",
+                                }))
+                              }
+                              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200"
+                            >
+                              <option value="auto">Auto-detect Skill or MCP</option>
+                              <option value="skill">Build Skill Wrapper</option>
+                              <option value="mcp">Build MCP Agent + Skill</option>
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    {ir.cloned_repo_path && (
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-emerald-300">
+                        <span>Cloned locally: <code className="font-mono text-emerald-200">{ir.cloned_repo_path}</code></span>
+                        {ir.mcp_server_id && (
+                          <span className="rounded bg-violet-500/20 px-1.5 py-0.5 font-mono text-violet-200">
+                            MCP: {ir.mcp_server_id}
+                          </span>
+                        )}
+                        {typeof ir.trust_score === "number" && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-200">
+                            Trust {ir.trust_score}/100
+                          </span>
+                        )}
                       </div>
                     )}
                     {ir.network_hosts.length > 0 && (
@@ -980,19 +1134,36 @@ export function GoalDetailView({ goalId, onBack, onSelectGoal, onOpenRun }: Prop
                             busy ||
                             (ir.install_kind === "package_cli" &&
                               ir.vetted === false &&
-                              (pkgConfirmById[ir.id] || "").trim() !== (ir.package_name || "").trim())
+                              (pkgConfirmById[ir.id] || "").trim() !== (ir.package_name || "").trim()) ||
+                            (ir.install_kind === "github_repo" &&
+                              !(repoChoiceById[ir.id] ?? ir.source_repo ?? ir.candidate_repos?.[0]?.full_name ?? "").trim())
                           }
-                          onClick={() =>
-                            void handleApproveInstall(
-                              ir.id,
-                              ir.install_kind === "package_cli" && ir.vetted === false
-                                ? (pkgConfirmById[ir.id] || "").trim()
-                                : undefined
-                            )
-                          }
+                          onClick={() => {
+                            if (ir.install_kind === "github_repo") {
+                              const chosenRepo = (
+                                repoChoiceById[ir.id] ??
+                                ir.source_repo ??
+                                ir.candidate_repos?.[0]?.full_name ??
+                                ""
+                              ).trim();
+                              const chosenWrap = wrapperChoiceById[ir.id] ?? ir.wrapper_kind ?? "auto";
+                              void handleApproveInstall(ir.id, {
+                                selected_repo: chosenRepo,
+                                wrapper_kind: chosenWrap,
+                              });
+                            } else {
+                              void handleApproveInstall(
+                                ir.id,
+                                ir.install_kind === "package_cli" && ir.vetted === false
+                                  ? (pkgConfirmById[ir.id] || "").trim()
+                                  : undefined
+                              );
+                            }
+                          }}
                           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
                         >
-                          <PackagePlus className="h-3.5 w-3.5" /> Approve &amp; Install
+                          <PackagePlus className="h-3.5 w-3.5" />{" "}
+                          {ir.install_kind === "github_repo" ? "Approve & Clone Repo" : "Approve & Install"}
                         </button>
                       </div>
                     </div>

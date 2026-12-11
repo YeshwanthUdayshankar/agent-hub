@@ -46,7 +46,7 @@ def validate_mcp_command(command: list[str]) -> list[str]:
     return clean
 
 
-def _wrap_stdio_in_bwrap(argv: list[str], cwd: Path) -> list[str]:
+def _wrap_stdio_in_bwrap(argv: list[str], cwd: Path, extra_paths: list[Path] | None = None) -> list[str]:
     """Run stdio MCP server with read-only host FS when bwrap is available."""
     caps = detect_security_capabilities()
     bwrap_exe = shutil.which("bwrap")
@@ -65,8 +65,8 @@ def _wrap_stdio_in_bwrap(argv: list[str], cwd: Path) -> list[str]:
         "--tmpfs",
         "/tmp",
     ]
-    # Re-expose cwd and any script/executable paths that live under /tmp read-only
-    extra_ro: list[Path] = [cwd.resolve()]
+    # Re-expose cwd and any script/executable/repo paths that live under /tmp read-only
+    extra_ro: list[Path] = [cwd.resolve(), *(p.resolve() for p in (extra_paths or []) if p.exists())]
     for tok in argv:
         p = Path(tok)
         if p.is_absolute() and p.exists():
@@ -124,7 +124,8 @@ def _stdio_mcp_session(
         artifact_dir=cwd,
         env_profile=server.env_profile,
     )
-    run_argv = _wrap_stdio_in_bwrap(argv, cwd) if sandboxed else argv
+    extra_bwrap_paths = [config.config_dir, config.cloned_repos_dir, *config.roots]
+    run_argv = _wrap_stdio_in_bwrap(argv, cwd, extra_bwrap_paths) if sandboxed else argv
 
     init_msgs = [
         {

@@ -131,6 +131,9 @@ async def approve_goal_install(
             campaign_id,
             install_id,
             confirm_package_name=req.confirm_package_name if req else None,
+            selected_repo=req.selected_repo if req else None,
+            wrapper_kind=req.wrapper_kind if req else None,
+            allow_risky=bool(req.allow_risky) if req else False,
         )
     except PolicyViolationError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

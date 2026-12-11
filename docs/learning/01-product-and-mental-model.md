@@ -32,7 +32,7 @@ flowchart LR
 ```
 
 ### 2.1 Repositories (`RepoInfo`)
-Any Git repository under configured `workspace_roots`. The deterministic inventory tagger (`src/agent_hub/inventory_tagger.py`) inspects manifests (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Dockerfile`, GitHub workflows) to populate:
+Any Git repository under configured `roots`. The deterministic inventory tagger (`src/agent_hub/inventory_tagger.py`) inspects manifests (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Dockerfile`, GitHub workflows) to populate:
 - Stack & surface tags (`lang:python`, `framework:fastapi`, `infra:docker`, etc.)
 - Direct & transitive CycloneDX-compatible **SBOM components** (`inventory_components`)
 - Custom user tags alongside Git branch, dirty state, and README excerpt
@@ -48,6 +48,10 @@ Four canonical asset kinds are indexed automatically:
 - **Symlink (Canonical Link):** Changes in the source asset propagate immediately to every target repository or global folder (`~/.agents/`, `~/.claude/`).
 - **Copy / Pin:** Creates a portable snapshot while storing source/target SHA-256 checksums so the UI highlights **Source Updated** or **Locally Modified** drift with 1-click **Sync**.
 - **Ephemeral Attach:** Injects skills only into a single run's isolated worktree staging directory without mutating the target repository.
+
+**GitHub Skill Search & Hardened Repo Clone (`src/agent_hub/github_skills.py`):**
+- Search GitHub repositories, inspect short summaries, `README.md`, and Zero-Trust Trust Scorecards, and import native `SKILL.md` packs or synthesize Skills/Subagents directly (`POST /api/github/skills/import`).
+- Run hardened repository clones into `<data_dir>/repos` (`POST /api/github/skills/clone`) to build linked Skills, Subagents, or sandboxed stdio MCP servers (`wrapper_kind`: `auto|skill|subagent|mcp`).
 
 ### 2.3 Brains & CLI-as-Agent
 Agent Hub decouples **what task/tool runs** from **which intelligence drives it**:
@@ -76,7 +80,7 @@ Rather than forcing operators to monitor every running process tab, Agent Hub co
 
 | Principle | Concrete Implementation in Agent Hub |
 |---|---|
-| **Filesystem Truth** | Deleting the SQLite DB (`agent_hub.db`) and rescanning rebuilds repos, assets, symlinks, and manifests directly from disk. |
+| **Filesystem Truth** | Deleting the SQLite DB (`hub.db`) and rescanning rebuilds repos, assets, symlinks, and manifests directly from disk. |
 | **Zero Secret Leakage** | `.env` profiles stay mode-`0600` on disk (`~/.config/agent-hub/env-profiles/`). Secret values never enter SQLite and are redacted to `[REDACTED]` across logs and WebSockets; Tier 1–4 sandboxes use a zero-key reverse proxy where feasible. |
 | **Non-Destructive Default** | Mutating runs execute in isolated Git worktrees (`agent-hub/<run-id>`); read-only tasks enforce kernel read-only mounts (`allow_edits=False`) via Immutable Mandates. |
 | **Empirical Over Anecdotal** | Agents prove outcomes with deterministic verifiers, SARIF parsing, A/B Arena side-by-side diffs, Skill Ablation (`OFF` vs. `ON`), Eval Suites, and Contextual Bandit routing stats. |

@@ -5,6 +5,7 @@
 | Mode | Command | Notes |
 |---|---|---|
 | **Quick Launch (`uvx`, No Node)** | `uvx agent-hub-local serve --root /path/to/projects` | Serves bundled React UI from `agent_hub/_web_dist/` on `http://127.0.0.1:8765`. |
+| **Homebrew (`Formula/agent-hub.rb`)** | `brew install local/agenthub/agent-hub` | Installs wheel-backed `agent-hub` / `agent-hub-local` CLI on macOS & Linux (see `README.md`). |
 | **Development Mode (UI Hot Reload)** | Backend: `uv run agent-hub serve --root /path/to/projects --no-watch`<br>Frontend: `cd web && npm run dev` | FastAPI runs on `:8765`; Vite proxies API/WS calls from `:5173`. |
 | **Docker (Loopback)** | `docker build -t agent-hub . && docker run --rm -p 127.0.0.1:8765:8765 -v /path/to/projects:/workspace -v agent-hub-data:/data agent-hub` | Multi-stage build bundling Vite assets. |
 | **OS Startup Service** | `uv run agent-hub service install --root /path/to/projects` | Installs systemd user unit (Linux) or launchd LaunchAgent (macOS). |
@@ -23,7 +24,7 @@ Drop an `agent-hub.yaml` file inside a repo (or `~/.config/agent-hub/engines/*.y
 
 ### 2.3 Connecting External Agents via MCP
 External coding agents (`claude`, `agy`, `gemini`, `hermes`) can share Agent Hub's Goal Orchestrator and ARTEX Shared Graph:
-- **Stdio transport:** Configure command `["agent-hub", "mcp"]` (with `--root` or existing config).
+- **Stdio transport:** Configure command `["agent-hub", "mcp"]` (optional `--url http://127.0.0.1:8765/api/mcp`; bridges stdio to the running local Agent Hub daemon).
 - **HTTP transport:** Point JSON-RPC 2.0 requests to `POST http://127.0.0.1:8765/api/mcp`.
 - Useful entry tools: `get_context_pack`, `claim_lease` / `release_lease`, `record_coverage`, `commit_fact`, `vote_memory`, `recommend_brain`, `create_goal`.
 
@@ -57,10 +58,16 @@ learning:
 
 | Variable | Purpose |
 |---|---|
-| `AGENT_HUB_DATA_DIR` | Override SQLite, worktrees, run logs, playbooks, and audit bundle storage path. |
+| `AGENT_HUB_DATA_DIR` | Override SQLite (`hub.db`), worktrees, cloned repos, run logs, playbooks, and audit bundle storage path. |
 | `AGENT_HUB_CONFIG_DIR` | Override `config.yaml`, `policy.yaml`, `env-profiles/`, and signing keys directory. |
+| `AGENT_HUB_CONFIG` | Explicit path override for `config.yaml`. |
+| `AGENT_HUB_ROOTS` | Path-separated (`:` on POSIX, `;` on Windows) fallback workspace roots when no CLI `--root` or `config.yaml` roots are set. |
 | `AGENT_HUB_POLICY_FILE` | Explicit path override for `policy.yaml`. |
 | `AGENT_HUB_STRICT_CSRF` | Set `1` to enforce `X-Agent-Hub-Token` CSRF validation strictly on every mutation. |
+| `AGENT_HUB_LICENSE_PUBKEY` | Override the Ed25519 public key hex used to verify `AHPRO-...` offline license tokens. |
+| `AGENT_HUB_GITHUB_API_URL` | Override GitHub REST API base URL for GitHub Enterprise or isolated testing. |
+| `AGENT_HUB_GITHUB_CLONE_DIR` | Override target directory for hardened GitHub capability repository clones (defaults to `<data_dir>/repos`). |
+| `GITHUB_TOKEN` / `GH_TOKEN` | Optional GitHub personal access token for higher search/preview API rate limits or private repositories. |
 | `AGENT_HUB_SANDBOX_IMAGE` | OCI container image used when Tier-3 Docker/Podman isolation is enabled. |
 | `AGENT_HUB_FIRECRACKER_KERNEL` / `_ROOTFS` | Paths enabling Tier-4 Firecracker KVM microVMs. |
 | `AGENT_HUB_LIMA_INSTANCE` | Custom Lima VM instance name on macOS. |
@@ -70,6 +77,10 @@ learning:
 ## 4. Verification, Testing & Release Checks
 
 ```bash
+# 0. Canonical 6-layer verification gate (L1-L2 quick or full L1-L6)
+./scripts/verify_all.sh --quick
+./scripts/verify_all.sh
+
 # 1. Python lint & full backend suite
 .venv/bin/python -m ruff check src tests
 .venv/bin/python -m pytest -v
@@ -89,7 +100,7 @@ learning:
 # 3. Frontend strict TypeScript + Vite production build
 cd web && npm run build
 
-# 4. Full 23-flow Playwright Chrome E2E + multi-viewport overflow audit
+# 4. Full 24-flow Playwright Chrome E2E + multi-viewport overflow audit
 cd web && npm run test:ui
 
 # 5. Build self-contained PyPI wheel bundling web/dist -> src/agent_hub/_web_dist/
