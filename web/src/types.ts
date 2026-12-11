@@ -1685,6 +1685,9 @@ export type ControlPlaneGoalCategory = "quota_governance" | "app_upgrade" | "rel
 export type ControlPlaneGoalStatus = "active" | "paused" | "completed";
 export type ControlPlaneAgentRole = "conductor" | "llm_governor" | "app_upgrader" | "reliability" | "custom";
 export type ControlPlaneAgentStatus = "idle" | "running" | "throttled" | "error";
+export type ControlPlaneExecutionMode = "deterministic" | "hybrid" | "llm";
+export type ControlPlaneTriggerMode = "every_tick" | "interval" | "on_failure" | "manual";
+export type ControlPlaneAutonomyLevel = "observe" | "propose_upgrade" | "run_goal";
 export type ControlPlaneQuotaState = "healthy" | "soft_reroute" | "hard_reserved" | "cooldown" | "unlimited";
 
 export interface ControlPlaneStateRecord {
@@ -1727,13 +1730,48 @@ export interface ControlPlaneAgentRecord {
   description: string;
   enabled: boolean;
   status: ControlPlaneAgentStatus;
+  execution_mode: ControlPlaneExecutionMode;
   brain_preference: "deterministic" | "local-first" | "auto";
+  trigger_mode: ControlPlaneTriggerMode;
+  interval_minutes: number;
+  autonomy_level: ControlPlaneAutonomyLevel;
   capabilities: string[];
+  bound_asset_ids: string[];
+  target_repo_ids: string[];
+  is_builtin: boolean;
   last_run_at: string | null;
   last_summary: string;
   run_count: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface ControlPlaneProbeInfo {
+  id: string;
+  label: string;
+  category: string;
+  cost: string;
+  description: string;
+}
+
+export interface ControlPlaneBlueprintInfo {
+  id: string;
+  name: string;
+  role: ControlPlaneAgentRole;
+  description: string;
+  execution_mode: ControlPlaneExecutionMode;
+  brain_preference: "deterministic" | "local-first" | "auto";
+  trigger_mode: ControlPlaneTriggerMode;
+  interval_minutes: number;
+  autonomy_level: ControlPlaneAutonomyLevel;
+  capabilities: string[];
+}
+
+export interface ControlPlaneCatalogResponse {
+  blueprints: ControlPlaneBlueprintInfo[];
+  probes: ControlPlaneProbeInfo[];
+  library_assets: { id: string; name: string; kind: string; description: string }[];
+  repos: { id: string; name: string }[];
 }
 
 export interface ControlPlaneQuotaPolicyRecord {

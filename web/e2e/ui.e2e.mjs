@@ -1120,11 +1120,14 @@ engines:
     await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
 
-    // 26. Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agents & App Upgrades)
+    // 26. Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agent Blueprints/Capabilities/Run Now & App Upgrades)
     await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
     await page.getByRole("heading", { name: /Always-On Control Plane/i }).waitFor({ timeout: 10000 });
     await page.getByText(/LLM Quota & Exhaustion Governor/i).waitFor({ timeout: 10000 });
     await page.getByText(/Preserve LLM Quota Headroom/i).waitFor({ timeout: 10000 });
+    // Existing built-in agents explicitly display Deterministic ($0) badge + rendered capability chips
+    await page.getByText("Deterministic ($0)", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("quota_probe", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Run Heartbeat Now/i }).click();
     await page.getByText(/Heartbeat #\d+ completed/i).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Add Core Goal/i }).click();
@@ -1132,9 +1135,13 @@ engines:
     await page.getByRole("button", { name: /Save Core Goal/i }).click();
     await page.getByText("Audit dependency CVEs nightly", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Spawn Agent/i }).click();
-    await page.getByPlaceholder(/Specialist Agent name/i).fill("Docs Drift Auditor");
+    // Use 1-click Specialist Blueprint and verify live Run Now execution
+    await page.getByRole("button", { name: /Worktree & Git Hygiene Sweeper/i }).click();
     await page.getByRole("button", { name: /Register Agent/i }).click();
-    await page.getByText("Docs Drift Auditor", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("Worktree & Git Hygiene Sweeper", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByText("git_hygiene_check", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Run Now/i }).last().click();
+    await page.getByText(/Worktree & Git Hygiene Sweeper:/i).waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /Propose Upgrade/i }).click();
     await page.getByPlaceholder(/Upgrade title/i).fill("Add OpenRouter live credit gauge");
     await page.getByPlaceholder(/Describe the app upgrade/i).fill("Poll OpenRouter credits inside LLMGovernor with unit tests.");
@@ -1142,7 +1149,7 @@ engines:
     await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
     await page.getByRole("button", { name: /^Approve$/i }).first().click();
     await page.getByText(/Upgrade proposal approved/i).waitFor({ timeout: 10000 });
-    console.log("✓ Flow 26: Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agent Spawn & App Upgrade Proposal) verified");
+    console.log("✓ Flow 26: Always-On Control Plane (Deterministic badges, Capability chips, 1-Click Specialist Blueprints, Run Now & App Upgrade Proposal) verified");
 
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);

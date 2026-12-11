@@ -7,6 +7,7 @@ import {
   Gauge,
   GitBranch,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -19,11 +20,46 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  ControlPlaneAgentRecord,
+  ControlPlaneAutonomyLevel,
+  ControlPlaneBlueprintInfo,
+  ControlPlaneCatalogResponse,
+  ControlPlaneExecutionMode,
   ControlPlaneGoalCategory,
   ControlPlaneOverviewResponse,
   ControlPlaneQuotaPolicyRecord,
   ControlPlaneQuotaState,
+  ControlPlaneTriggerMode,
 } from "../types";
+
+const EXEC_MODE_META: Record<ControlPlaneExecutionMode, { label: string; cls: string }> = {
+  deterministic: {
+    label: "Deterministic ($0)",
+    cls: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
+  },
+  hybrid: {
+    label: "Hybrid ($0 → LLM)",
+    cls: "border-sky-500/30 bg-sky-500/15 text-sky-300",
+  },
+  llm: {
+    label: "LLM-Driven",
+    cls: "border-violet-500/30 bg-violet-500/15 text-violet-300",
+  },
+};
+
+const AUTONOMY_LABEL: Record<ControlPlaneAutonomyLevel, string> = {
+  observe: "Observe & Log",
+  propose_upgrade: "Propose Upgrade (Human Gate)",
+  run_goal: "Auto-Run Worktree Goal",
+};
+
+function formatTrigger(mode: ControlPlaneTriggerMode, mins: number): string {
+  if (mode === "every_tick") return "Every heartbeat";
+  if (mode === "on_failure") return "On failure anomaly";
+  if (mode === "manual") return "Manual only";
+  if (mins >= 60 && mins % 60 === 0) return `Every ${mins / 60}h`;
+  return `Every ${mins}m`;
+}
 
 interface Props {
   onOpenGoal: (goalId: string) => void;
@@ -60,6 +96,7 @@ const QUOTA_BADGE: Record<ControlPlaneQuotaState, { cls: string; label: string; 
 
 export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
   const [data, setData] = useState<ControlPlaneOverviewResponse | null>(null);
+  const [catalog, setCatalog] = useState<ControlPlaneCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,12 +110,20 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
   const [goalPriority, setGoalPriority] = useState(40);
   const [goalAgentId, setGoalAgentId] = useState("");
 
-  // Spawn Specialist Agent form
+  // Spawn / Edit Specialist Agent form
   const [showAgentForm, setShowAgentForm] = useState(false);
+  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [agentName, setAgentName] = useState("");
   const [agentDesc, setAgentDesc] = useState("");
+  const [agentExecMode, setAgentExecMode] = useState<ControlPlaneExecutionMode>("hybrid");
   const [agentBrainPref, setAgentBrainPref] = useState<"deterministic" | "local-first" | "auto">("local-first");
-  const [agentCaps, setAgentCaps] = useState("");
+  const [agentTriggerMode, setAgentTriggerMode] = useState<ControlPlaneTriggerMode>("interval");
+  const [agentIntervalMins, setAgentIntervalMins] = useState(60);
+  const [agentAutonomy, setAgentAutonomy] = useState<ControlPlaneAutonomyLevel>("propose_upgrade");
+  const [selectedProbes, setSelectedProbes] = useState<string[]>([]);
+  const [agentExtraCaps, setAgentExtraCaps] = useState("");
+  const [selectedBoundAssets, setSelectedBoundAssets] = useState<string[]>([]);
+  const [selectedTargetRepos, setSelectedTargetRepos] = useState<string[]>([]);
 
   // Propose App Upgrade form
   const [showUpgradeForm, setShowUpgradeForm] = useState(false);
@@ -95,8 +140,12 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const ov = await api.controlPlaneOverview();
+      const [ov, cat] = await Promise.all([
+        api.controlPlaneOverview(),
+        api.controlPlaneCatalog().catch(() => null),
+      ]);
       setData(ov);
+      if (cat) setCatalog(cat);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -200,26 +249,131 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     }
   };
 
-  const handleSpawnAgent = async () => {
+  const resetAgentForm = () => {
+    setEditingAgentId(null);
+    setAgentName("");
+    setAgentDesc("");
+    setAgentExecMode("hybrid");
+    setAgentBrainPref("local-first");
+    setAgentTriggerMode("interval");
+    setAgentIntervalMins(60);
+    setAgentAutonomy("propose_upgrade");
+    setSelectedProbes([]);
+    setAgentExtraCaps("");
+    setSelectedBoundAssets([]);
+    setSelectedTargetRepos([]);
+  };
+
+  const applyBlueprint = (bp: ControlPlaneBlueprintInfo) => {
+    setEditingAgentId(null);
+    setAgentName(bp.name);
+    setAgentDesc(bp.description);
+    setAgentExecMode(bp.execution_mode);
+    setAgentBrainPref(bp.brain_preference);
+    setAgentTriggerMode(bp.trigger_mode);
+    setAgentIntervalMins(bp.interval_minutes);
+    setAgentAutonomy(bp.autonomy_level);
+    setSelectedProbes([...bp.capabilities]);
+    setAgentExtraCaps("");
+  };
+
+  const startEditAgent = (a: ControlPlaneAgentRecord) => {
+    const knownProbeIds = new Set((catalog?.probes || []).map((p) => p.id));
+    setEditingAgentId(a.id);
+    setAgentName(a.name);
+    setAgentDesc(a.description);
+    setAgentExecMode(a.execution_mode || "deterministic");
+    setAgentBrainPref(a.brain_preference);
+    setAgentTriggerMode(a.trigger_mode || "every_tick");
+    setAgentIntervalMins(a.interval_minutes || 60);
+    setAgentAutonomy(a.autonomy_level || "propose_upgrade");
+    setSelectedProbes(a.capabilities.filter((c) => knownProbeIds.has(c)));
+    setAgentExtraCaps(a.capabilities.filter((c) => !knownProbeIds.has(c)).join(", "));
+    setSelectedBoundAssets([...(a.bound_asset_ids || [])]);
+    setSelectedTargetRepos([...(a.target_repo_ids || [])]);
+    setShowAgentForm(true);
+  };
+
+  const toggleInList = (list: string[], val: string, setter: (next: string[]) => void) => {
+    setter(list.includes(val) ? list.filter((x) => x !== val) : [...list, val]);
+  };
+
+  const handleSaveAgent = async () => {
     if (!agentName.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      await api.spawnControlPlaneAgent({
-        name: agentName.trim(),
-        role: "custom",
-        description: agentDesc.trim(),
-        brain_preference: agentBrainPref,
-        capabilities: agentCaps
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
-      });
-      setAgentName("");
-      setAgentDesc("");
-      setAgentCaps("");
+      const mergedCaps = Array.from(
+        new Set([
+          ...selectedProbes,
+          ...agentExtraCaps
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ])
+      );
+      const effectiveBrain = agentExecMode === "deterministic" ? "deterministic" : agentBrainPref;
+      if (editingAgentId) {
+        await api.updateControlPlaneAgent(editingAgentId, {
+          name: agentName.trim(),
+          description: agentDesc.trim(),
+          execution_mode: agentExecMode,
+          brain_preference: effectiveBrain,
+          trigger_mode: agentTriggerMode,
+          interval_minutes: agentIntervalMins,
+          autonomy_level: agentAutonomy,
+          capabilities: mergedCaps,
+          bound_asset_ids: selectedBoundAssets,
+          target_repo_ids: selectedTargetRepos,
+        });
+        setNotice(`Updated specialist agent "${agentName.trim()}".`);
+      } else {
+        await api.spawnControlPlaneAgent({
+          name: agentName.trim(),
+          role: "custom",
+          description: agentDesc.trim(),
+          execution_mode: agentExecMode,
+          brain_preference: effectiveBrain,
+          trigger_mode: agentTriggerMode,
+          interval_minutes: agentIntervalMins,
+          autonomy_level: agentAutonomy,
+          capabilities: mergedCaps,
+          bound_asset_ids: selectedBoundAssets,
+          target_repo_ids: selectedTargetRepos,
+        });
+        setNotice(`Spawned specialist agent "${agentName.trim()}" in the Control Plane.`);
+      }
+      resetAgentForm();
       setShowAgentForm(false);
-      setNotice("Spawned new specialist agent in the Control Plane.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunAgentNow = async (a: ControlPlaneAgentRecord) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.runControlPlaneAgent(a.id);
+      setNotice(`${res.agent_name}: ${res.summary}`);
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAgent = async (a: ControlPlaneAgentRecord) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteControlPlaneAgent(a.id);
+      setNotice(`Removed specialist agent "${a.name}".`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -690,7 +844,15 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
               </p>
             </div>
             <button
-              onClick={() => setShowAgentForm((v) => !v)}
+              onClick={() => {
+                if (showAgentForm) {
+                  resetAgentForm();
+                  setShowAgentForm(false);
+                } else {
+                  resetAgentForm();
+                  setShowAgentForm(true);
+                }
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-violet-500/30 bg-violet-500/15 px-2.5 py-1 text-xs font-medium text-violet-200 hover:bg-violet-500/25"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -699,7 +861,28 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
           </div>
 
           {showAgentForm && (
-            <div className="space-y-2.5 rounded-lg border border-slate-700 bg-slate-950/80 p-3 text-xs">
+            <div className="space-y-3 rounded-lg border border-slate-700 bg-slate-950/85 p-3.5 text-xs">
+              {!editingAgentId && (catalog?.blueprints || []).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    1-Click Specialist Blueprints
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(catalog?.blueprints || []).map((bp) => (
+                      <button
+                        key={bp.id}
+                        type="button"
+                        onClick={() => applyBlueprint(bp)}
+                        className="rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-1 text-[11px] text-violet-200 hover:bg-violet-500/20"
+                        title={bp.description}
+                      >
+                        {bp.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <input
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
@@ -713,82 +896,306 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                 placeholder="What this specialist owns and when the Main Orchestrator should invoke it..."
                 className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={agentBrainPref}
-                  onChange={(e) =>
-                    setAgentBrainPref(e.target.value as "deterministic" | "local-first" | "auto")
-                  }
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
-                >
-                  <option value="deterministic">Deterministic ($0 tokens)</option>
-                  <option value="local-first">Local-First LLM (Ollama)</option>
-                  <option value="auto">Auto (Quota Governed)</option>
-                </select>
-                <input
-                  value={agentCaps}
-                  onChange={(e) => setAgentCaps(e.target.value)}
-                  placeholder="Capabilities (comma-separated)"
-                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
-                />
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">Execution Mode</span>
+                  <select
+                    value={agentExecMode}
+                    onChange={(e) => {
+                      const m = e.target.value as ControlPlaneExecutionMode;
+                      setAgentExecMode(m);
+                      if (m === "deterministic") setAgentBrainPref("deterministic");
+                      else if (agentBrainPref === "deterministic") setAgentBrainPref("local-first");
+                    }}
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  >
+                    <option value="deterministic">Deterministic ($0 tokens)</option>
+                    <option value="hybrid">Hybrid ($0 probe → LLM on anomaly)</option>
+                    <option value="llm">LLM-Driven (Quota-Governed)</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">Trigger Cadence</span>
+                  <select
+                    value={agentTriggerMode}
+                    onChange={(e) => setAgentTriggerMode(e.target.value as ControlPlaneTriggerMode)}
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  >
+                    <option value="every_tick">Every Heartbeat</option>
+                    <option value="interval">Interval (Minutes)</option>
+                    <option value="on_failure">On Failure Anomaly</option>
+                    <option value="manual">Manual Only</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-[10px] text-slate-400">Autonomy Guardrail</span>
+                  <select
+                    value={agentAutonomy}
+                    onChange={(e) => setAgentAutonomy(e.target.value as ControlPlaneAutonomyLevel)}
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                  >
+                    <option value="propose_upgrade">Propose Upgrade (Human Gate)</option>
+                    <option value="observe">Observe &amp; Log Only</option>
+                    <option value="run_goal">Auto-Run Worktree Goal</option>
+                  </select>
+                </label>
               </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {agentTriggerMode === "interval" && (
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-400">Interval (minutes)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10080}
+                      value={agentIntervalMins}
+                      onChange={(e) => setAgentIntervalMins(Number(e.target.value) || 60)}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
+                )}
+                {agentExecMode !== "deterministic" && (
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-slate-400">LLM Brain Preference</span>
+                    <select
+                      value={agentBrainPref}
+                      onChange={(e) =>
+                        setAgentBrainPref(e.target.value as "deterministic" | "local-first" | "auto")
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    >
+                      <option value="local-first">Local-First LLM (Ollama)</option>
+                      <option value="auto">Auto (Quota Governed)</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              {/* Built-in Deterministic Probes Picker */}
+              {(catalog?.probes || []).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Built-in Deterministic Probes ($0 tokens)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(catalog?.probes || []).map((p) => {
+                      const active = selectedProbes.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => toggleInList(selectedProbes, p.id, setSelectedProbes)}
+                          className={`rounded-md border px-2 py-1 text-[11px] transition ${
+                            active
+                              ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-200"
+                              : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                          }`}
+                          title={p.description}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Bind Library Skills / Subagents / CLI Engines */}
+              {(catalog?.library_assets || []).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Bind Library Skills / Subagents / CLI Engines (optional)
+                  </div>
+                  <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+                    {(catalog?.library_assets || []).slice(0, 24).map((la) => {
+                      const active = selectedBoundAssets.includes(la.id);
+                      return (
+                        <button
+                          key={la.id}
+                          type="button"
+                          onClick={() => toggleInList(selectedBoundAssets, la.id, setSelectedBoundAssets)}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] transition ${
+                            active
+                              ? "border-sky-500/50 bg-sky-500/20 text-sky-200"
+                              : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                          }`}
+                          title={la.description}
+                        >
+                          {la.name} <span className="text-slate-500">({la.kind})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Target Repo Scope */}
+              {(catalog?.repos || []).length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Target Repo Scope (empty = all tracked repos)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(catalog?.repos || []).map((r) => {
+                      const active = selectedTargetRepos.includes(r.id);
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => toggleInList(selectedTargetRepos, r.id, setSelectedTargetRepos)}
+                          className={`rounded-md border px-2 py-0.5 text-[10px] transition ${
+                            active
+                              ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
+                              : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {r.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <input
+                value={agentExtraCaps}
+                onChange={(e) => setAgentExtraCaps(e.target.value)}
+                placeholder="Additional custom capabilities (comma-separated, optional)"
+                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-white"
+              />
+
               <div className="flex justify-end gap-2">
                 <button
-                  onClick={() => setShowAgentForm(false)}
+                  onClick={() => {
+                    resetAgentForm();
+                    setShowAgentForm(false);
+                  }}
                   className="rounded px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
                 >
                   Cancel
                 </button>
                 <button
-                  onClick={() => void handleSpawnAgent()}
+                  onClick={() => void handleSaveAgent()}
                   disabled={busy || !agentName.trim()}
                   className="rounded bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
                 >
-                  Register Agent
+                  {editingAgentId ? "Save Agent" : "Register Agent"}
                 </button>
               </div>
             </div>
           )}
 
           <div className="space-y-2.5">
-            {(data?.agents || []).map((a) => (
-              <div
-                key={a.id}
-                className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-white">{a.name}</span>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                        {a.role}
-                      </span>
-                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-sky-300">
-                        {a.brain_preference}
-                      </span>
+            {(data?.agents || []).map((a) => {
+              const execMeta = EXEC_MODE_META[a.execution_mode || "deterministic"] || EXEC_MODE_META.deterministic;
+              const assetLookup = new Map((catalog?.library_assets || []).map((x) => [x.id, x.name]));
+              return (
+                <div
+                  key={a.id}
+                  className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-white">{a.name}</span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${execMeta.cls}`}
+                        >
+                          {execMeta.label}
+                        </span>
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                          {a.role}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400">{a.description}</p>
                     </div>
-                    <p className="mt-1 text-[11px] text-slate-400">{a.description}</p>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        onClick={() => void handleRunAgentNow(a)}
+                        disabled={busy || !a.enabled}
+                        className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                        title="Execute this agent immediately"
+                      >
+                        <Play className="h-2.5 w-2.5" />
+                        Run Now
+                      </button>
+                      <button
+                        onClick={() => startEditAgent(a)}
+                        disabled={busy}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title="Edit agent capabilities & schedule"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          void api.updateControlPlaneAgent(a.id, { enabled: !a.enabled }).then(load)
+                        }
+                        className={`rounded px-2 py-0.5 text-[10px] font-medium ${
+                          a.enabled
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-slate-800 text-slate-500"
+                        }`}
+                      >
+                        {a.enabled ? "Enabled" : "Disabled"}
+                      </button>
+                      {!a.is_builtin && (
+                        <button
+                          onClick={() => void handleDeleteAgent(a)}
+                          disabled={busy}
+                          className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-300"
+                          title="Delete custom specialist agent"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    onClick={() =>
-                      void api.updateControlPlaneAgent(a.id, { enabled: !a.enabled }).then(load)
-                    }
-                    className={`rounded px-2 py-0.5 text-[10px] font-medium ${
-                      a.enabled
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : "bg-slate-800 text-slate-500"
-                    }`}
-                  >
-                    {a.enabled ? "Enabled" : "Disabled"}
-                  </button>
+
+                  {/* Capabilities & Bound Library Assets Chips */}
+                  {(a.capabilities.length > 0 || (a.bound_asset_ids || []).length > 0) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] text-slate-500">Capabilities:</span>
+                      {a.capabilities.map((cap) => (
+                        <span
+                          key={cap}
+                          className="rounded border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                        >
+                          {cap}
+                        </span>
+                      ))}
+                      {(a.bound_asset_ids || []).map((aid) => (
+                        <span
+                          key={aid}
+                          className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-200"
+                        >
+                          Skill/Tool: {assetLookup.get(aid) || aid}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      {formatTrigger(a.trigger_mode || "every_tick", a.interval_minutes || 60)} ·{" "}
+                      {AUTONOMY_LABEL[a.autonomy_level || "propose_upgrade"]}
+                      {(a.target_repo_ids || []).length > 0
+                        ? ` · ${a.target_repo_ids.length} repo(s)`
+                        : " · All repos"}
+                    </span>
+                    {a.last_summary && (
+                      <span className="truncate text-slate-300" title={a.last_summary}>
+                        Runs: {a.run_count} · {a.last_summary}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                {a.last_summary && (
-                  <div className="text-[11px] text-slate-500">
-                    Runs: {a.run_count} · <span className="text-slate-300">{a.last_summary}</span>
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

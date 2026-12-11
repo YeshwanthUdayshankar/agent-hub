@@ -1228,6 +1228,9 @@ ControlPlaneGoalCategory = Literal["quota_governance", "app_upgrade", "reliabili
 ControlPlaneGoalStatus = Literal["active", "paused", "completed"]
 ControlPlaneAgentRole = Literal["conductor", "llm_governor", "app_upgrader", "reliability", "custom"]
 ControlPlaneAgentStatus = Literal["idle", "running", "throttled", "error"]
+ControlPlaneExecutionMode = Literal["deterministic", "hybrid", "llm"]
+ControlPlaneTriggerMode = Literal["every_tick", "interval", "on_failure", "manual"]
+ControlPlaneAutonomyLevel = Literal["observe", "propose_upgrade", "run_goal"]
 ControlPlaneQuotaState = Literal["healthy", "soft_reroute", "hard_reserved", "cooldown", "unlimited"]
 ControlPlaneActionKind = Literal[
     "heartbeat",
@@ -1289,8 +1292,15 @@ class ControlPlaneAgentRecord(BaseModel):
     description: str = ""
     enabled: bool = True
     status: ControlPlaneAgentStatus = "idle"
+    execution_mode: ControlPlaneExecutionMode = "deterministic"
     brain_preference: Literal["deterministic", "local-first", "auto"] = "deterministic"
+    trigger_mode: ControlPlaneTriggerMode = "every_tick"
+    interval_minutes: int = Field(default=60, ge=1, le=10080)
+    autonomy_level: ControlPlaneAutonomyLevel = "propose_upgrade"
     capabilities: list[str] = Field(default_factory=list)
+    bound_asset_ids: list[str] = Field(default_factory=list)
+    target_repo_ids: list[str] = Field(default_factory=list)
+    is_builtin: bool = False
     last_run_at: str | None = None
     last_summary: str = ""
     run_count: int = 0
@@ -1370,16 +1380,28 @@ class ControlPlaneAgentCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     role: ControlPlaneAgentRole = "custom"
     description: str = Field(default="", max_length=2000)
+    execution_mode: ControlPlaneExecutionMode = "hybrid"
     brain_preference: Literal["deterministic", "local-first", "auto"] = "local-first"
+    trigger_mode: ControlPlaneTriggerMode = "interval"
+    interval_minutes: int = Field(default=60, ge=1, le=10080)
+    autonomy_level: ControlPlaneAutonomyLevel = "propose_upgrade"
     capabilities: list[str] = Field(default_factory=list)
+    bound_asset_ids: list[str] = Field(default_factory=list)
+    target_repo_ids: list[str] = Field(default_factory=list)
 
 
 class ControlPlaneAgentUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=120)
     description: str | None = Field(default=None, max_length=2000)
     enabled: bool | None = None
+    execution_mode: ControlPlaneExecutionMode | None = None
     brain_preference: Literal["deterministic", "local-first", "auto"] | None = None
+    trigger_mode: ControlPlaneTriggerMode | None = None
+    interval_minutes: int | None = Field(default=None, ge=1, le=10080)
+    autonomy_level: ControlPlaneAutonomyLevel | None = None
     capabilities: list[str] | None = None
+    bound_asset_ids: list[str] | None = None
+    target_repo_ids: list[str] | None = None
 
 
 class ControlPlaneQuotaPolicyUpdateRequest(BaseModel):

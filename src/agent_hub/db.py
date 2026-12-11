@@ -627,8 +627,15 @@ CREATE TABLE IF NOT EXISTS control_plane_agents (
   description TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'idle',
+  execution_mode TEXT NOT NULL DEFAULT 'deterministic',
   brain_preference TEXT NOT NULL DEFAULT 'deterministic',
+  trigger_mode TEXT NOT NULL DEFAULT 'every_tick',
+  interval_minutes INTEGER NOT NULL DEFAULT 60,
+  autonomy_level TEXT NOT NULL DEFAULT 'propose_upgrade',
   capabilities_json TEXT NOT NULL DEFAULT '[]',
+  bound_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+  target_repo_ids_json TEXT NOT NULL DEFAULT '[]',
+  is_builtin INTEGER NOT NULL DEFAULT 0,
   last_run_at TEXT,
   last_summary TEXT NOT NULL DEFAULT '',
   run_count INTEGER NOT NULL DEFAULT 0,
@@ -771,6 +778,19 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
         8,
         "control_plane_orchestrator_quotas_and_upgrades",
         [],
+    ),
+    (
+        9,
+        "control_plane_agent_execution_contract",
+        [
+            ("control_plane_agents", "execution_mode", "TEXT NOT NULL DEFAULT 'deterministic'"),
+            ("control_plane_agents", "trigger_mode", "TEXT NOT NULL DEFAULT 'every_tick'"),
+            ("control_plane_agents", "interval_minutes", "INTEGER NOT NULL DEFAULT 60"),
+            ("control_plane_agents", "autonomy_level", "TEXT NOT NULL DEFAULT 'propose_upgrade'"),
+            ("control_plane_agents", "bound_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("control_plane_agents", "target_repo_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("control_plane_agents", "is_builtin", "INTEGER NOT NULL DEFAULT 0"),
+        ],
     ),
 ]
 
@@ -3847,12 +3867,18 @@ class HubDatabase:
             return (cur.rowcount or 0) > 0
 
     def _row_to_cp_agent(self, r: aiosqlite.Row) -> ControlPlaneAgentRecord:
-        try:
-            caps = json.loads(r["capabilities_json"] or "[]")
-            if not isinstance(caps, list):
-                caps = []
-        except Exception:
-            caps = []
+        def _load_list(col: str) -> list[str]:
+            try:
+                val = json.loads(r[col] or "[]")
+                return [str(x) for x in val] if isinstance(val, list) else []
+            except Exception:
+                return []
+
+        keys = set(r.keys())
+        brain_pref = r["brain_preference"] or "deterministic"
+        raw_exec = r["execution_mode"] if "execution_mode" in keys and r["execution_mode"] else (
+            "deterministic" if brain_pref == "deterministic" else "hybrid"
+        )
         return ControlPlaneAgentRecord(
             id=r["id"],
             name=r["name"],
@@ -3860,8 +3886,15 @@ class HubDatabase:
             description=r["description"] or "",
             enabled=bool(r["enabled"]),
             status=r["status"],
-            brain_preference=r["brain_preference"],
-            capabilities=[str(c) for c in caps],
+            execution_mode=raw_exec,
+            brain_preference=brain_pref,
+            trigger_mode=r["trigger_mode"] if "trigger_mode" in keys and r["trigger_mode"] else "every_tick",
+            interval_minutes=int(r["interval_minutes"]) if "interval_minutes" in keys and r["interval_minutes"] else 60,
+            autonomy_level=r["autonomy_level"] if "autonomy_level" in keys and r["autonomy_level"] else "propose_upgrade",
+            capabilities=_load_list("capabilities_json"),
+            bound_asset_ids=_load_list("bound_asset_ids_json") if "bound_asset_ids_json" in keys else [],
+            target_repo_ids=_load_list("target_repo_ids_json") if "target_repo_ids_json" in keys else [],
+            is_builtin=bool(r["is_builtin"]) if "is_builtin" in keys else (r["role"] in ("conductor", "llm_governor", "app_upgrader", "reliability")),
             last_run_at=r["last_run_at"],
             last_summary=r["last_summary"] or "",
             run_count=int(r["run_count"]),
@@ -3874,17 +3907,26 @@ class HubDatabase:
             await self.conn.execute(
                 """
                 INSERT INTO control_plane_agents (
-                  id, name, role, description, enabled, status, brain_preference,
-                  capabilities_json, last_run_at, last_summary, run_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  id, name, role, description, enabled, status, execution_mode, brain_preference,
+                  trigger_mode, interval_minutes, autonomy_level, capabilities_json,
+                  bound_asset_ids_json, target_repo_ids_json, is_builtin,
+                  last_run_at, last_summary, run_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   name=excluded.name,
                   role=excluded.role,
                   description=excluded.description,
                   enabled=excluded.enabled,
                   status=excluded.status,
+                  execution_mode=excluded.execution_mode,
                   brain_preference=excluded.brain_preference,
+                  trigger_mode=excluded.trigger_mode,
+                  interval_minutes=excluded.interval_minutes,
+                  autonomy_level=excluded.autonomy_level,
                   capabilities_json=excluded.capabilities_json,
+                  bound_asset_ids_json=excluded.bound_asset_ids_json,
+                  target_repo_ids_json=excluded.target_repo_ids_json,
+                  is_builtin=excluded.is_builtin,
                   last_run_at=excluded.last_run_at,
                   last_summary=excluded.last_summary,
                   run_count=excluded.run_count,
@@ -3897,8 +3939,15 @@ class HubDatabase:
                     agent.description,
                     int(agent.enabled),
                     agent.status,
+                    agent.execution_mode,
                     agent.brain_preference,
+                    agent.trigger_mode,
+                    int(agent.interval_minutes),
+                    agent.autonomy_level,
                     json.dumps(agent.capabilities),
+                    json.dumps(agent.bound_asset_ids),
+                    json.dumps(agent.target_repo_ids),
+                    int(agent.is_builtin),
                     agent.last_run_at,
                     agent.last_summary,
                     int(agent.run_count),
@@ -3928,6 +3977,12 @@ class HubDatabase:
         cur = await self.conn.execute("SELECT * FROM control_plane_agents WHERE id = ?", (agent_id,))
         r = await cur.fetchone()
         return self._row_to_cp_agent(r) if r else None
+
+    async def delete_control_plane_agent(self, agent_id: str) -> bool:
+        async with self._write_lock:
+            cur = await self.conn.execute("DELETE FROM control_plane_agents WHERE id = ?", (agent_id,))
+            await self.conn.commit()
+            return (cur.rowcount or 0) > 0
 
     def _row_to_cp_quota(self, r: aiosqlite.Row) -> ControlPlaneQuotaPolicyRecord:
         return ControlPlaneQuotaPolicyRecord(

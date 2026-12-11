@@ -22,6 +22,11 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.control_plane.llm_governor import LLMGovernor
+from agent_hub.control_plane.probes import (
+    BUILTIN_PROBES,
+    SPECIALIST_BLUEPRINTS,
+    execute_deterministic_probes,
+)
 from agent_hub.db import HubDatabase
 from agent_hub.models import (
     ControlPlaneActionRecord,
@@ -61,8 +66,13 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
             "Always-on supervisor agent that evaluates Core Goals, delegates to specialist agents, "
             "prevents quota exhaustion, and decides when to spawn new agents or propose app upgrades."
         ),
+        "execution_mode": "hybrid",
         "brain_preference": "local-first",
+        "trigger_mode": "every_tick",
+        "interval_minutes": 1,
+        "autonomy_level": "propose_upgrade",
         "capabilities": ["orchestrate", "delegate", "spawn_agents", "propose_upgrades"],
+        "is_builtin": True,
     },
     {
         "id": "agent_llm_governor",
@@ -72,8 +82,13 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
             "Continuously monitors configured LLM quotas (live agy usage windows, API rate limits, "
             "5h/24h token & USD spend), soft-rerouting at 25% remaining and hard-reserving at 15%."
         ),
+        "execution_mode": "deterministic",
         "brain_preference": "deterministic",
+        "trigger_mode": "every_tick",
+        "interval_minutes": 1,
+        "autonomy_level": "observe",
         "capabilities": ["quota_probe", "soft_reroute", "hard_reserve", "failover"],
+        "is_builtin": True,
     },
     {
         "id": "agent_app_upgrader",
@@ -83,8 +98,13 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
             "Implements approved/proposed Agent Hub upgrades in isolated worktree branches, runs "
             "./scripts/verify_all.sh, and submits verified proposals to Human Attention Inbox."
         ),
+        "execution_mode": "llm",
         "brain_preference": "auto",
+        "trigger_mode": "on_failure",
+        "interval_minutes": 60,
+        "autonomy_level": "propose_upgrade",
         "capabilities": ["worktree_upgrade", "verify_all", "pr_proposal"],
+        "is_builtin": True,
     },
     {
         "id": "agent_reliability",
@@ -94,8 +114,13 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
             "Detects recurring run/goal failures, stale workspaces, and security incidents, "
             "recommending targeted upgrades or specialist agents to the Main Orchestrator."
         ),
+        "execution_mode": "deterministic",
         "brain_preference": "deterministic",
+        "trigger_mode": "every_tick",
+        "interval_minutes": 1,
+        "autonomy_level": "observe",
         "capabilities": ["failure_cluster_scan", "health_check", "anomaly_detection"],
+        "is_builtin": True,
     },
 ]
 
@@ -165,9 +190,21 @@ class ControlPlaneConductor:
         now = _utc_now()
         await self.db.get_control_plane_state()
 
-        existing_agents = {a.id for a in await self.db.list_control_plane_agents()}
+        existing_agents = {a.id: a for a in await self.db.list_control_plane_agents()}
         for spec in CORE_AGENTS_SEED:
-            if spec["id"] in existing_agents:
+            prev = existing_agents.get(spec["id"])
+            if prev is not None:
+                # Backfill new v9 contract fields on existing seeded built-in agents
+                if not prev.is_builtin or (prev.execution_mode != spec["execution_mode"] and prev.role == spec["role"]):
+                    prev.is_builtin = True
+                    prev.execution_mode = spec["execution_mode"]
+                    prev.trigger_mode = spec["trigger_mode"]
+                    prev.interval_minutes = spec["interval_minutes"]
+                    prev.autonomy_level = spec["autonomy_level"]
+                    if not prev.capabilities:
+                        prev.capabilities = list(spec["capabilities"])
+                    prev.updated_at = now
+                    await self.db.upsert_control_plane_agent(prev)
                 continue
             await self.db.upsert_control_plane_agent(
                 ControlPlaneAgentRecord(
@@ -177,8 +214,13 @@ class ControlPlaneConductor:
                     description=spec["description"],
                     enabled=True,
                     status="idle",
+                    execution_mode=spec["execution_mode"],
                     brain_preference=spec["brain_preference"],
+                    trigger_mode=spec["trigger_mode"],
+                    interval_minutes=spec["interval_minutes"],
+                    autonomy_level=spec["autonomy_level"],
                     capabilities=list(spec["capabilities"]),
+                    is_builtin=True,
                     created_at=now,
                     updated_at=now,
                 )
@@ -381,6 +423,34 @@ class ControlPlaneConductor:
 
             # 3. Refresh any running App Upgrade campaigns
             await self._sync_pending_upgrade_campaigns()
+
+            # 3b. Run due custom specialist agents according to their trigger_mode
+            all_agents = await self.db.list_control_plane_agents()
+            now_dt = datetime.now(UTC)
+            for custom_ag in all_agents:
+                if custom_ag.is_builtin or not custom_ag.enabled:
+                    continue
+                is_due = False
+                if custom_ag.trigger_mode == "every_tick":
+                    is_due = True
+                elif custom_ag.trigger_mode == "on_failure" and anomalies:
+                    is_due = True
+                elif custom_ag.trigger_mode == "interval":
+                    if not custom_ag.last_run_at:
+                        is_due = True
+                    else:
+                        try:
+                            last_dt = datetime.fromisoformat(custom_ag.last_run_at)
+                            if (now_dt - last_dt) >= timedelta(minutes=max(1, custom_ag.interval_minutes)):
+                                is_due = True
+                        except Exception:
+                            is_due = True
+                if is_due:
+                    try:
+                        run_res = await self._execute_specialist_agent(custom_ag, reason="scheduled_heartbeat")
+                        decisions.append(f"{custom_ag.name}: {run_res['summary']}")
+                    except Exception as exc:
+                        logger.debug("Custom specialist agent %s failed: %s", custom_ag.id, exc)
 
             # 4. Evaluate active Core Goals in priority order
             goals = await self.db.list_control_plane_goals()
@@ -626,6 +696,8 @@ class ControlPlaneConductor:
     ) -> ControlPlaneAgentRecord:
         await self.bootstrap()
         now = _utc_now()
+        exec_mode = req.execution_mode
+        brain_pref = "deterministic" if exec_mode == "deterministic" else req.brain_preference
         rec = ControlPlaneAgentRecord(
             id=f"agent_{_slugify(req.name).replace('-', '_')}_{uuid.uuid4().hex[:4]}",
             name=req.name.strip(),
@@ -633,8 +705,15 @@ class ControlPlaneConductor:
             description=req.description.strip(),
             enabled=True,
             status="idle",
-            brain_preference=req.brain_preference,
-            capabilities=[c.strip() for c in req.capabilities if c.strip()],
+            execution_mode=exec_mode,
+            brain_preference=brain_pref,  # type: ignore[arg-type]
+            trigger_mode=req.trigger_mode,
+            interval_minutes=int(req.interval_minutes),
+            autonomy_level=req.autonomy_level,
+            capabilities=list(dict.fromkeys(c.strip() for c in req.capabilities if c.strip())),
+            bound_asset_ids=list(dict.fromkeys(a.strip() for a in req.bound_asset_ids if a.strip())),
+            target_repo_ids=list(dict.fromkeys(r.strip() for r in req.target_repo_ids if r.strip())),
+            is_builtin=False,
             created_at=now,
             updated_at=now,
         )
@@ -646,7 +725,10 @@ class ControlPlaneConductor:
                 action_kind="agent_spawn",
                 severity="info",
                 title=f"Spawned specialist agent: {rec.name}",
-                detail=f"Role: {rec.role} · Brain preference: {rec.brain_preference} · {rec.description[:300]}",
+                detail=(
+                    f"Mode: {rec.execution_mode} · Trigger: {rec.trigger_mode} · "
+                    f"Autonomy: {rec.autonomy_level} · Capabilities: {', '.join(rec.capabilities) or 'custom'}"
+                )[:400],
                 status="completed",
                 metadata={"spawned_agent_id": rec.id},
                 created_at=now,
@@ -667,12 +749,201 @@ class ControlPlaneConductor:
             cur.description = req.description.strip()
         if "enabled" in fs and req.enabled is not None:
             cur.enabled = req.enabled
+        if "execution_mode" in fs and req.execution_mode is not None:
+            cur.execution_mode = req.execution_mode
+            if cur.execution_mode == "deterministic":
+                cur.brain_preference = "deterministic"
         if "brain_preference" in fs and req.brain_preference is not None:
             cur.brain_preference = req.brain_preference
+        if "trigger_mode" in fs and req.trigger_mode is not None:
+            cur.trigger_mode = req.trigger_mode
+        if "interval_minutes" in fs and req.interval_minutes is not None:
+            cur.interval_minutes = int(req.interval_minutes)
+        if "autonomy_level" in fs and req.autonomy_level is not None:
+            cur.autonomy_level = req.autonomy_level
         if "capabilities" in fs and req.capabilities is not None:
-            cur.capabilities = [c.strip() for c in req.capabilities if c.strip()]
+            cur.capabilities = list(dict.fromkeys(c.strip() for c in req.capabilities if c.strip()))
+        if "bound_asset_ids" in fs and req.bound_asset_ids is not None:
+            cur.bound_asset_ids = list(dict.fromkeys(a.strip() for a in req.bound_asset_ids if a.strip()))
+        if "target_repo_ids" in fs and req.target_repo_ids is not None:
+            cur.target_repo_ids = list(dict.fromkeys(r.strip() for r in req.target_repo_ids if r.strip()))
         cur.updated_at = _utc_now()
         return await self.db.upsert_control_plane_agent(cur)
+
+    async def delete_agent(self, agent_id: str) -> bool:
+        cur = await self.db.get_control_plane_agent(agent_id)
+        if cur is None:
+            return False
+        if cur.is_builtin:
+            raise ValueError("Built-in Control Plane agents cannot be deleted; disable them instead.")
+        return await self.db.delete_control_plane_agent(agent_id)
+
+    async def _execute_specialist_agent(
+        self,
+        agent: ControlPlaneAgentRecord,
+        *,
+        reason: str = "manual",
+    ) -> dict[str, Any]:
+        """Run a custom specialist agent using its configured deterministic probes,
+        bound Library assets, autonomy level, and LLM Quota Governor guardrails."""
+        now = _utc_now()
+        probe_res = await execute_deterministic_probes(
+            config=self.config,
+            db=self.db,
+            capabilities=agent.capabilities,
+            target_repo_ids=agent.target_repo_ids or None,
+        )
+        findings: list[dict[str, Any]] = list(probe_res["findings"])
+        summary: str = str(probe_res["summary"])
+        severity: str = str(probe_res["highest_severity"])
+        created_action: ControlPlaneActionRecord | None = None
+
+        # Act on findings according to agent.autonomy_level (safe default: propose_upgrade)
+        if findings and agent.autonomy_level in ("propose_upgrade", "run_goal"):
+            sig = f"{agent.id}:{findings[0]['probe']}:{findings[0]['title']}"
+            recent_props = await self.db.list_control_plane_actions(
+                limit=50, action_kind="upgrade_proposal"
+            )
+            already = any(
+                (a.metadata or {}).get("anomaly_signature") == sig
+                and a.status in ("pending_approval", "running", "approved", "rejected")
+                for a in recent_props
+            )
+            if not already:
+                detail_lines = [
+                    f"Specialist agent '{agent.name}' ({agent.execution_mode}) detected {len(findings)} finding(s):"
+                ]
+                for f in findings:
+                    detail_lines.append(f"- [{f['severity']}] {f['title']}: {f['detail']}")
+                if agent.bound_asset_ids:
+                    detail_lines.append(f"Bound Library assets: {', '.join(agent.bound_asset_ids)}")
+
+                launch_now = agent.autonomy_level == "run_goal" and agent.execution_mode != "deterministic"
+                created_action = await self.propose_app_upgrade(
+                    ControlPlaneUpgradeRequest(
+                        title=f"[{agent.name}] {findings[0]['title']}"[:180],
+                        objective="\n".join(detail_lines),
+                        target_repo_id=agent.target_repo_ids[0] if agent.target_repo_ids else None,
+                        launch_campaign=launch_now,
+                    ),
+                    triggered_by=agent.id,
+                    extra_metadata={"anomaly_signature": sig, "probes_run": probe_res["probes_run"]},
+                )
+                summary = f"{summary} · Queued proposal ({created_action.status})."
+
+        if created_action is None and (reason == "manual" or findings):
+            created_action = await self.db.insert_control_plane_action(
+                ControlPlaneActionRecord(
+                    id=f"cpa_{uuid.uuid4().hex[:10]}",
+                    agent_id=agent.id,
+                    action_kind="health_check",
+                    severity=severity,  # type: ignore[arg-type]
+                    title=f"{agent.name} ({reason}): {'findings detected' if findings else 'clean'}",
+                    detail=summary,
+                    status="completed",
+                    metadata={
+                        "execution_mode": agent.execution_mode,
+                        "probes_run": probe_res["probes_run"],
+                        "findings_count": len(findings),
+                        "bound_asset_ids": list(agent.bound_asset_ids),
+                    },
+                    created_at=now,
+                )
+            )
+
+        await self._touch_agent(agent.id, status="idle", summary=summary)
+        return {
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "execution_mode": agent.execution_mode,
+            "probes_run": probe_res["probes_run"],
+            "findings": findings,
+            "summary": summary,
+            "action": created_action.model_dump() if created_action else None,
+        }
+
+    async def run_agent(self, agent_id: str, *, reason: str = "manual") -> dict[str, Any] | None:
+        """Execute any built-in or custom Control Plane agent immediately (`Run Now`)."""
+        await self.bootstrap()
+        ag = await self.db.get_control_plane_agent(agent_id)
+        if ag is None:
+            return None
+        if ag.role == "conductor":
+            tick = await self.run_tick(reason="manual", probe_live_clis=True, force_live_probe=True)
+            return {
+                "agent_id": ag.id,
+                "agent_name": ag.name,
+                "execution_mode": ag.execution_mode,
+                "summary": tick["state"]["last_decision_summary"],
+                "decisions": tick["decisions"],
+            }
+        if ag.role == "llm_governor":
+            quotas = await self.governor.refresh_quotas(probe_live_clis=True, force_live_probe=True)
+            healthy = sum(1 for q in quotas if q.state in ("healthy", "unlimited"))
+            summary = f"Refreshed {len(quotas)} LLM brain(s): {healthy} healthy/unlimited."
+            await self._touch_agent(ag.id, status="idle", summary=summary)
+            return {
+                "agent_id": ag.id,
+                "agent_name": ag.name,
+                "execution_mode": ag.execution_mode,
+                "summary": summary,
+                "quotas": [q.model_dump() for q in quotas],
+            }
+        if ag.role == "reliability":
+            anomalies = await self._detect_recurring_failures()
+            summary = f"Scanned 24h runs: {len(anomalies)} recurring failure cluster(s) detected."
+            await self._touch_agent(ag.id, status="idle", summary=summary)
+            return {
+                "agent_id": ag.id,
+                "agent_name": ag.name,
+                "execution_mode": ag.execution_mode,
+                "summary": summary,
+                "anomalies": anomalies,
+            }
+        if ag.role == "app_upgrader":
+            await self._sync_pending_upgrade_campaigns()
+            pending = await self.db.list_control_plane_actions(
+                limit=15, action_kind="upgrade_proposal", status="pending_approval"
+            )
+            summary = f"Synced upgrade campaigns: {len(pending)} proposal(s) awaiting human approval."
+            await self._touch_agent(ag.id, status="idle", summary=summary)
+            return {
+                "agent_id": ag.id,
+                "agent_name": ag.name,
+                "execution_mode": ag.execution_mode,
+                "summary": summary,
+                "pending_count": len(pending),
+            }
+        return await self._execute_specialist_agent(ag, reason=reason)
+
+    async def get_catalog(self) -> dict[str, Any]:
+        """Return 1-click Specialist Blueprints, built-in deterministic probes, Library assets,
+        and tracked repos for the Spawn/Edit Agent builder."""
+        assets = await self.db.list_assets()
+        repos = await self.db.list_repos()
+        seen_names: set[tuple[str, str]] = set()
+        library_assets: list[dict[str, Any]] = []
+        for a in assets:
+            if a.kind not in ("skill", "subagent", "cli-engine"):
+                continue
+            key = (a.kind, a.name)
+            if key in seen_names:
+                continue
+            seen_names.add(key)
+            library_assets.append(
+                {
+                    "id": a.id,
+                    "name": a.name,
+                    "kind": a.kind,
+                    "description": (a.description or "")[:140],
+                }
+            )
+        return {
+            "blueprints": SPECIALIST_BLUEPRINTS,
+            "probes": BUILTIN_PROBES,
+            "library_assets": library_assets[:80],
+            "repos": [{"id": r.id, "name": r.name} for r in repos],
+        }
 
     async def _find_self_repo_id(self) -> str | None:
         """Locate the tracked `agent-hub` repository in the workspace if registered."""

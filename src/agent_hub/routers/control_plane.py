@@ -138,6 +138,11 @@ async def delete_control_plane_goal(request: Request, goal_id: str) -> dict[str,
     return {"deleted": deleted, "id": goal_id}
 
 
+@router.get("/api/control-plane/catalog")
+async def get_control_plane_catalog(request: Request) -> dict[str, Any]:
+    return await _cp(request).get_catalog()
+
+
 @router.get("/api/control-plane/agents", response_model=list[ControlPlaneAgentRecord])
 async def list_control_plane_agents(request: Request) -> list[ControlPlaneAgentRecord]:
     cp = _cp(request)
@@ -160,6 +165,25 @@ async def update_control_plane_agent(
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Control Plane agent not found: {agent_id}")
     return updated
+
+
+@router.post("/api/control-plane/agents/{agent_id}/run")
+async def run_control_plane_agent(request: Request, agent_id: str) -> dict[str, Any]:
+    res = await _cp(request).run_agent(agent_id, reason="manual")
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"Control Plane agent not found: {agent_id}")
+    return res
+
+
+@router.delete("/api/control-plane/agents/{agent_id}")
+async def delete_control_plane_agent(request: Request, agent_id: str) -> dict[str, Any]:
+    try:
+        deleted = await _cp(request).delete_agent(agent_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Control Plane agent not found: {agent_id}")
+    return {"deleted": True, "id": agent_id}
 
 
 @router.post("/api/control-plane/upgrades", response_model=ControlPlaneActionRecord)

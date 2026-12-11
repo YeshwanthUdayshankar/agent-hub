@@ -1252,12 +1252,20 @@ export const api = {
     request<{ deleted: boolean; id: string }>(`/api/control-plane/goals/${goalId}`, {
       method: "DELETE",
     }),
+  controlPlaneCatalog: () =>
+    request<import("./types").ControlPlaneCatalogResponse>("/api/control-plane/catalog"),
   spawnControlPlaneAgent: (payload: {
     name: string;
     role?: import("./types").ControlPlaneAgentRole;
     description?: string;
+    execution_mode?: import("./types").ControlPlaneExecutionMode;
     brain_preference?: "deterministic" | "local-first" | "auto";
+    trigger_mode?: import("./types").ControlPlaneTriggerMode;
+    interval_minutes?: number;
+    autonomy_level?: import("./types").ControlPlaneAutonomyLevel;
     capabilities?: string[];
+    bound_asset_ids?: string[];
+    target_repo_ids?: string[];
   }) =>
     request<import("./types").ControlPlaneAgentRecord>("/api/control-plane/agents", {
       method: "POST",
@@ -1266,14 +1274,36 @@ export const api = {
   updateControlPlaneAgent: (
     agentId: string,
     payload: {
+      name?: string;
       enabled?: boolean;
       description?: string;
+      execution_mode?: import("./types").ControlPlaneExecutionMode;
       brain_preference?: "deterministic" | "local-first" | "auto";
+      trigger_mode?: import("./types").ControlPlaneTriggerMode;
+      interval_minutes?: number;
+      autonomy_level?: import("./types").ControlPlaneAutonomyLevel;
+      capabilities?: string[];
+      bound_asset_ids?: string[];
+      target_repo_ids?: string[];
     }
   ) =>
     request<import("./types").ControlPlaneAgentRecord>(`/api/control-plane/agents/${agentId}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+  runControlPlaneAgent: (agentId: string) =>
+    request<{
+      agent_id: string;
+      agent_name: string;
+      execution_mode: string;
+      summary: string;
+      findings?: Record<string, unknown>[];
+    }>(`/api/control-plane/agents/${agentId}/run`, {
+      method: "POST",
+    }),
+  deleteControlPlaneAgent: (agentId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/control-plane/agents/${agentId}`, {
+      method: "DELETE",
     }),
   proposeControlPlaneUpgrade: (payload: {
     title: string;

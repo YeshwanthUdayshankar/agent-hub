@@ -330,3 +330,78 @@ async def test_approved_upgrade_proposal_is_not_recreated_on_subsequent_heartbea
             )
             assert res_again.status_code == 200 and res_again.json()["status"] == "approved"
 
+
+@pytest.mark.asyncio
+async def test_control_plane_catalog_blueprints_probes_and_custom_agent_execution(
+    tmp_path: Path,
+) -> None:
+    """Verify catalog blueprints/probes, explicit execution_mode & capabilities on built-in agents,
+    real deterministic probe execution via Run Now, and custom agent deletion protection."""
+    ws = tmp_path / "ws"
+    repo_no_readme = ws / "undocumented-app"
+    repo_no_readme.mkdir(parents=True)
+    (repo_no_readme / "pyproject.toml").write_text('[project]\nname = "undoc"\n', encoding="utf-8")
+
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            # 1. Catalog exposes blueprints, built-in probes, and tracked repos
+            cat = (await client.get("/api/control-plane/catalog")).json()
+            assert len(cat["blueprints"]) >= 4
+            probe_ids = {p["id"] for p in cat["probes"]}
+            assert {"quota_probe", "docs_drift_check", "git_hygiene_check", "sbom_inventory_check"}.issubset(probe_ids)
+
+            # 2. Built-in agents report explicit execution_mode, is_builtin, and capabilities
+            agents = (await client.get("/api/control-plane/agents")).json()
+            by_id = {a["id"]: a for a in agents}
+            assert by_id["agent_llm_governor"]["execution_mode"] == "deterministic"
+            assert by_id["agent_llm_governor"]["is_builtin"] is True
+            assert "quota_probe" in by_id["agent_llm_governor"]["capabilities"]
+            assert by_id["agent_conductor"]["execution_mode"] == "hybrid"
+            assert by_id["agent_app_upgrader"]["execution_mode"] == "llm"
+
+            # Built-in agent cannot be deleted
+            del_bi = await client.delete("/api/control-plane/agents/agent_llm_governor")
+            assert del_bi.status_code == 400
+
+            # 3. Spawn custom specialist wired to real deterministic probe (docs_drift_check)
+            spawn_res = await client.post(
+                "/api/control-plane/agents",
+                json={
+                    "name": "Docs Hygiene Auditor",
+                    "description": "Detects repos missing README.md.",
+                    "execution_mode": "deterministic",
+                    "trigger_mode": "manual",
+                    "autonomy_level": "propose_upgrade",
+                    "capabilities": ["docs_drift_check"],
+                },
+            )
+            assert spawn_res.status_code == 200, spawn_res.text
+            ag = spawn_res.json()
+            assert ag["execution_mode"] == "deterministic"
+            assert ag["brain_preference"] == "deterministic"
+            assert ag["capabilities"] == ["docs_drift_check"]
+            assert ag["is_builtin"] is False
+
+            # 4. Run Now executes docs_drift_check against repo_no_readme -> finds missing README.md -> drafts proposal
+            run_res = await client.post(f"/api/control-plane/agents/{ag['id']}/run")
+            assert run_res.status_code == 200, run_res.text
+            run_data = run_res.json()
+            assert "docs_drift_check" in run_data["probes_run"]
+            assert len(run_data["findings"]) == 1
+            assert "README.md" in run_data["findings"][0]["title"]
+            assert run_data["action"]["action_kind"] == "upgrade_proposal"
+
+            # 5. Custom agent can be deleted cleanly
+            del_custom = await client.delete(f"/api/control-plane/agents/{ag['id']}")
+            assert del_custom.status_code == 200 and del_custom.json()["deleted"] is True
+
+
