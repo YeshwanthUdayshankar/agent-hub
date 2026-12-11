@@ -287,6 +287,9 @@ CAPTURE_SCREENSHOTS_DIR=../docs/screenshots npm run test:ui
   - [12 — Live Sandbox Self-Test, Red-Team Gauntlet & Skill A/B Ablation](docs/journeys/12-sandbox-selftest-gauntlet-and-skill-ablation.md)
   - [13 — Event Router, Pass-Through PR Subscriptions & MCP Rug-Pull Guard](docs/journeys/13-event-router-pr-subscriptions-and-mcp-guard.md)
   - [14 — Learning Lab, Evolution Proposals & Shared Context Pack](docs/journeys/14-learning-lab-evolution-and-context-pack.md)
+  - [15 — Continuous Asset Tagging, CycloneDX SBOM & Threat Watchtower](docs/journeys/15-asset-tagging-sbom-and-threat-watchtower.md)
+  - [16 — GitHub Skill Search, Pinned Goal Playbooks & Hardened Goal Verifier](docs/journeys/16-github-skills-goal-playbooks-and-hardened-verifier.md)
+  - [17 — Always-On Control Plane, LLM Quota Governor & 4-Criterion Upgrade Gate](docs/journeys/17-always-on-control-plane-quota-governor-and-upgrade-gate.md)
 - **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** — Complete functional, non-functional, security, and API specification.
 - **[docs/MANIFEST_SPEC.md](docs/MANIFEST_SPEC.md)** — `agent-hub.yaml` schema and template variable reference.
 
