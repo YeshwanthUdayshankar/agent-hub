@@ -44,6 +44,7 @@ _KIND_SHORT_LABELS = {
     "run_input": ("reply needed", "replies needed"),
     "worktree_ready": ("ready diff", "ready diffs"),
     "learning_proposal": ("learning proposal", "learning proposals"),
+    "control_plane_upgrade": ("app upgrade", "app upgrades"),
 }
 
 
@@ -546,6 +547,40 @@ async def build_attention_inbox(
     except Exception:
         pass
 
+    # 7. Always-On Control Plane: Pending App Upgrade Proposals awaiting human review
+    try:
+        cp_upgrades = await db.list_control_plane_actions(
+            limit=15, action_kind="upgrade_proposal", status="pending_approval"
+        )
+        for up in cp_upgrades:
+            items.append(
+                _attach_grouping(
+                    {
+                        "id": f"cp_upgrade:{up.id}",
+                        "kind": "control_plane_upgrade",
+                        "priority": "high",
+                        "title": f"App Upgrade Proposal: {up.title}",
+                        "summary": (up.detail or "Isolated worktree upgrade proposal ready for human approval.")[:240],
+                        "created_at": up.created_at,
+                        "subject_type": "control_plane_action",
+                        "subject_id": up.id,
+                        "meta": {
+                            "action_id": up.id,
+                            "campaign_id": up.campaign_id,
+                            "worktree_branch": up.worktree_branch,
+                            "verification_status": up.verification_status,
+                        },
+                    },
+                    category="approvals",
+                    goal_id=up.campaign_id,
+                    goals_by_id=goals_by_id,
+                    repo_name=None,
+                    repos_by_id=repos_by_id,
+                )
+            )
+    except Exception:
+        pass
+
     # Filter out explicitly acknowledged historical incidents
     if acked_ids:
         items = [it for it in items if it["id"] not in acked_ids]
@@ -569,6 +604,7 @@ async def build_attention_inbox(
         "worktree_ready": 0,
         "router_ticket": 0,
         "learning_proposal": 0,
+        "control_plane_upgrade": 0,
     }
     grouped_buckets: dict[str, list[dict[str, Any]]] = {}
     for it in items:

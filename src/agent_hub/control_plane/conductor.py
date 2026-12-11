@@ -1,0 +1,802 @@
+"""Always-On Control Plane Conductor (Main Orchestrator Agent).
+
+Runs continuously inside the Agent Hub daemon:
+  1. Executes deterministic, $0-token telemetry probes on every heartbeat (LLM Quota Governor +
+     Health & Failure Sentinel) so the always-on loop never burns LLM quota while idle.
+  2. Evaluates expandable Core Goals in priority order.
+  3. Escalates to LLM reasoning ONLY when anomalies, new custom goals, or upgrade decisions
+     arise — and ONLY if the LLM Quota Governor admits a healthy/local brain above soft reserve.
+  4. Delegates App Upgrades to `agent_app_upgrader`, which launches an isolated-worktree Goal
+     Campaign requiring `./scripts/verify_all.sh` and gates final merge in Human Attention Inbox.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from agent_hub.config import HubConfig
+from agent_hub.control_plane.llm_governor import LLMGovernor
+from agent_hub.db import HubDatabase
+from agent_hub.models import (
+    ControlPlaneActionRecord,
+    ControlPlaneActionResolveRequest,
+    ControlPlaneAgentCreateRequest,
+    ControlPlaneAgentRecord,
+    ControlPlaneAgentUpdateRequest,
+    ControlPlaneConfigUpdateRequest,
+    ControlPlaneGoalCreateRequest,
+    ControlPlaneGoalRecord,
+    ControlPlaneGoalUpdateRequest,
+    ControlPlaneOverviewResponse,
+    ControlPlaneStateRecord,
+    ControlPlaneUpgradeRequest,
+    GoalCreateRequest,
+)
+from agent_hub.runner.goal_orchestrator import GoalOrchestrator
+
+logger = logging.getLogger(__name__)
+
+
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[:48] or f"goal-{uuid.uuid4().hex[:6]}"
+
+
+CORE_AGENTS_SEED: list[dict[str, Any]] = [
+    {
+        "id": "agent_conductor",
+        "name": "Main Control Plane Orchestrator",
+        "role": "conductor",
+        "description": (
+            "Always-on supervisor agent that evaluates Core Goals, delegates to specialist agents, "
+            "prevents quota exhaustion, and decides when to spawn new agents or propose app upgrades."
+        ),
+        "brain_preference": "local-first",
+        "capabilities": ["orchestrate", "delegate", "spawn_agents", "propose_upgrades"],
+    },
+    {
+        "id": "agent_llm_governor",
+        "name": "LLM Quota & Budget Governor",
+        "role": "llm_governor",
+        "description": (
+            "Continuously monitors configured LLM quotas (live agy usage windows, API rate limits, "
+            "5h/24h token & USD spend), soft-rerouting at 25% remaining and hard-reserving at 15%."
+        ),
+        "brain_preference": "deterministic",
+        "capabilities": ["quota_probe", "soft_reroute", "hard_reserve", "failover"],
+    },
+    {
+        "id": "agent_app_upgrader",
+        "name": "App Upgrade & Evolution Agent",
+        "role": "app_upgrader",
+        "description": (
+            "Implements approved/proposed Agent Hub upgrades in isolated worktree branches, runs "
+            "./scripts/verify_all.sh, and submits verified proposals to Human Attention Inbox."
+        ),
+        "brain_preference": "auto",
+        "capabilities": ["worktree_upgrade", "verify_all", "pr_proposal"],
+    },
+    {
+        "id": "agent_reliability",
+        "name": "Health & Failure Sentinel",
+        "role": "reliability",
+        "description": (
+            "Detects recurring run/goal failures, stale workspaces, and security incidents, "
+            "recommending targeted upgrades or specialist agents to the Main Orchestrator."
+        ),
+        "brain_preference": "deterministic",
+        "capabilities": ["failure_cluster_scan", "health_check", "anomaly_detection"],
+    },
+]
+
+CORE_GOALS_SEED: list[dict[str, Any]] = [
+    {
+        "id": "cpg_preserve_llm_quota",
+        "slug": "preserve-llm-quota",
+        "title": "Preserve LLM Quota Headroom & Prevent Exhaustion",
+        "description": (
+            "Continuously monitor every configured LLM provider and coding CLI. Soft-reroute to "
+            "healthier or local brains at 25% remaining and enforce a 15% hard reserve floor for background calls."
+        ),
+        "category": "quota_governance",
+        "priority": 10,
+        "assigned_agent_id": "agent_llm_governor",
+        "is_core": True,
+    },
+    {
+        "id": "cpg_maintain_reliability",
+        "slug": "maintain-reliability",
+        "title": "Detect Recurring Failures & Keep Workspaces Healthy",
+        "description": (
+            "Scan recent runs and goal campaigns for repeated failures or sandbox auth/network issues, "
+            "escalating actionable remediation proposals to the Main Orchestrator."
+        ),
+        "category": "reliability",
+        "priority": 20,
+        "assigned_agent_id": "agent_reliability",
+        "is_core": True,
+    },
+    {
+        "id": "cpg_evolve_agent_hub",
+        "slug": "evolve-agent-hub",
+        "title": "Continuously Propose & Verify Agent Hub Upgrades",
+        "description": (
+            "When recurring gaps or new core goals require app improvements, spin up an isolated "
+            "worktree upgrade branch, run ./scripts/verify_all.sh, and queue human review in Attention Inbox."
+        ),
+        "category": "app_upgrade",
+        "priority": 30,
+        "assigned_agent_id": "agent_app_upgrader",
+        "is_core": True,
+    },
+]
+
+
+class ControlPlaneConductor:
+    """Always-on Main Orchestrator that supervises specialist agents and Core Goals."""
+
+    def __init__(
+        self,
+        config: HubConfig,
+        db: HubDatabase,
+        goal_orchestrator: GoalOrchestrator,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.goal_orchestrator = goal_orchestrator
+        self.governor = LLMGovernor(config, db)
+        self._loop_task: asyncio.Task[None] | None = None
+        self._stop_ev = asyncio.Event()
+        self._wake_ev = asyncio.Event()
+        self._tick_lock = asyncio.Lock()
+
+    async def bootstrap(self) -> None:
+        """Idempotently seed default Control Plane state, specialist agents, and Core Goals."""
+        now = _utc_now()
+        await self.db.get_control_plane_state()
+
+        existing_agents = {a.id for a in await self.db.list_control_plane_agents()}
+        for spec in CORE_AGENTS_SEED:
+            if spec["id"] in existing_agents:
+                continue
+            await self.db.upsert_control_plane_agent(
+                ControlPlaneAgentRecord(
+                    id=spec["id"],
+                    name=spec["name"],
+                    role=spec["role"],
+                    description=spec["description"],
+                    enabled=True,
+                    status="idle",
+                    brain_preference=spec["brain_preference"],
+                    capabilities=list(spec["capabilities"]),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+        existing_goals = {g.slug for g in await self.db.list_control_plane_goals()}
+        for gspec in CORE_GOALS_SEED:
+            if gspec["slug"] in existing_goals:
+                continue
+            await self.db.upsert_control_plane_goal(
+                ControlPlaneGoalRecord(
+                    id=gspec["id"],
+                    slug=gspec["slug"],
+                    title=gspec["title"],
+                    description=gspec["description"],
+                    category=gspec["category"],
+                    priority=gspec["priority"],
+                    status="active",
+                    assigned_agent_id=gspec["assigned_agent_id"],
+                    is_core=bool(gspec["is_core"]),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+    async def start(self) -> None:
+        await self.bootstrap()
+        self._stop_ev.clear()
+        if self._loop_task is None or self._loop_task.done():
+            self._loop_task = asyncio.create_task(self._run_loop(), name="control-plane-conductor")
+
+    async def stop(self) -> None:
+        self._stop_ev.set()
+        self._wake_ev.set()
+        if self._loop_task is not None and not self._loop_task.done():
+            self._loop_task.cancel()
+            try:
+                await self._loop_task
+            except asyncio.CancelledError:
+                pass
+        self._loop_task = None
+
+    def wake(self) -> None:
+        self._wake_ev.set()
+
+    async def _run_loop(self) -> None:
+        # Initial fast probe shortly after boot so Control Plane UI has live quota data immediately
+        try:
+            await asyncio.sleep(1.5)
+            if not self._stop_ev.is_set():
+                await self.run_tick(reason="startup", probe_live_clis=True)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.debug("Control Plane startup tick failed: %s", exc)
+
+        while not self._stop_ev.is_set():
+            try:
+                state = await self.db.get_control_plane_state()
+                interval = max(10, int(state.tick_interval_seconds or 60))
+                self._wake_ev.clear()
+                try:
+                    await asyncio.wait_for(self._wake_ev.wait(), timeout=float(interval))
+                except TimeoutError:
+                    pass
+                if self._stop_ev.is_set():
+                    break
+                state = await self.db.get_control_plane_state()
+                if state.enabled and not state.paused:
+                    await self.run_tick(reason="scheduled_heartbeat", probe_live_clis=True)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("Control Plane loop error: %s", exc)
+                await asyncio.sleep(5.0)
+
+    async def _touch_agent(
+        self, agent_id: str, *, status: str, summary: str, increment_runs: bool = True
+    ) -> None:
+        ag = await self.db.get_control_plane_agent(agent_id)
+        if ag is None:
+            return
+        now = _utc_now()
+        ag.status = status  # type: ignore[assignment]
+        ag.last_run_at = now
+        ag.last_summary = summary[:320]
+        if increment_runs:
+            ag.run_count += 1
+        ag.updated_at = now
+        await self.db.upsert_control_plane_agent(ag)
+
+    async def _detect_recurring_failures(self) -> list[dict[str, Any]]:
+        """Deterministic $0-token scan for repeated run failures in the past 24 hours."""
+        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+        runs = await self.db.list_runs(limit=100)
+        buckets: dict[str, list[Any]] = {}
+        for r in runs:
+            if r.status not in ("failed", "timed_out"):
+                continue
+            if (r.started_at or "") < cutoff:
+                continue
+            key = f"{r.asset_name or r.adapter}:{r.exit_code}"
+            buckets.setdefault(key, []).append(r)
+
+        anomalies: list[dict[str, Any]] = []
+        for key, group in buckets.items():
+            if len(group) >= 2:
+                anomalies.append(
+                    {
+                        "signature": key,
+                        "count": len(group),
+                        "sample_run_ids": [r.id for r in group[:3]],
+                        "asset_name": group[0].asset_name,
+                        "exit_code": group[0].exit_code,
+                    }
+                )
+        return anomalies
+
+    async def _sync_pending_upgrade_campaigns(self) -> None:
+        """Refresh upgrade proposal status/branch/verification from linked Goal Campaigns."""
+        pending = await self.db.list_control_plane_actions(
+            limit=25, action_kind="upgrade_proposal", status="running"
+        )
+        for act in pending:
+            if not act.campaign_id:
+                continue
+            camp = await self.db.get_goal(act.campaign_id)
+            if camp is None:
+                continue
+            branch = act.worktree_branch
+            if not branch and camp.campaign_worktrees:
+                first_wt = next(iter(camp.campaign_worktrees.values()), None)
+                if isinstance(first_wt, dict) and first_wt.get("worktree_branch"):
+                    branch = str(first_wt["worktree_branch"])
+            if camp.status == "completed":
+                await self.db.update_control_plane_action(
+                    act.id,
+                    status="pending_approval",
+                    worktree_branch=branch,
+                    verification_status="verified",
+                    detail=(
+                        f"{act.detail}\n\nCampaign {camp.id} completed on branch '{branch or 'worktree'}'. "
+                        "Ready for human review & merge."
+                    )[:2000],
+                )
+            elif camp.status in ("failed", "cancelled"):
+                await self.db.update_control_plane_action(
+                    act.id,
+                    status="failed",
+                    worktree_branch=branch,
+                    verification_status="failed",
+                )
+
+    async def run_tick(
+        self,
+        *,
+        reason: str = "manual",
+        probe_live_clis: bool = True,
+        force_live_probe: bool = False,
+    ) -> dict[str, Any]:
+        """Execute one Main Orchestrator heartbeat cycle (hybrid: $0 deterministic first)."""
+        async with self._tick_lock:
+            await self.bootstrap()
+            now = _utc_now()
+            state = await self.db.get_control_plane_state()
+            decisions: list[str] = []
+
+            # 1. Delegate to LLM Quota Governor ($0 tokens)
+            quotas = await self.governor.refresh_quotas(
+                probe_live_clis=probe_live_clis,
+                force_live_probe=force_live_probe,
+            )
+            soft_list = [q for q in quotas if q.state == "soft_reroute"]
+            hard_list = [q for q in quotas if q.state in ("hard_reserved", "cooldown")]
+            healthy_list = [q for q in quotas if q.state in ("healthy", "unlimited")]
+
+            gov_summary = (
+                f"{len(healthy_list)} healthy/unlimited, {len(soft_list)} soft-reroute, "
+                f"{len(hard_list)} hard-reserved across {len(quotas)} configured brain(s)."
+            )
+            await self._touch_agent(
+                "agent_llm_governor",
+                status="throttled" if hard_list else "idle",
+                summary=gov_summary,
+            )
+            decisions.append(f"LLM Governor: {gov_summary}")
+
+            # 2. Delegate to Health & Failure Sentinel ($0 tokens)
+            anomalies = await self._detect_recurring_failures()
+            rel_summary = (
+                f"Detected {len(anomalies)} recurring failure cluster(s) in last 24h."
+                if anomalies
+                else "All recent runs healthy (0 recurring failure clusters)."
+            )
+            await self._touch_agent("agent_reliability", status="idle", summary=rel_summary)
+            decisions.append(f"Health Sentinel: {rel_summary}")
+
+            # 3. Refresh any running App Upgrade campaigns
+            await self._sync_pending_upgrade_campaigns()
+
+            # 4. Evaluate active Core Goals in priority order
+            goals = await self.db.list_control_plane_goals()
+            for g in goals:
+                if g.status != "active":
+                    continue
+                if g.category == "quota_governance":
+                    g.last_evaluated_at = now
+                    g.last_outcome = gov_summary
+                    g.updated_at = now
+                    await self.db.upsert_control_plane_goal(g)
+                elif g.category == "reliability":
+                    g.last_evaluated_at = now
+                    g.last_outcome = rel_summary
+                    g.updated_at = now
+                    await self.db.upsert_control_plane_goal(g)
+                elif g.category == "app_upgrade":
+                    pending_up = await self.db.list_control_plane_actions(
+                        limit=10, action_kind="upgrade_proposal", status="pending_approval"
+                    )
+                    running_up = await self.db.list_control_plane_actions(
+                        limit=10, action_kind="upgrade_proposal", status="running"
+                    )
+                    # Auto-propose a verified upgrade if recurring failure anomaly detected & headroom allows
+                    if (
+                        anomalies
+                        and state.auto_spawn_upgrades
+                        and (len(pending_up) + len(running_up)) < state.max_concurrent_upgrades
+                    ):
+                        top = anomalies[0]
+                        already = any(
+                            top["signature"] in (a.detail or "")
+                            for a in (pending_up + running_up)
+                        )
+                        if not already:
+                            admit = await self.governor.admit_brain_call(
+                                requested_brain_id="auto",
+                                priority="control_plane",
+                                allow_reroute=True,
+                            )
+                            if admit.allowed:
+                                prop = await self.propose_app_upgrade(
+                                    ControlPlaneUpgradeRequest(
+                                        title=f"Auto-remediate recurring failure: {top['asset_name'] or top['signature']}"[:180],
+                                        objective=(
+                                            f"Investigate recurring failure '{top['signature']}' "
+                                            f"({top['count']} failures in 24h; sample runs: {', '.join(top['sample_run_ids'])}). "
+                                            "Implement a targeted fix with regression tests in an isolated worktree branch "
+                                            "and verify with ./scripts/verify_all.sh."
+                                        ),
+                                        goal_id=g.id,
+                                        launch_campaign=False,
+                                    ),
+                                    triggered_by="agent_conductor",
+                                )
+                                decisions.append(f"App Upgrader: drafted upgrade proposal '{prop.title}' (awaiting approval).")
+                    g.last_evaluated_at = now
+                    g.last_outcome = (
+                        f"{len(pending_up)} pending approval, {len(running_up)} running upgrade(s)."
+                    )
+                    g.updated_at = now
+                    await self.db.upsert_control_plane_goal(g)
+                else:
+                    # Custom expandable Core Goal: evaluate against assigned specialist agent
+                    g.last_evaluated_at = now
+                    if not g.last_outcome:
+                        g.last_outcome = "Active — monitored by Main Orchestrator."
+                    g.updated_at = now
+                    await self.db.upsert_control_plane_goal(g)
+
+            # Record concise heartbeat decision summary
+            summary_line = " | ".join(decisions)[:400]
+            state.tick_count += 1
+            state.last_tick_at = now
+            state.last_decision_summary = summary_line
+            state.status = (
+                "paused"
+                if state.paused
+                else ("degraded" if (hard_list and not healthy_list) else "running")
+            )
+            state.updated_at = now
+            await self.db.upsert_control_plane_state(state)
+            await self._touch_agent(
+                "agent_conductor",
+                status="idle" if not state.paused else "throttled",
+                summary=f"Tick #{state.tick_count} ({reason}): {summary_line}",
+            )
+
+            # Log notable heartbeat or manual tick to action feed
+            if reason == "manual" or hard_list or anomalies:
+                await self.db.insert_control_plane_action(
+                    ControlPlaneActionRecord(
+                        id=f"cpa_{uuid.uuid4().hex[:10]}",
+                        agent_id="agent_conductor",
+                        action_kind="heartbeat",
+                        severity="warning" if (hard_list or anomalies) else "info",
+                        title=f"Conductor Heartbeat #{state.tick_count} ({reason})",
+                        detail=summary_line,
+                        status="completed",
+                        metadata={
+                            "healthy_brains": len(healthy_list),
+                            "soft_reroute_brains": len(soft_list),
+                            "hard_reserved_brains": len(hard_list),
+                            "recurring_anomalies": len(anomalies),
+                        },
+                        created_at=now,
+                    )
+                )
+
+            return {
+                "state": state.model_dump(),
+                "decisions": decisions,
+                "quotas": [q.model_dump() for q in quotas],
+                "anomalies": anomalies,
+            }
+
+    async def update_config(
+        self, req: ControlPlaneConfigUpdateRequest
+    ) -> ControlPlaneStateRecord:
+        await self.bootstrap()
+        state = await self.db.get_control_plane_state()
+        fs = req.model_fields_set
+        if "enabled" in fs and req.enabled is not None:
+            state.enabled = req.enabled
+        if "paused" in fs and req.paused is not None:
+            state.paused = req.paused
+        if "tick_interval_seconds" in fs and req.tick_interval_seconds is not None:
+            state.tick_interval_seconds = int(req.tick_interval_seconds)
+        if "soft_reserve_pct" in fs and req.soft_reserve_pct is not None:
+            state.soft_reserve_pct = float(req.soft_reserve_pct)
+        if "hard_reserve_pct" in fs and req.hard_reserve_pct is not None:
+            state.hard_reserve_pct = float(req.hard_reserve_pct)
+        if state.hard_reserve_pct > state.soft_reserve_pct:
+            state.hard_reserve_pct = state.soft_reserve_pct
+        if "auto_spawn_upgrades" in fs and req.auto_spawn_upgrades is not None:
+            state.auto_spawn_upgrades = req.auto_spawn_upgrades
+        if "max_concurrent_upgrades" in fs and req.max_concurrent_upgrades is not None:
+            state.max_concurrent_upgrades = int(req.max_concurrent_upgrades)
+        state.status = "paused" if (state.paused or not state.enabled) else "running"
+        state.updated_at = _utc_now()
+        await self.db.upsert_control_plane_state(state)
+        self.wake()
+        return state
+
+    async def create_goal(self, req: ControlPlaneGoalCreateRequest) -> ControlPlaneGoalRecord:
+        await self.bootstrap()
+        now = _utc_now()
+        base_slug = _slugify(req.title)
+        slug = base_slug
+        if await self.db.get_control_plane_goal_by_slug(slug) is not None:
+            slug = f"{base_slug}-{uuid.uuid4().hex[:4]}"
+        assigned = req.assigned_agent_id
+        if not assigned:
+            role_default = {
+                "quota_governance": "agent_llm_governor",
+                "app_upgrade": "agent_app_upgrader",
+                "reliability": "agent_reliability",
+            }
+            assigned = role_default.get(req.category, "agent_conductor")
+        rec = ControlPlaneGoalRecord(
+            id=f"cpg_{uuid.uuid4().hex[:10]}",
+            slug=slug,
+            title=req.title.strip(),
+            description=req.description.strip(),
+            category=req.category,
+            priority=req.priority,
+            status="active",
+            assigned_agent_id=assigned,
+            config=dict(req.config),
+            is_core=False,
+            created_at=now,
+            updated_at=now,
+        )
+        await self.db.upsert_control_plane_goal(rec)
+        await self.db.insert_control_plane_action(
+            ControlPlaneActionRecord(
+                id=f"cpa_{uuid.uuid4().hex[:10]}",
+                agent_id="agent_conductor",
+                goal_id=rec.id,
+                action_kind="heartbeat",
+                severity="info",
+                title=f"Added Core Goal: {rec.title}",
+                detail=f"Assigned to {assigned} (priority {rec.priority}, category {rec.category}).",
+                status="completed",
+                created_at=now,
+            )
+        )
+        self.wake()
+        return rec
+
+    async def update_goal(
+        self, goal_id: str, req: ControlPlaneGoalUpdateRequest
+    ) -> ControlPlaneGoalRecord | None:
+        cur = await self.db.get_control_plane_goal(goal_id)
+        if cur is None:
+            return None
+        fs = req.model_fields_set
+        if "title" in fs and req.title is not None:
+            cur.title = req.title.strip()
+        if "description" in fs and req.description is not None:
+            cur.description = req.description.strip()
+        if "category" in fs and req.category is not None:
+            cur.category = req.category
+        if "priority" in fs and req.priority is not None:
+            cur.priority = int(req.priority)
+        if "status" in fs and req.status is not None:
+            cur.status = req.status
+        if "assigned_agent_id" in fs:
+            cur.assigned_agent_id = req.assigned_agent_id
+        if "config" in fs and req.config is not None:
+            cur.config = dict(req.config)
+        cur.updated_at = _utc_now()
+        await self.db.upsert_control_plane_goal(cur)
+        self.wake()
+        return cur
+
+    async def spawn_agent(
+        self, req: ControlPlaneAgentCreateRequest
+    ) -> ControlPlaneAgentRecord:
+        await self.bootstrap()
+        now = _utc_now()
+        rec = ControlPlaneAgentRecord(
+            id=f"agent_{_slugify(req.name).replace('-', '_')}_{uuid.uuid4().hex[:4]}",
+            name=req.name.strip(),
+            role=req.role,
+            description=req.description.strip(),
+            enabled=True,
+            status="idle",
+            brain_preference=req.brain_preference,
+            capabilities=[c.strip() for c in req.capabilities if c.strip()],
+            created_at=now,
+            updated_at=now,
+        )
+        await self.db.upsert_control_plane_agent(rec)
+        await self.db.insert_control_plane_action(
+            ControlPlaneActionRecord(
+                id=f"cpa_{uuid.uuid4().hex[:10]}",
+                agent_id="agent_conductor",
+                action_kind="agent_spawn",
+                severity="info",
+                title=f"Spawned specialist agent: {rec.name}",
+                detail=f"Role: {rec.role} · Brain preference: {rec.brain_preference} · {rec.description[:300]}",
+                status="completed",
+                metadata={"spawned_agent_id": rec.id},
+                created_at=now,
+            )
+        )
+        return rec
+
+    async def update_agent(
+        self, agent_id: str, req: ControlPlaneAgentUpdateRequest
+    ) -> ControlPlaneAgentRecord | None:
+        cur = await self.db.get_control_plane_agent(agent_id)
+        if cur is None:
+            return None
+        fs = req.model_fields_set
+        if "name" in fs and req.name is not None:
+            cur.name = req.name.strip()
+        if "description" in fs and req.description is not None:
+            cur.description = req.description.strip()
+        if "enabled" in fs and req.enabled is not None:
+            cur.enabled = req.enabled
+        if "brain_preference" in fs and req.brain_preference is not None:
+            cur.brain_preference = req.brain_preference
+        if "capabilities" in fs and req.capabilities is not None:
+            cur.capabilities = [c.strip() for c in req.capabilities if c.strip()]
+        cur.updated_at = _utc_now()
+        return await self.db.upsert_control_plane_agent(cur)
+
+    async def _find_self_repo_id(self) -> str | None:
+        """Locate the tracked `agent-hub` repository in the workspace if registered."""
+        repos = await self.db.list_repos()
+        pkg_root = Path(__file__).resolve().parents[3]
+        for r in repos:
+            try:
+                if Path(r.path).resolve() == pkg_root:
+                    return r.id
+            except OSError:
+                continue
+        for r in repos:
+            if r.name.lower() in ("agent-hub", "agent_hub"):
+                return r.id
+        return None
+
+    async def propose_app_upgrade(
+        self,
+        req: ControlPlaneUpgradeRequest,
+        *,
+        triggered_by: str = "agent_app_upgrader",
+    ) -> ControlPlaneActionRecord:
+        """Create a sandboxed App Upgrade Proposal (and optionally launch an isolated-worktree
+        Goal Campaign requiring `./scripts/verify_all.sh`, gated in Human Attention Inbox)."""
+        await self.bootstrap()
+        now = _utc_now()
+
+        # Respect LLM Quota Governor before launching an upgrade campaign
+        admit = await self.governor.admit_brain_call(
+            requested_brain_id="auto",
+            priority="control_plane",
+            allow_reroute=True,
+            record_action=True,
+        )
+
+        target_repo_id = req.target_repo_id or await self._find_self_repo_id()
+        campaign_id: str | None = None
+        branch_name = f"agent-hub/cp-upgrade-{uuid.uuid4().hex[:6]}"
+        action_status = "pending_approval"
+        ver_status = "pending"
+        detail_parts = [req.objective.strip()]
+
+        if req.launch_campaign and admit.allowed and target_repo_id:
+            upgrade_prompt = (
+                f"[Control Plane App Upgrade Proposal — Isolated Branch '{branch_name}']\n"
+                f"Title: {req.title.strip()}\n\n"
+                f"Objective:\n{req.objective.strip()}\n\n"
+                "Mandatory Guardrails (AGENTS.md):\n"
+                "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
+                "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
+                "- Run `./scripts/verify_all.sh` and record verification status before finishing.\n"
+                "- Leave final merge approval to the human via Human Attention Inbox."
+            )
+            try:
+                camp = await self.goal_orchestrator.create_goal(
+                    GoalCreateRequest(
+                        title=f"[Upgrade] {req.title.strip()}"[:140],
+                        goal_prompt=upgrade_prompt,
+                        target_repo_ids=[target_repo_id],
+                        allow_edits=True,
+                        security_profile="safe_sandbox",
+                        brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+                    )
+                )
+                campaign_id = camp.id
+                action_status = "running"
+                detail_parts.append(
+                    f"Launched isolated-worktree Goal Campaign '{camp.id}' "
+                    f"(brain: {admit.selected_brain_id or 'auto'}, requires human approval before execution & merge)."
+                )
+            except Exception as exc:
+                detail_parts.append(f"Deferred campaign launch ({exc}); queued as proposal for human review.")
+        elif req.launch_campaign and not admit.allowed:
+            detail_parts.append(
+                f"Deferred campaign execution due to LLM Quota Governor: {admit.reason}"
+            )
+
+        action = ControlPlaneActionRecord(
+            id=f"cpa_{uuid.uuid4().hex[:10]}",
+            agent_id=triggered_by,
+            goal_id=req.goal_id or "cpg_evolve_agent_hub",
+            action_kind="upgrade_proposal",
+            severity="warning",
+            title=req.title.strip()[:180],
+            detail="\n".join(detail_parts)[:2000],
+            status=action_status,  # type: ignore[arg-type]
+            campaign_id=campaign_id,
+            worktree_branch=branch_name,
+            verification_status=ver_status,
+            metadata={
+                "target_repo_id": target_repo_id,
+                "selected_brain_id": admit.selected_brain_id,
+                "quota_allowed": admit.allowed,
+            },
+            created_at=now,
+        )
+        await self.db.insert_control_plane_action(action)
+        await self._touch_agent(
+            "agent_app_upgrader",
+            status="running" if campaign_id else "idle",
+            summary=f"Proposed upgrade '{action.title}' ({action.status}).",
+        )
+        return action
+
+    async def resolve_action(
+        self, action_id: str, req: ControlPlaneActionResolveRequest
+    ) -> ControlPlaneActionRecord | None:
+        cur = await self.db.get_control_plane_action(action_id)
+        if cur is None:
+            return None
+        now = _utc_now()
+        notes = (req.notes or "").strip()
+        new_detail = f"{cur.detail}\n\n[Human {req.decision}]: {notes}" if notes else cur.detail
+        updated = await self.db.update_control_plane_action(
+            action_id,
+            status=req.decision,
+            detail=new_detail[:2000],
+            resolved_at=now,
+        )
+        return updated
+
+    async def get_overview(self) -> ControlPlaneOverviewResponse:
+        await self.bootstrap()
+        state = await self.db.get_control_plane_state()
+        quotas = await self.db.list_control_plane_quotas()
+        if not quotas:
+            quotas = await self.governor.refresh_quotas(probe_live_clis=False)
+        goals = await self.db.list_control_plane_goals()
+        agents = await self.db.list_control_plane_agents()
+        actions = await self.db.list_control_plane_actions(limit=40)
+        pending_upgrades = [
+            a
+            for a in await self.db.list_control_plane_actions(limit=25, action_kind="upgrade_proposal")
+            if a.status in ("pending_approval", "running")
+        ]
+        summary = {
+            "total_brains": len(quotas),
+            "healthy_brains": sum(1 for q in quotas if q.state in ("healthy", "unlimited")),
+            "soft_reroute_brains": sum(1 for q in quotas if q.state == "soft_reroute"),
+            "hard_reserved_brains": sum(1 for q in quotas if q.state in ("hard_reserved", "cooldown")),
+            "active_goals": sum(1 for g in goals if g.status == "active"),
+            "active_agents": sum(1 for a in agents if a.enabled),
+            "pending_upgrades": len(pending_upgrades),
+            "lowest_remaining_pct": min((q.effective_remaining_pct for q in quotas), default=100.0),
+        }
+        return ControlPlaneOverviewResponse(
+            state=state,
+            quotas=quotas,
+            goals=goals,
+            agents=agents,
+            actions=actions,
+            pending_upgrades=pending_upgrades,
+            summary=summary,
+        )

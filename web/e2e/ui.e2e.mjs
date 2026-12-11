@@ -1120,10 +1120,34 @@ engines:
     await page.getByText(/None pinned/i).waitFor({ timeout: 10000 });
     console.log("✓ Flow 25: Goal Playbooks & Pinned Default Methodology (Library Pin -> Active Methodology Bar, Pipeline Preview & Inline GitHub URL Import) verified");
 
+    // 26. Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agents & App Upgrades)
+    await page.locator("aside").getByRole("button", { name: /^Control Plane/ }).click();
+    await page.getByRole("heading", { name: /Always-On Control Plane/i }).waitFor({ timeout: 10000 });
+    await page.getByText(/LLM Quota & Exhaustion Governor/i).waitFor({ timeout: 10000 });
+    await page.getByText(/Preserve LLM Quota Headroom/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Run Heartbeat Now/i }).click();
+    await page.getByText(/Heartbeat #\d+ completed/i).waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Add Core Goal/i }).click();
+    await page.getByPlaceholder(/Core Goal title/i).fill("Audit dependency CVEs nightly");
+    await page.getByRole("button", { name: /Save Core Goal/i }).click();
+    await page.getByText("Audit dependency CVEs nightly", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Spawn Agent/i }).click();
+    await page.getByPlaceholder(/Specialist Agent name/i).fill("Docs Drift Auditor");
+    await page.getByRole("button", { name: /Register Agent/i }).click();
+    await page.getByText("Docs Drift Auditor", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /Propose Upgrade/i }).click();
+    await page.getByPlaceholder(/Upgrade title/i).fill("Add OpenRouter live credit gauge");
+    await page.getByPlaceholder(/Describe the app upgrade/i).fill("Poll OpenRouter credits inside LLMGovernor with unit tests.");
+    await page.getByRole("button", { name: /Submit Upgrade Proposal/i }).click();
+    await page.getByText("Add OpenRouter live credit gauge", { exact: true }).first().waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: /^Approve$/i }).first().click();
+    await page.getByText(/Upgrade proposal approved/i).waitFor({ timeout: 10000 });
+    console.log("✓ Flow 26: Always-On Control Plane (Main Orchestrator, LLM Quota Governor, Expandable Core Goals, Specialist Agent Spawn & App Upgrade Proposal) verified");
+
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join("; ")}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join("; ")}`);
     assert.deepEqual(failedRequests, [], `Failed HTTP requests: ${failedRequests.join("; ")}`);
-    console.log("\nALL 25 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
+    console.log("\nALL 26 END-TO-END UI FLOWS PASSED WITH 0 ERRORS!");
   } catch (err) {
     console.error("E2E UI TEST FAILED:", err);
     if (failedRequests.length) console.error("Failed requests:", failedRequests);

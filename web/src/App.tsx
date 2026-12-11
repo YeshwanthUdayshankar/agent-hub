@@ -55,6 +55,7 @@ import type {
 import { AttachModal } from "./components/AttachModal";
 import { AttentionInboxView } from "./components/AttentionInboxView";
 import { BootstrapModal } from "./components/BootstrapModal";
+import { ControlPlaneView } from "./components/ControlPlaneView";
 import { GoalDetailView } from "./components/GoalDetailView";
 import { GoalsView } from "./components/GoalsView";
 import { InventoryDrawerModal, tagChipStyle } from "./components/InventoryDrawerModal";
@@ -75,6 +76,7 @@ import { groupCatalogAssets } from "./utils/assetGrouping";
 
 type Section =
   | "dashboard"
+  | "control-plane"
   | "inbox"
   | "goals"
   | "router"
@@ -213,6 +215,7 @@ export function App() {
       const parts = h.split("/").filter(Boolean);
       const valid: Section[] = [
         "dashboard",
+        "control-plane",
         "inbox",
         "goals",
         "router",
@@ -228,6 +231,9 @@ export function App() {
       ];
       const aliases: Record<string, Section> = {
         overview: "dashboard",
+        "control_plane": "control-plane",
+        conductor: "control-plane",
+        quotas: "control-plane",
         attention: "inbox",
         skills: "library",
         subagents: "library",
@@ -490,6 +496,7 @@ export function App() {
 
   const navItems: { id: Section; label: string; icon: typeof Boxes; count?: number }[] = [
     { id: "dashboard", label: "Overview", icon: Boxes },
+    { id: "control-plane", label: "Control Plane", icon: Cpu },
     { id: "inbox", label: "Attention Inbox", icon: Inbox, count: attentionCount },
     { id: "goals", label: "Goals", icon: Target, count: goals.length },
     { id: "router", label: "Event Router", icon: Radio },
@@ -882,6 +889,14 @@ export function App() {
                 setSection("runs");
               }}
               onCatalogUpdated={() => void refreshAll()}
+            />
+          ) : section === "control-plane" ? (
+            <ControlPlaneView
+              onOpenGoal={(goalId) => {
+                setSelectedGoalId(goalId);
+                setSection("goals");
+              }}
+              onChanged={() => void refreshAll()}
             />
           ) : section === "learning" ? (
             <LearningLabView

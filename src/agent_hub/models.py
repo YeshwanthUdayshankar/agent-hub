@@ -1217,3 +1217,216 @@ class GraphTriggerEvaluateRequest(BaseModel):
     repo_name: str = Field(min_length=1, max_length=160)
     repo_id: str | None = None
     failure_threshold: int = Field(default=3, ge=1, le=50)
+
+
+# ---------------------------------------------------------------------------
+# Always-On Control Plane: Main Orchestrator, LLM Quota Governor & Upgrades
+# ---------------------------------------------------------------------------
+
+ControlPlaneStatus = Literal["running", "paused", "degraded", "idle"]
+ControlPlaneGoalCategory = Literal["quota_governance", "app_upgrade", "reliability", "security", "custom"]
+ControlPlaneGoalStatus = Literal["active", "paused", "completed"]
+ControlPlaneAgentRole = Literal["conductor", "llm_governor", "app_upgrader", "reliability", "custom"]
+ControlPlaneAgentStatus = Literal["idle", "running", "throttled", "error"]
+ControlPlaneQuotaState = Literal["healthy", "soft_reroute", "hard_reserved", "cooldown", "unlimited"]
+ControlPlaneActionKind = Literal[
+    "heartbeat",
+    "quota_probe",
+    "quota_reroute",
+    "quota_block",
+    "upgrade_proposal",
+    "agent_spawn",
+    "llm_reasoning",
+    "health_check",
+]
+ControlPlaneActionStatus = Literal[
+    "completed",
+    "pending_approval",
+    "running",
+    "approved",
+    "rejected",
+    "failed",
+]
+
+
+class ControlPlaneStateRecord(BaseModel):
+    id: str = "default"
+    enabled: bool = True
+    paused: bool = False
+    tick_interval_seconds: int = Field(default=60, ge=10, le=3600)
+    soft_reserve_pct: float = Field(default=25.0, ge=5.0, le=80.0)
+    hard_reserve_pct: float = Field(default=15.0, ge=1.0, le=60.0)
+    auto_spawn_upgrades: bool = True
+    max_concurrent_upgrades: int = Field(default=1, ge=1, le=5)
+    status: ControlPlaneStatus = "running"
+    tick_count: int = 0
+    last_tick_at: str | None = None
+    last_decision_summary: str = ""
+    updated_at: str = ""
+
+
+class ControlPlaneGoalRecord(BaseModel):
+    id: str
+    slug: str
+    title: str
+    description: str = ""
+    category: ControlPlaneGoalCategory = "custom"
+    priority: int = Field(default=50, ge=1, le=100)
+    status: ControlPlaneGoalStatus = "active"
+    assigned_agent_id: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    is_core: bool = False
+    last_evaluated_at: str | None = None
+    last_outcome: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ControlPlaneAgentRecord(BaseModel):
+    id: str
+    name: str
+    role: ControlPlaneAgentRole = "custom"
+    description: str = ""
+    enabled: bool = True
+    status: ControlPlaneAgentStatus = "idle"
+    brain_preference: Literal["deterministic", "local-first", "auto"] = "deterministic"
+    capabilities: list[str] = Field(default_factory=list)
+    last_run_at: str | None = None
+    last_summary: str = ""
+    run_count: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ControlPlaneQuotaPolicyRecord(BaseModel):
+    brain_id: str
+    provider: str = ""
+    display_name: str = ""
+    enabled: bool = True
+    daily_token_limit: int | None = None
+    rolling_5h_token_limit: int | None = None
+    daily_cost_limit_usd: float | None = None
+    soft_reserve_pct: float = Field(default=25.0, ge=5.0, le=80.0)
+    hard_reserve_pct: float = Field(default=15.0, ge=1.0, le=60.0)
+    live_remaining_pct: float | None = None
+    live_window_label: str = ""
+    live_reset_at: str | None = None
+    tokens_used_24h: int = 0
+    tokens_used_5h: int = 0
+    cost_used_24h_usd: float = 0.0
+    effective_remaining_pct: float = 100.0
+    state: ControlPlaneQuotaState = "healthy"
+    last_probed_at: str | None = None
+    updated_at: str = ""
+
+
+class ControlPlaneActionRecord(BaseModel):
+    id: str
+    agent_id: str
+    goal_id: str | None = None
+    action_kind: ControlPlaneActionKind = "heartbeat"
+    severity: Literal["info", "warning", "high"] = "info"
+    title: str
+    detail: str = ""
+    status: ControlPlaneActionStatus = "completed"
+    campaign_id: str | None = None
+    worktree_branch: str | None = None
+    verification_status: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = ""
+    resolved_at: str | None = None
+
+
+class ControlPlaneConfigUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    paused: bool | None = None
+    tick_interval_seconds: int | None = Field(default=None, ge=10, le=3600)
+    soft_reserve_pct: float | None = Field(default=None, ge=5.0, le=80.0)
+    hard_reserve_pct: float | None = Field(default=None, ge=1.0, le=60.0)
+    auto_spawn_upgrades: bool | None = None
+    max_concurrent_upgrades: int | None = Field(default=None, ge=1, le=5)
+
+
+class ControlPlaneGoalCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    description: str = Field(default="", max_length=4000)
+    category: ControlPlaneGoalCategory = "custom"
+    priority: int = Field(default=50, ge=1, le=100)
+    assigned_agent_id: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class ControlPlaneGoalUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    category: ControlPlaneGoalCategory | None = None
+    priority: int | None = Field(default=None, ge=1, le=100)
+    status: ControlPlaneGoalStatus | None = None
+    assigned_agent_id: str | None = None
+    config: dict[str, Any] | None = None
+
+
+class ControlPlaneAgentCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    role: ControlPlaneAgentRole = "custom"
+    description: str = Field(default="", max_length=2000)
+    brain_preference: Literal["deterministic", "local-first", "auto"] = "local-first"
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class ControlPlaneAgentUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    enabled: bool | None = None
+    brain_preference: Literal["deterministic", "local-first", "auto"] | None = None
+    capabilities: list[str] | None = None
+
+
+class ControlPlaneQuotaPolicyUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    daily_token_limit: int | None = Field(default=None, ge=0)
+    rolling_5h_token_limit: int | None = Field(default=None, ge=0)
+    daily_cost_limit_usd: float | None = Field(default=None, ge=0.0)
+    soft_reserve_pct: float | None = Field(default=None, ge=5.0, le=80.0)
+    hard_reserve_pct: float | None = Field(default=None, ge=1.0, le=60.0)
+
+
+class ControlPlaneQuotaCheckRequest(BaseModel):
+    brain_id: str = "auto"
+    candidate_brain_ids: list[str] = Field(default_factory=list)
+    priority: Literal["interactive", "background", "control_plane"] = "background"
+    allow_reroute: bool = True
+
+
+class ControlPlaneQuotaDecision(BaseModel):
+    allowed: bool
+    requested_brain_id: str
+    selected_brain_id: str | None = None
+    rerouted: bool = False
+    state: ControlPlaneQuotaState = "healthy"
+    effective_remaining_pct: float = 100.0
+    reason: str = ""
+    alternatives: list[str] = Field(default_factory=list)
+
+
+class ControlPlaneUpgradeRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    objective: str = Field(min_length=5, max_length=6000)
+    goal_id: str | None = None
+    target_repo_id: str | None = None
+    launch_campaign: bool = True
+
+
+class ControlPlaneActionResolveRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    notes: str = ""
+
+
+class ControlPlaneOverviewResponse(BaseModel):
+    state: ControlPlaneStateRecord
+    quotas: list[ControlPlaneQuotaPolicyRecord] = Field(default_factory=list)
+    goals: list[ControlPlaneGoalRecord] = Field(default_factory=list)
+    agents: list[ControlPlaneAgentRecord] = Field(default_factory=list)
+    actions: list[ControlPlaneActionRecord] = Field(default_factory=list)
+    pending_upgrades: list[ControlPlaneActionRecord] = Field(default_factory=list)
+    summary: dict[str, Any] = Field(default_factory=dict)

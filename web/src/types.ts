@@ -1679,3 +1679,136 @@ export interface GoalPlaybookFromGitHubResponse {
   security: GitHubSecurityScan;
   scan: { repos: number; assets: number };
 }
+
+export type ControlPlaneStatus = "running" | "paused" | "degraded" | "idle";
+export type ControlPlaneGoalCategory = "quota_governance" | "app_upgrade" | "reliability" | "security" | "custom";
+export type ControlPlaneGoalStatus = "active" | "paused" | "completed";
+export type ControlPlaneAgentRole = "conductor" | "llm_governor" | "app_upgrader" | "reliability" | "custom";
+export type ControlPlaneAgentStatus = "idle" | "running" | "throttled" | "error";
+export type ControlPlaneQuotaState = "healthy" | "soft_reroute" | "hard_reserved" | "cooldown" | "unlimited";
+
+export interface ControlPlaneStateRecord {
+  id: string;
+  enabled: boolean;
+  paused: boolean;
+  tick_interval_seconds: number;
+  soft_reserve_pct: number;
+  hard_reserve_pct: number;
+  auto_spawn_upgrades: boolean;
+  max_concurrent_upgrades: number;
+  status: ControlPlaneStatus;
+  tick_count: number;
+  last_tick_at: string | null;
+  last_decision_summary: string;
+  updated_at: string;
+}
+
+export interface ControlPlaneGoalRecord {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  category: ControlPlaneGoalCategory;
+  priority: number;
+  status: ControlPlaneGoalStatus;
+  assigned_agent_id: string | null;
+  config: Record<string, unknown>;
+  is_core: boolean;
+  last_evaluated_at: string | null;
+  last_outcome: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ControlPlaneAgentRecord {
+  id: string;
+  name: string;
+  role: ControlPlaneAgentRole;
+  description: string;
+  enabled: boolean;
+  status: ControlPlaneAgentStatus;
+  brain_preference: "deterministic" | "local-first" | "auto";
+  capabilities: string[];
+  last_run_at: string | null;
+  last_summary: string;
+  run_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ControlPlaneQuotaPolicyRecord {
+  brain_id: string;
+  provider: string;
+  display_name: string;
+  enabled: boolean;
+  daily_token_limit: number | null;
+  rolling_5h_token_limit: number | null;
+  daily_cost_limit_usd: number | null;
+  soft_reserve_pct: number;
+  hard_reserve_pct: number;
+  live_remaining_pct: number | null;
+  live_window_label: string;
+  live_reset_at: string | null;
+  tokens_used_24h: number;
+  tokens_used_5h: number;
+  cost_used_24h_usd: number;
+  effective_remaining_pct: number;
+  state: ControlPlaneQuotaState;
+  last_probed_at: string | null;
+  updated_at: string;
+}
+
+export interface ControlPlaneActionRecord {
+  id: string;
+  agent_id: string;
+  goal_id: string | null;
+  action_kind:
+    | "heartbeat"
+    | "quota_probe"
+    | "quota_reroute"
+    | "quota_block"
+    | "upgrade_proposal"
+    | "agent_spawn"
+    | "llm_reasoning"
+    | "health_check";
+  severity: "info" | "warning" | "high";
+  title: string;
+  detail: string;
+  status: "completed" | "pending_approval" | "running" | "approved" | "rejected" | "failed";
+  campaign_id: string | null;
+  worktree_branch: string | null;
+  verification_status: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface ControlPlaneQuotaDecision {
+  allowed: boolean;
+  requested_brain_id: string;
+  selected_brain_id: string | null;
+  rerouted: boolean;
+  state: ControlPlaneQuotaState;
+  effective_remaining_pct: number;
+  reason: string;
+  alternatives: string[];
+}
+
+export interface ControlPlaneOverviewResponse {
+  state: ControlPlaneStateRecord;
+  quotas: ControlPlaneQuotaPolicyRecord[];
+  goals: ControlPlaneGoalRecord[];
+  agents: ControlPlaneAgentRecord[];
+  actions: ControlPlaneActionRecord[];
+  pending_upgrades: ControlPlaneActionRecord[];
+  summary: {
+    total_brains: number;
+    healthy_brains: number;
+    soft_reroute_brains: number;
+    hard_reserved_brains: number;
+    active_goals: number;
+    active_agents: number;
+    pending_upgrades: number;
+    lowest_remaining_pct: number;
+  };
+}
