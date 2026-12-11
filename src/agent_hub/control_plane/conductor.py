@@ -286,6 +286,7 @@ class ControlPlaneConductor:
         anomalies: list[dict[str, Any]] = []
         for key, group in buckets.items():
             if len(group) >= 2:
+                timestamps = sorted((r.started_at or "") for r in group)
                 anomalies.append(
                     {
                         "signature": key,
@@ -293,6 +294,8 @@ class ControlPlaneConductor:
                         "sample_run_ids": [r.id for r in group[:3]],
                         "asset_name": group[0].asset_name,
                         "exit_code": group[0].exit_code,
+                        "latest_failure_at": timestamps[-1] if timestamps else "",
+                        "failure_timestamps": timestamps,
                     }
                 )
         return anomalies
@@ -395,24 +398,43 @@ class ControlPlaneConductor:
                     g.updated_at = now
                     await self.db.upsert_control_plane_goal(g)
                 elif g.category == "app_upgrade":
-                    pending_up = await self.db.list_control_plane_actions(
-                        limit=10, action_kind="upgrade_proposal", status="pending_approval"
+                    all_recent_up = await self.db.list_control_plane_actions(
+                        limit=100, action_kind="upgrade_proposal"
                     )
-                    running_up = await self.db.list_control_plane_actions(
-                        limit=10, action_kind="upgrade_proposal", status="running"
-                    )
-                    # Auto-propose a verified upgrade if recurring failure anomaly detected & headroom allows
+                    pending_up = [a for a in all_recent_up if a.status == "pending_approval"]
+                    running_up = [a for a in all_recent_up if a.status == "running"]
+                    # Auto-propose a verified upgrade if a genuinely NEW recurring failure anomaly is detected
+                    # (never re-propose a failure signature that was already approved/rejected unless >= 2 new
+                    # failures occurred strictly AFTER the prior resolution timestamp).
                     if (
                         anomalies
                         and state.auto_spawn_upgrades
                         and (len(pending_up) + len(running_up)) < state.max_concurrent_upgrades
                     ):
-                        top = anomalies[0]
-                        already = any(
-                            top["signature"] in (a.detail or "")
-                            for a in (pending_up + running_up)
-                        )
-                        if not already:
+                        chosen_anomaly: dict[str, Any] | None = None
+                        for cand in anomalies:
+                            sig = cand["signature"]
+                            prior_matches = [
+                                a
+                                for a in all_recent_up
+                                if (a.metadata or {}).get("anomaly_signature") == sig
+                                or sig in (a.detail or "")
+                            ]
+                            if any(a.status in ("pending_approval", "running") for a in prior_matches):
+                                continue
+                            if prior_matches:
+                                watermark = max(
+                                    (a.resolved_at or a.created_at or "") for a in prior_matches
+                                )
+                                new_after = [
+                                    ts for ts in (cand.get("failure_timestamps") or []) if ts > watermark
+                                ]
+                                if len(new_after) < 2:
+                                    continue
+                            chosen_anomaly = cand
+                            break
+
+                        if chosen_anomaly is not None:
                             admit = await self.governor.admit_brain_call(
                                 requested_brain_id="auto",
                                 priority="control_plane",
@@ -421,10 +443,10 @@ class ControlPlaneConductor:
                             if admit.allowed:
                                 prop = await self.propose_app_upgrade(
                                     ControlPlaneUpgradeRequest(
-                                        title=f"Auto-remediate recurring failure: {top['asset_name'] or top['signature']}"[:180],
+                                        title=f"Auto-remediate recurring failure: {chosen_anomaly['asset_name'] or chosen_anomaly['signature']}"[:180],
                                         objective=(
-                                            f"Investigate recurring failure '{top['signature']}' "
-                                            f"({top['count']} failures in 24h; sample runs: {', '.join(top['sample_run_ids'])}). "
+                                            f"Investigate recurring failure '{chosen_anomaly['signature']}' "
+                                            f"({chosen_anomaly['count']} failures in 24h; sample runs: {', '.join(chosen_anomaly['sample_run_ids'])}). "
                                             "Implement a targeted fix with regression tests in an isolated worktree branch "
                                             "and verify with ./scripts/verify_all.sh."
                                         ),
@@ -432,6 +454,11 @@ class ControlPlaneConductor:
                                         launch_campaign=False,
                                     ),
                                     triggered_by="agent_conductor",
+                                    extra_metadata={
+                                        "anomaly_signature": chosen_anomaly["signature"],
+                                        "latest_failure_at": chosen_anomaly.get("latest_failure_at", ""),
+                                        "sample_run_ids": list(chosen_anomaly.get("sample_run_ids") or []),
+                                    },
                                 )
                                 decisions.append(f"App Upgrader: drafted upgrade proposal '{prop.title}' (awaiting approval).")
                     g.last_evaluated_at = now
@@ -667,6 +694,7 @@ class ControlPlaneConductor:
         req: ControlPlaneUpgradeRequest,
         *,
         triggered_by: str = "agent_app_upgrader",
+        extra_metadata: dict[str, Any] | None = None,
     ) -> ControlPlaneActionRecord:
         """Create a sandboxed App Upgrade Proposal (and optionally launch an isolated-worktree
         Goal Campaign requiring `./scripts/verify_all.sh`, gated in Human Attention Inbox)."""
@@ -739,6 +767,7 @@ class ControlPlaneConductor:
                 "target_repo_id": target_repo_id,
                 "selected_brain_id": admit.selected_brain_id,
                 "quota_allowed": admit.allowed,
+                **(extra_metadata or {}),
             },
             created_at=now,
         )
@@ -756,13 +785,76 @@ class ControlPlaneConductor:
         cur = await self.db.get_control_plane_action(action_id)
         if cur is None:
             return None
+        # Idempotency guard: already resolved actions are never re-launched or double-applied
+        if cur.status in ("approved", "rejected"):
+            return cur
         now = _utc_now()
         notes = (req.notes or "").strip()
-        new_detail = f"{cur.detail}\n\n[Human {req.decision}]: {notes}" if notes else cur.detail
+        detail_parts = [cur.detail]
+        launched_campaign_id = cur.campaign_id
+        new_meta = dict(cur.metadata or {})
+
+        # When approving a drafted upgrade proposal that has no Goal Campaign yet, launch
+        # an isolated-worktree Goal Campaign (respecting LLM Quota Governor & AGENTS.md).
+        if (
+            req.decision == "approved"
+            and cur.action_kind == "upgrade_proposal"
+            and not cur.campaign_id
+            and req.launch_campaign
+        ):
+            target_repo_id = new_meta.get("target_repo_id") or await self._find_self_repo_id()
+            if target_repo_id:
+                admit = await self.governor.admit_brain_call(
+                    requested_brain_id="auto",
+                    priority="control_plane",
+                    allow_reroute=True,
+                    record_action=True,
+                )
+                if admit.allowed:
+                    branch_name = cur.worktree_branch or f"agent-hub/cp-upgrade-{uuid.uuid4().hex[:6]}"
+                    upgrade_prompt = (
+                        f"[Approved Control Plane Upgrade — Isolated Branch '{branch_name}']\n"
+                        f"Title: {cur.title}\n\n"
+                        f"Objective:\n{cur.detail}\n\n"
+                        "Mandatory Guardrails (AGENTS.md):\n"
+                        "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
+                        "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
+                        "- Run `./scripts/verify_all.sh` and record verification status before finishing."
+                    )
+                    try:
+                        camp = await self.goal_orchestrator.create_goal(
+                            GoalCreateRequest(
+                                title=f"[Upgrade] {cur.title}"[:140],
+                                goal_prompt=upgrade_prompt,
+                                target_repo_ids=[str(target_repo_id)],
+                                allow_edits=True,
+                                security_profile="safe_sandbox",
+                                brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+                            )
+                        )
+                        launched_campaign_id = camp.id
+                        new_meta["launched_on_approve"] = True
+                        new_meta["selected_brain_id"] = admit.selected_brain_id
+                        detail_parts.append(
+                            f"[Approved] Launched isolated-worktree Goal Campaign '{camp.id}' "
+                            f"(brain: {admit.selected_brain_id or 'auto'})."
+                        )
+                    except Exception as exc:
+                        detail_parts.append(f"[Approved] Campaign launch deferred: {exc}")
+                else:
+                    detail_parts.append(
+                        f"[Approved] Deferred campaign launch due to LLM Quota Governor: {admit.reason}"
+                    )
+
+        if notes:
+            detail_parts.append(f"[Human {req.decision}]: {notes}")
+        new_detail = "\n\n".join(p for p in detail_parts if p)
         updated = await self.db.update_control_plane_action(
             action_id,
             status=req.decision,
             detail=new_detail[:2000],
+            campaign_id=launched_campaign_id,
+            metadata=new_meta,
             resolved_at=now,
         )
         return updated

@@ -1420,6 +1420,7 @@ class ControlPlaneUpgradeRequest(BaseModel):
 class ControlPlaneActionResolveRequest(BaseModel):
     decision: Literal["approved", "rejected"]
     notes: str = ""
+    launch_campaign: bool = True
 
 
 class ControlPlaneOverviewResponse(BaseModel):

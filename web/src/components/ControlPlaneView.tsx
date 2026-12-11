@@ -257,8 +257,12 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await api.resolveControlPlaneAction(actionId, { decision });
-      setNotice(`Upgrade proposal ${decision}.`);
+      const resolved = await api.resolveControlPlaneAction(actionId, { decision });
+      setNotice(
+        resolved.campaign_id && decision === "approved"
+          ? `Upgrade proposal approved — launched isolated-worktree campaign ${resolved.campaign_id}.`
+          : `Upgrade proposal ${decision}.`
+      );
       await load();
       onChanged?.();
     } catch (err) {
@@ -940,7 +944,17 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                     </div>
                     <span className="font-mono text-[10px] text-slate-500">{a.action_kind}</span>
                   </div>
-                  {a.detail && <p className="mt-1 text-[11px] text-slate-400">{a.detail}</p>}
+                  {a.detail && <p className="mt-1 whitespace-pre-line text-[11px] text-slate-400">{a.detail}</p>}
+                  {a.campaign_id && (
+                    <div className="mt-1.5">
+                      <button
+                        onClick={() => onOpenGoal(a.campaign_id!)}
+                        className="rounded border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/25"
+                      >
+                        Open Campaign {a.campaign_id}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))
             )}

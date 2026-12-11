@@ -248,3 +248,85 @@ async def test_control_plane_orchestrator_quotas_goals_agents_and_upgrades(tmp_p
             assert paused["paused"] is True and paused["status"] == "paused"
             resumed = (await client.post("/api/control-plane/resume")).json()
             assert resumed["paused"] is False and resumed["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_approved_upgrade_proposal_is_not_recreated_on_subsequent_heartbeats(
+    tmp_path: Path,
+) -> None:
+    """Regression test: once a human approves or rejects an auto-remediation upgrade proposal
+    for a recurring failure cluster, subsequent heartbeats must NOT re-create the same proposal
+    unless >= 2 brand-new failures happen strictly after resolution."""
+    from datetime import UTC, datetime, timedelta
+
+    from agent_hub.models import RunRecord
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = load_config(
+        roots=[ws],
+        data_dir=tmp_path / "data",
+        config_dir=tmp_path / "cfg",
+        include_global_dirs=False,
+    )
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            db = app.state.db
+            t0 = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+            t1 = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+
+            for idx, ts in enumerate((t0, t1)):
+                await db.create_run(
+                    RunRecord(
+                        id=f"run_fail_{idx}",
+                        asset_name="spec-kit",
+                        adapter="coding-cli",
+                        runner_cli="agy",
+                        target_path=str(ws),
+                        isolation_mode="direct",
+                        exec_mode="stream",
+                        status="failed",
+                        exit_code=1,
+                        log_path=str(tmp_path / f"fail_{idx}.log"),
+                        artifact_dir=str(tmp_path / f"art_{idx}"),
+                        started_at=ts,
+                        finished_at=ts,
+                    )
+                )
+
+            # Tick 1 drafts exactly 1 proposal
+            await client.post("/api/control-plane/tick")
+            ov1 = (await client.get("/api/control-plane")).json()
+            assert len(ov1["pending_upgrades"]) == 1
+            prop_id = ov1["pending_upgrades"][0]["id"]
+
+            # Tick 2 while still pending -> still only 1 proposal
+            await client.post("/api/control-plane/tick")
+            ov2 = (await client.get("/api/control-plane")).json()
+            assert len(ov2["pending_upgrades"]) == 1
+
+            # Human approves the proposal
+            res = await client.post(
+                f"/api/control-plane/actions/{prop_id}/resolve",
+                json={"decision": "approved", "launch_campaign": False},
+            )
+            assert res.status_code == 200 and res.json()["status"] == "approved"
+
+            # Subsequent heartbeats MUST NOT re-create the same proposal!
+            for _ in range(3):
+                await client.post("/api/control-plane/tick")
+            ov3 = (await client.get("/api/control-plane")).json()
+            assert len(ov3["pending_upgrades"]) == 0
+            all_props = [a for a in ov3["actions"] if a["action_kind"] == "upgrade_proposal"]
+            assert len(all_props) == 1
+
+            # Idempotent re-resolve returns existing approved record without error
+            res_again = await client.post(
+                f"/api/control-plane/actions/{prop_id}/resolve",
+                json={"decision": "approved"},
+            )
+            assert res_again.status_code == 200 and res_again.json()["status"] == "approved"
+
