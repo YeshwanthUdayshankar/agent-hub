@@ -15,7 +15,7 @@ agent-hub/
 │   └── ENGINEERING_CONTRACT.md    # Layer test-sync & HITL rules
 ├── src/agent_hub/                 # Python 3.12+ FastAPI daemon, Goal Orchestrator, 4-tier sandbox, Ed25519 licensing
 ├── web/                           # React 18 + Vite + Tailwind v4 + xterm.js SPA
-│   └── e2e/ui.e2e.mjs             # 22 real-browser Playwright E2E journeys against live FastAPI
+│   └── e2e/ui.e2e.mjs             # 26 real-browser Playwright E2E journeys against live FastAPI
 ├── site/index.html                # Zero-dependency public landing & Polar.sh pricing page (GitHub Pages)
 ├── scripts/
 │   ├── verify_all.sh              # Canonical 6-layer verification gate (MUST pass before PR/review)
