@@ -35,6 +35,30 @@ class LearningPolicy(BaseModel):
     block_learning_from_quarantine: bool = True
 
 
+class ControlPlanePolicy(BaseModel):
+    """Filesystem ceiling (`policy.yaml`) capping every Control Plane agent's permissions."""
+
+    max_agent_tier: str = "L3_delegator"  # L0_observer | L1_advisor | L2_sandboxed_executor | L3_delegator
+    allow_agent_goal_launch: bool = True
+    allow_agent_spawning: bool = True
+    require_human_approval_for_upgrades: bool = True
+    forbid_unrestricted_control_plane: bool = True
+    global_denied_write_globs: list[str] = Field(
+        default_factory=lambda: [
+            ".github/workflows/**",
+            "scripts/issue_license.py",
+            "**/policy.yaml",
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+        ]
+    )
+    global_allowed_domains: list[str] = Field(default_factory=list)
+    max_agent_daily_tokens: int | None = Field(default=None, ge=0)
+    max_agent_daily_usd: float | None = Field(default=None, ge=0.0)
+
+
 class OrgPolicy(BaseModel):
     enabled: bool = True
     forbid_unrestricted: bool = False
@@ -46,6 +70,7 @@ class OrgPolicy(BaseModel):
     blocked_domains: list[str] = Field(default_factory=list)
     allowed_domains_only: list[str] = Field(default_factory=list)
     learning: LearningPolicy = Field(default_factory=LearningPolicy)
+    control_plane: ControlPlanePolicy = Field(default_factory=ControlPlanePolicy)
 
 
 def policy_file_path(cfg: HubConfig) -> Path:

@@ -1231,6 +1231,32 @@ ControlPlaneAgentStatus = Literal["idle", "running", "throttled", "error"]
 ControlPlaneExecutionMode = Literal["deterministic", "hybrid", "llm"]
 ControlPlaneTriggerMode = Literal["every_tick", "interval", "on_failure", "manual"]
 ControlPlaneAutonomyLevel = Literal["observe", "propose_upgrade", "run_goal"]
+ControlPlanePermissionTier = Literal[
+    "L0_observer",
+    "L1_advisor",
+    "L2_sandboxed_executor",
+    "L3_delegator",
+]
+ControlPlanePermissionAction = Literal[
+    "read_state",
+    "run_probe",
+    "call_llm",
+    "propose_upgrade",
+    "launch_goal",
+    "invoke_asset",
+    "spawn_agent",
+    "modify_quota",
+    "modify_core_goal",
+    # L4 Human-Only immutable actions (always denied to agents)
+    "push_main",
+    "create_release_tag",
+    "sign_license",
+    "send_external_email",
+    "disable_sandbox",
+    "edit_own_permissions",
+    "approve_own_upgrade",
+    "modify_org_policy",
+]
 ControlPlaneQuotaState = Literal["healthy", "soft_reroute", "hard_reserved", "cooldown", "unlimited"]
 ControlPlaneActionKind = Literal[
     "heartbeat",
@@ -1241,6 +1267,7 @@ ControlPlaneActionKind = Literal[
     "agent_spawn",
     "llm_reasoning",
     "health_check",
+    "permission_denied",
 ]
 ControlPlaneActionStatus = Literal[
     "completed",
@@ -1293,6 +1320,57 @@ class ControlPlaneGoalRecord(BaseModel):
     updated_at: str = ""
 
 
+class AgentPermissionPolicy(BaseModel):
+    """Deterministic, deny-by-default permission boundary for a Control Plane agent.
+
+    Compiled directly into SHA-256 kernel-enforced `ExecutionMandate` objects whenever an
+    agent launches a Goal or Run, and capped by the filesystem `policy.yaml` ceiling.
+    """
+
+    tier: ControlPlanePermissionTier = "L1_advisor"
+    allowed_actions: list[str] = Field(default_factory=list)
+    allowed_probes: list[str] = Field(default_factory=list)
+    allowed_asset_ids: list[str] = Field(default_factory=list)
+    allowed_repo_ids: list[str] = Field(default_factory=list)
+    allow_edits: bool = False
+    allowed_write_globs: list[str] = Field(default_factory=list)
+    denied_write_globs: list[str] = Field(default_factory=list)
+    security_profile: SecurityProfile = "safe_sandbox"
+    allowed_domains: list[str] = Field(default_factory=list)
+    allow_llm_calls: bool = False
+    allow_goal_launch: bool = False
+    allow_spawn_agents: bool = False
+    max_runs_per_day: int = Field(default=48, ge=0, le=1000)
+    max_tokens_per_day: int = Field(default=0, ge=0, le=50_000_000)
+    max_cost_usd_per_day: float = Field(default=0.0, ge=0.0, le=500.0)
+    max_duration_seconds: int = Field(default=600, ge=10, le=7200)
+    policy_hash: str = ""
+
+
+class PermissionDecision(BaseModel):
+    allowed: bool
+    agent_id: str
+    action: str
+    rule_id: str
+    reason: str
+    effective_tier: ControlPlanePermissionTier = "L0_observer"
+    policy_hash: str = ""
+    requires_human_approval: bool = False
+
+
+class ControlPlanePermissionCheckRequest(BaseModel):
+    action: str = Field(min_length=2, max_length=64)
+    repo_id: str | None = None
+    probe_id: str | None = None
+    asset_id: str | None = None
+    domains: list[str] = Field(default_factory=list)
+    allow_edits: bool = False
+    security_profile: SecurityProfile | None = None
+    estimated_tokens: int = Field(default=0, ge=0)
+    estimated_cost_usd: float = Field(default=0.0, ge=0.0)
+    child_tier: ControlPlanePermissionTier | None = None
+
+
 class ControlPlaneAgentRecord(BaseModel):
     id: str
     name: str
@@ -1308,6 +1386,7 @@ class ControlPlaneAgentRecord(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     bound_asset_ids: list[str] = Field(default_factory=list)
     target_repo_ids: list[str] = Field(default_factory=list)
+    permission_policy: AgentPermissionPolicy = Field(default_factory=AgentPermissionPolicy)
     is_builtin: bool = False
     last_run_at: str | None = None
     last_summary: str = ""
@@ -1396,6 +1475,9 @@ class ControlPlaneAgentCreateRequest(BaseModel):
     capabilities: list[str] = Field(default_factory=list)
     bound_asset_ids: list[str] = Field(default_factory=list)
     target_repo_ids: list[str] = Field(default_factory=list)
+    permission_tier: ControlPlanePermissionTier | None = None
+    permission_policy: AgentPermissionPolicy | None = None
+    spawned_by_agent_id: str | None = None
 
 
 class ControlPlaneAgentUpdateRequest(BaseModel):
@@ -1410,6 +1492,8 @@ class ControlPlaneAgentUpdateRequest(BaseModel):
     capabilities: list[str] | None = None
     bound_asset_ids: list[str] | None = None
     target_repo_ids: list[str] | None = None
+    permission_tier: ControlPlanePermissionTier | None = None
+    permission_policy: AgentPermissionPolicy | None = None
 
 
 class ControlPlaneQuotaPolicyUpdateRequest(BaseModel):

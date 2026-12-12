@@ -75,6 +75,7 @@ SPECIALIST_BLUEPRINTS: list[dict[str, Any]] = [
         "trigger_mode": "interval",
         "interval_minutes": 360,
         "autonomy_level": "propose_upgrade",
+        "permission_tier": "L1_advisor",
         "capabilities": ["sbom_inventory_check", "sarif_open_findings"],
     },
     {
@@ -90,6 +91,7 @@ SPECIALIST_BLUEPRINTS: list[dict[str, Any]] = [
         "trigger_mode": "interval",
         "interval_minutes": 720,
         "autonomy_level": "propose_upgrade",
+        "permission_tier": "L1_advisor",
         "capabilities": ["docs_drift_check", "git_hygiene_check"],
     },
     {
@@ -104,6 +106,7 @@ SPECIALIST_BLUEPRINTS: list[dict[str, Any]] = [
         "trigger_mode": "interval",
         "interval_minutes": 120,
         "autonomy_level": "observe",
+        "permission_tier": "L0_observer",
         "capabilities": ["git_hygiene_check"],
     },
     {
@@ -118,6 +121,7 @@ SPECIALIST_BLUEPRINTS: list[dict[str, Any]] = [
         "trigger_mode": "interval",
         "interval_minutes": 180,
         "autonomy_level": "observe",
+        "permission_tier": "L0_observer",
         "capabilities": ["cost_burn_check", "quota_probe"],
     },
     {
@@ -133,6 +137,7 @@ SPECIALIST_BLUEPRINTS: list[dict[str, Any]] = [
         "trigger_mode": "on_failure",
         "interval_minutes": 60,
         "autonomy_level": "propose_upgrade",
+        "permission_tier": "L1_advisor",
         "capabilities": ["failure_cluster_scan", "sarif_open_findings"],
     },
 ]

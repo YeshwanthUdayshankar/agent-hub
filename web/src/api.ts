@@ -1266,6 +1266,8 @@ export const api = {
     capabilities?: string[];
     bound_asset_ids?: string[];
     target_repo_ids?: string[];
+    permission_tier?: import("./types").ControlPlanePermissionTier;
+    permission_policy?: Partial<import("./types").AgentPermissionPolicy>;
   }) =>
     request<import("./types").ControlPlaneAgentRecord>("/api/control-plane/agents", {
       method: "POST",
@@ -1285,10 +1287,36 @@ export const api = {
       capabilities?: string[];
       bound_asset_ids?: string[];
       target_repo_ids?: string[];
+      permission_tier?: import("./types").ControlPlanePermissionTier;
+      permission_policy?: Partial<import("./types").AgentPermissionPolicy>;
     }
   ) =>
     request<import("./types").ControlPlaneAgentRecord>(`/api/control-plane/agents/${agentId}`, {
       method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  checkControlPlaneAgentPermission: (
+    agentId: string,
+    payload: {
+      action: string;
+      repo_id?: string | null;
+      probe_id?: string | null;
+      asset_id?: string | null;
+      domains?: string[];
+      allow_edits?: boolean;
+      security_profile?: import("./types").SecurityProfile | null;
+      estimated_tokens?: number;
+      estimated_cost_usd?: number;
+      child_tier?: import("./types").ControlPlanePermissionTier | null;
+    }
+  ) =>
+    request<{
+      decision: import("./types").PermissionDecision;
+      effective_policy: import("./types").AgentPermissionPolicy;
+      compiled_mandate: Record<string, unknown>;
+      runs_today: number;
+    }>(`/api/control-plane/agents/${agentId}/permissions/check`, {
+      method: "POST",
       body: JSON.stringify(payload),
     }),
   runControlPlaneAgent: (agentId: string) =>

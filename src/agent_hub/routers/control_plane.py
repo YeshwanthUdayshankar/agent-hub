@@ -6,6 +6,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from agent_hub.control_plane.permissions import (
+    HUMAN_ONLY_FORBIDDEN_ACTIONS,
+    PERMISSION_TIER_CATALOG,
+)
 from agent_hub.models import (
     ControlPlaneActionRecord,
     ControlPlaneActionResolveRequest,
@@ -17,6 +21,7 @@ from agent_hub.models import (
     ControlPlaneGoalRecord,
     ControlPlaneGoalUpdateRequest,
     ControlPlaneOverviewResponse,
+    ControlPlanePermissionCheckRequest,
     ControlPlaneQuotaCheckRequest,
     ControlPlaneQuotaDecision,
     ControlPlaneQuotaPolicyRecord,
@@ -25,6 +30,7 @@ from agent_hub.models import (
     ControlPlaneUpgradeRequest,
     UpgradeReasoningScorecard,
 )
+from agent_hub.policy import load_policy
 
 router = APIRouter()
 
@@ -144,18 +150,47 @@ async def get_control_plane_catalog(request: Request) -> dict[str, Any]:
     return await _cp(request).get_catalog()
 
 
+@router.get("/api/control-plane/permissions/tiers")
+async def get_control_plane_permission_tiers(request: Request) -> dict[str, Any]:
+    org_pol = load_policy(_cp(request).config)
+    return {
+        "tiers": PERMISSION_TIER_CATALOG,
+        "human_only_actions": [
+            {"action": k, "reason": v} for k, v in HUMAN_ONLY_FORBIDDEN_ACTIONS.items()
+        ],
+        "ceiling": org_pol.control_plane.model_dump(),
+    }
+
+
 @router.get("/api/control-plane/agents", response_model=list[ControlPlaneAgentRecord])
 async def list_control_plane_agents(request: Request) -> list[ControlPlaneAgentRecord]:
     cp = _cp(request)
     await cp.bootstrap()
-    return await cp.db.list_control_plane_agents()
+    return [cp._effective_agent_view(a) for a in await cp.db.list_control_plane_agents()]
 
 
 @router.post("/api/control-plane/agents", response_model=ControlPlaneAgentRecord)
 async def spawn_control_plane_agent(
     request: Request, req: ControlPlaneAgentCreateRequest
 ) -> ControlPlaneAgentRecord:
-    return await _cp(request).spawn_agent(req)
+    try:
+        return await _cp(request).spawn_agent(req)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/control-plane/agents/{agent_id}/permissions/check")
+async def check_control_plane_agent_permission(
+    request: Request,
+    agent_id: str,
+    req: ControlPlanePermissionCheckRequest,
+) -> dict[str, Any]:
+    res = await _cp(request).check_agent_permission(agent_id, req)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"Control Plane agent not found: {agent_id}")
+    return res
 
 
 @router.patch("/api/control-plane/agents/{agent_id}", response_model=ControlPlaneAgentRecord)

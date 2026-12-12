@@ -22,6 +22,15 @@ from typing import Any
 
 from agent_hub.config import HubConfig
 from agent_hub.control_plane.llm_governor import LLMGovernor
+from agent_hub.control_plane.permissions import (
+    HUMAN_ONLY_FORBIDDEN_ACTIONS,
+    PERMISSION_TIER_CATALOG,
+    authorize_agent_action,
+    build_policy_for_tier,
+    compile_agent_permission_policy,
+    compile_execution_mandate_for_agent,
+    infer_default_tier,
+)
 from agent_hub.control_plane.probes import (
     BUILTIN_PROBES,
     SPECIALIST_BLUEPRINTS,
@@ -43,11 +52,13 @@ from agent_hub.models import (
     ControlPlaneGoalRecord,
     ControlPlaneGoalUpdateRequest,
     ControlPlaneOverviewResponse,
+    ControlPlanePermissionCheckRequest,
     ControlPlaneStateRecord,
     ControlPlaneUpgradeRequest,
     GoalCreateRequest,
     UpgradeReasoningScorecard,
 )
+from agent_hub.policy import load_policy
 from agent_hub.runner.goal_orchestrator import GoalOrchestrator
 
 logger = logging.getLogger(__name__)
@@ -76,6 +87,7 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
         "trigger_mode": "every_tick",
         "interval_minutes": 1,
         "autonomy_level": "propose_upgrade",
+        "permission_tier": "L3_delegator",
         "capabilities": ["orchestrate", "delegate", "spawn_agents", "propose_upgrades"],
         "is_builtin": True,
     },
@@ -92,6 +104,7 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
         "trigger_mode": "every_tick",
         "interval_minutes": 1,
         "autonomy_level": "observe",
+        "permission_tier": "L1_advisor",
         "capabilities": ["quota_probe", "soft_reroute", "hard_reserve", "failover"],
         "is_builtin": True,
     },
@@ -108,6 +121,7 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
         "trigger_mode": "on_failure",
         "interval_minutes": 60,
         "autonomy_level": "propose_upgrade",
+        "permission_tier": "L2_sandboxed_executor",
         "capabilities": ["worktree_upgrade", "verify_all", "pr_proposal"],
         "is_builtin": True,
     },
@@ -124,6 +138,7 @@ CORE_AGENTS_SEED: list[dict[str, Any]] = [
         "trigger_mode": "every_tick",
         "interval_minutes": 1,
         "autonomy_level": "observe",
+        "permission_tier": "L0_observer",
         "capabilities": ["failure_cluster_scan", "health_check", "anomaly_detection"],
         "is_builtin": True,
     },
@@ -206,12 +221,18 @@ class ControlPlaneConductor:
         now = _utc_now()
         await self.db.get_control_plane_state()
 
+        org_pol = load_policy(self.config)
         existing_agents = {a.id: a for a in await self.db.list_control_plane_agents()}
         for spec in CORE_AGENTS_SEED:
             prev = existing_agents.get(spec["id"])
             if prev is not None:
-                # Backfill new v9 contract fields on existing seeded built-in agents
-                if not prev.is_builtin or (prev.execution_mode != spec["execution_mode"] and prev.role == spec["role"]):
+                # Backfill new v9/v10 contract fields on existing seeded built-in agents
+                needs_perm_hash = not (prev.permission_policy and prev.permission_policy.policy_hash)
+                if (
+                    not prev.is_builtin
+                    or needs_perm_hash
+                    or (prev.execution_mode != spec["execution_mode"] and prev.role == spec["role"])
+                ):
                     prev.is_builtin = True
                     prev.execution_mode = spec["execution_mode"]
                     prev.trigger_mode = spec["trigger_mode"]
@@ -219,9 +240,20 @@ class ControlPlaneConductor:
                     prev.autonomy_level = spec["autonomy_level"]
                     if not prev.capabilities:
                         prev.capabilities = list(spec["capabilities"])
+                    if needs_perm_hash:
+                        prev.permission_policy = build_policy_for_tier(
+                            spec["permission_tier"],
+                            allowed_probes=[c for c in spec["capabilities"] if c in {p["id"] for p in BUILTIN_PROBES}],
+                            org_policy=org_pol,
+                        )
                     prev.updated_at = now
                     await self.db.upsert_control_plane_agent(prev)
                 continue
+            seeded_perm = build_policy_for_tier(
+                spec["permission_tier"],
+                allowed_probes=[c for c in spec["capabilities"] if c in {p["id"] for p in BUILTIN_PROBES}],
+                org_policy=org_pol,
+            )
             await self.db.upsert_control_plane_agent(
                 ControlPlaneAgentRecord(
                     id=spec["id"],
@@ -236,6 +268,7 @@ class ControlPlaneConductor:
                     interval_minutes=spec["interval_minutes"],
                     autonomy_level=spec["autonomy_level"],
                     capabilities=list(spec["capabilities"]),
+                    permission_policy=seeded_perm,
                     is_builtin=True,
                     created_at=now,
                     updated_at=now,
@@ -720,13 +753,116 @@ class ControlPlaneConductor:
         self.wake()
         return cur
 
+    async def _record_permission_denial(
+        self,
+        *,
+        agent_id: str,
+        action: str,
+        rule_id: str,
+        reason: str,
+        policy_hash: str = "",
+        extra_meta: dict[str, Any] | None = None,
+    ) -> ControlPlaneActionRecord:
+        now = _utc_now()
+        sev = "high" if rule_id in ("RULE_L4_HUMAN_ONLY", "RULE_DELEGATION_ESCALATION", "RULE_SANDBOX_REQUIRED") else "warning"
+        rec = ControlPlaneActionRecord(
+            id=f"cpa_{uuid.uuid4().hex[:10]}",
+            agent_id=agent_id,
+            action_kind="permission_denied",
+            severity=sev,  # type: ignore[arg-type]
+            title=f"Permission denied ({rule_id}): {action}",
+            detail=reason[:1200],
+            status="rejected",
+            metadata={
+                "rule_id": rule_id,
+                "action": action,
+                "policy_hash": policy_hash,
+                **(extra_meta or {}),
+            },
+            created_at=now,
+            resolved_at=now,
+        )
+        await self.db.insert_control_plane_action(rec)
+        return rec
+
+    async def _count_agent_runs_24h(self, agent_id: str) -> int:
+        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+        recent = await self.db.list_control_plane_actions(limit=200)
+        return sum(
+            1
+            for a in recent
+            if a.agent_id == agent_id
+            and a.action_kind in ("health_check", "upgrade_proposal", "quota_probe")
+            and (a.created_at or "") >= cutoff
+        )
+
+    def _effective_agent_view(self, agent: ControlPlaneAgentRecord) -> ControlPlaneAgentRecord:
+        """Apply the live filesystem `policy.yaml` ceiling to an agent's effective boundary."""
+        org_pol = load_policy(self.config)
+        eff = compile_agent_permission_policy(agent.permission_policy, org_policy=org_pol)
+        if eff.policy_hash != agent.permission_policy.policy_hash:
+            return agent.model_copy(update={"permission_policy": eff})
+        return agent
+
     async def spawn_agent(
         self, req: ControlPlaneAgentCreateRequest
     ) -> ControlPlaneAgentRecord:
         await self.bootstrap()
         now = _utc_now()
+        org_pol = load_policy(self.config)
         exec_mode = req.execution_mode
         brain_pref = "deterministic" if exec_mode == "deterministic" else req.brain_preference
+        clean_caps = list(dict.fromkeys(c.strip() for c in req.capabilities if c.strip()))
+        clean_assets = list(dict.fromkeys(a.strip() for a in req.bound_asset_ids if a.strip()))
+        clean_repos = list(dict.fromkeys(r.strip() for r in req.target_repo_ids if r.strip()))
+        known_probes = {p["id"] for p in BUILTIN_PROBES}
+        derived_probes = [c for c in clean_caps if c in known_probes]
+
+        if req.permission_policy is not None:
+            raw_pol = req.permission_policy.model_copy(
+                update={
+                    "allowed_asset_ids": req.permission_policy.allowed_asset_ids or clean_assets,
+                    "allowed_repo_ids": req.permission_policy.allowed_repo_ids or clean_repos,
+                    "allowed_probes": req.permission_policy.allowed_probes or derived_probes,
+                }
+            )
+            eff_policy = compile_agent_permission_policy(raw_pol, org_policy=org_pol)
+        else:
+            tier = req.permission_tier or infer_default_tier(
+                role=req.role,
+                execution_mode=exec_mode,
+                autonomy_level=req.autonomy_level,
+            )
+            eff_policy = build_policy_for_tier(
+                tier,
+                allowed_probes=derived_probes,
+                allowed_asset_ids=clean_assets,
+                allowed_repo_ids=clean_repos,
+                org_policy=org_pol,
+            )
+
+        # If spawned by another Control Plane agent, enforce monotonic privilege attenuation (child <= parent)
+        if req.spawned_by_agent_id:
+            parent = await self.db.get_control_plane_agent(req.spawned_by_agent_id)
+            if parent is None:
+                raise ValueError(f"Spawning parent agent not found: {req.spawned_by_agent_id}")
+            dec = authorize_agent_action(
+                parent,
+                "spawn_agent",
+                org_policy=org_pol,
+                child_policy=eff_policy,
+            )
+            if not dec.allowed:
+                await self._record_permission_denial(
+                    agent_id=parent.id,
+                    action="spawn_agent",
+                    rule_id=dec.rule_id,
+                    reason=dec.reason,
+                    policy_hash=dec.policy_hash,
+                    extra_meta={"requested_child_name": req.name.strip(), "requested_child_tier": eff_policy.tier},
+                )
+                raise PermissionError(dec.reason)
+
         rec = ControlPlaneAgentRecord(
             id=f"agent_{_slugify(req.name).replace('-', '_')}_{uuid.uuid4().hex[:4]}",
             name=req.name.strip(),
@@ -739,9 +875,10 @@ class ControlPlaneConductor:
             trigger_mode=req.trigger_mode,
             interval_minutes=int(req.interval_minutes),
             autonomy_level=req.autonomy_level,
-            capabilities=list(dict.fromkeys(c.strip() for c in req.capabilities if c.strip())),
-            bound_asset_ids=list(dict.fromkeys(a.strip() for a in req.bound_asset_ids if a.strip())),
-            target_repo_ids=list(dict.fromkeys(r.strip() for r in req.target_repo_ids if r.strip())),
+            capabilities=clean_caps,
+            bound_asset_ids=clean_assets,
+            target_repo_ids=clean_repos,
+            permission_policy=eff_policy,
             is_builtin=False,
             created_at=now,
             updated_at=now,
@@ -750,16 +887,21 @@ class ControlPlaneConductor:
         await self.db.insert_control_plane_action(
             ControlPlaneActionRecord(
                 id=f"cpa_{uuid.uuid4().hex[:10]}",
-                agent_id="agent_conductor",
+                agent_id=req.spawned_by_agent_id or "agent_conductor",
                 action_kind="agent_spawn",
                 severity="info",
                 title=f"Spawned specialist agent: {rec.name}",
                 detail=(
+                    f"Tier: {eff_policy.tier} (policy:{eff_policy.policy_hash[:10]}) · "
                     f"Mode: {rec.execution_mode} · Trigger: {rec.trigger_mode} · "
-                    f"Autonomy: {rec.autonomy_level} · Capabilities: {', '.join(rec.capabilities) or 'custom'}"
+                    f"Capabilities: {', '.join(rec.capabilities) or 'custom'}"
                 )[:400],
                 status="completed",
-                metadata={"spawned_agent_id": rec.id},
+                metadata={
+                    "spawned_agent_id": rec.id,
+                    "permission_tier": eff_policy.tier,
+                    "policy_hash": eff_policy.policy_hash,
+                },
                 created_at=now,
             )
         )
@@ -771,6 +913,7 @@ class ControlPlaneConductor:
         cur = await self.db.get_control_plane_agent(agent_id)
         if cur is None:
             return None
+        org_pol = load_policy(self.config)
         fs = req.model_fields_set
         if "name" in fs and req.name is not None:
             cur.name = req.name.strip()
@@ -796,8 +939,80 @@ class ControlPlaneConductor:
             cur.bound_asset_ids = list(dict.fromkeys(a.strip() for a in req.bound_asset_ids if a.strip()))
         if "target_repo_ids" in fs and req.target_repo_ids is not None:
             cur.target_repo_ids = list(dict.fromkeys(r.strip() for r in req.target_repo_ids if r.strip()))
+
+        known_probes = {p["id"] for p in BUILTIN_PROBES}
+        derived_probes = [c for c in cur.capabilities if c in known_probes]
+        if "permission_policy" in fs and req.permission_policy is not None:
+            cur.permission_policy = compile_agent_permission_policy(
+                req.permission_policy, org_policy=org_pol
+            )
+        elif "permission_tier" in fs and req.permission_tier is not None:
+            cur.permission_policy = build_policy_for_tier(
+                req.permission_tier,
+                allowed_probes=derived_probes,
+                allowed_asset_ids=cur.bound_asset_ids,
+                allowed_repo_ids=cur.target_repo_ids,
+                org_policy=org_pol,
+            )
+        else:
+            # Keep policy repo/asset/probe allowlists synced when scope changes
+            updated_pol = cur.permission_policy.model_copy(
+                update={
+                    "allowed_repo_ids": list(cur.target_repo_ids)
+                    if "target_repo_ids" in fs
+                    else list(cur.permission_policy.allowed_repo_ids),
+                    "allowed_asset_ids": list(cur.bound_asset_ids)
+                    if "bound_asset_ids" in fs
+                    else list(cur.permission_policy.allowed_asset_ids),
+                    "allowed_probes": derived_probes
+                    if "capabilities" in fs
+                    else list(cur.permission_policy.allowed_probes),
+                }
+            )
+            cur.permission_policy = compile_agent_permission_policy(updated_pol, org_policy=org_pol)
         cur.updated_at = _utc_now()
         return await self.db.upsert_control_plane_agent(cur)
+
+    async def check_agent_permission(
+        self, agent_id: str, req: ControlPlanePermissionCheckRequest
+    ) -> dict[str, Any] | None:
+        await self.bootstrap()
+        ag = await self.db.get_control_plane_agent(agent_id)
+        if ag is None:
+            return None
+        org_pol = load_policy(self.config)
+        runs_24h = await self._count_agent_runs_24h(ag.id)
+        child_pol = (
+            build_policy_for_tier(req.child_tier, org_policy=org_pol) if req.child_tier is not None else None
+        )
+        decision = authorize_agent_action(
+            ag,
+            req.action,
+            org_policy=org_pol,
+            repo_id=req.repo_id,
+            probe_id=req.probe_id,
+            asset_id=req.asset_id,
+            domains=req.domains,
+            allow_edits=req.allow_edits,
+            security_profile=req.security_profile,
+            runs_today=runs_24h,
+            estimated_tokens=req.estimated_tokens,
+            estimated_cost_usd=req.estimated_cost_usd,
+            child_policy=child_pol,
+        )
+        compiled_mandate = compile_execution_mandate_for_agent(
+            ag,
+            title=f"Preview mandate: {ag.name} ({req.action})",
+            org_policy=org_pol,
+            allow_edits_override=req.allow_edits,
+        )
+        eff_pol = compile_agent_permission_policy(ag.permission_policy, org_policy=org_pol)
+        return {
+            "decision": decision.model_dump(),
+            "effective_policy": eff_pol.model_dump(),
+            "compiled_mandate": compiled_mandate.model_dump(),
+            "runs_today": runs_24h,
+        }
 
     async def delete_agent(self, agent_id: str) -> bool:
         cur = await self.db.get_control_plane_agent(agent_id)
@@ -813,52 +1028,140 @@ class ControlPlaneConductor:
         *,
         reason: str = "manual",
     ) -> dict[str, Any]:
-        """Run a custom specialist agent using its configured deterministic probes,
-        bound Library assets, autonomy level, and LLM Quota Governor guardrails."""
+        """Run a custom specialist agent through the deterministic Permission PEP,
+        using its allowlisted probes, repo scope, and compiled ExecutionMandate bounds."""
         now = _utc_now()
+        org_pol = load_policy(self.config)
+        runs_24h = await self._count_agent_runs_24h(agent.id)
+
+        # 1. Fail-closed PEP gate before executing probes
+        probe_gate = authorize_agent_action(
+            agent,
+            "run_probe",
+            org_policy=org_pol,
+            runs_today=runs_24h,
+        )
+        if not probe_gate.allowed:
+            denial = await self._record_permission_denial(
+                agent_id=agent.id,
+                action="run_probe",
+                rule_id=probe_gate.rule_id,
+                reason=probe_gate.reason,
+                policy_hash=probe_gate.policy_hash,
+            )
+            await self._touch_agent(agent.id, status="throttled", summary=f"Blocked: {probe_gate.reason}")
+            return {
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "execution_mode": agent.execution_mode,
+                "probes_run": [],
+                "findings": [],
+                "summary": f"Permission denied ({probe_gate.rule_id}): {probe_gate.reason}",
+                "action": denial.model_dump(),
+                "permission_denied": True,
+            }
+
+        eff_pol = compile_agent_permission_policy(agent.permission_policy, org_policy=org_pol)
+        allowed_caps: list[str] = []
+        for cap in agent.capabilities:
+            cap_dec = authorize_agent_action(agent, "run_probe", org_policy=org_pol, probe_id=cap)
+            if cap_dec.allowed:
+                allowed_caps.append(cap)
+            else:
+                await self._record_permission_denial(
+                    agent_id=agent.id,
+                    action="run_probe",
+                    rule_id=cap_dec.rule_id,
+                    reason=cap_dec.reason,
+                    policy_hash=cap_dec.policy_hash,
+                    extra_meta={"probe_id": cap},
+                )
+
+        scoped_repos = list(eff_pol.allowed_repo_ids or agent.target_repo_ids) or None
         probe_res = await execute_deterministic_probes(
             config=self.config,
             db=self.db,
-            capabilities=agent.capabilities,
-            target_repo_ids=agent.target_repo_ids or None,
+            capabilities=allowed_caps,
+            target_repo_ids=scoped_repos,
         )
         findings: list[dict[str, Any]] = list(probe_res["findings"])
         summary: str = str(probe_res["summary"])
         severity: str = str(probe_res["highest_severity"])
         created_action: ControlPlaneActionRecord | None = None
 
-        # Act on findings according to agent.autonomy_level (safe default: propose_upgrade)
+        # 2. Act on findings ONLY if authorized by the agent's deterministic permission boundary
         if findings and agent.autonomy_level in ("propose_upgrade", "run_goal"):
-            sig = f"{agent.id}:{findings[0]['probe']}:{findings[0]['title']}"
-            recent_props = await self.db.list_control_plane_actions(
-                limit=50, action_kind="upgrade_proposal"
+            prop_dec = authorize_agent_action(
+                agent,
+                "propose_upgrade",
+                org_policy=org_pol,
+                repo_id=scoped_repos[0] if scoped_repos else None,
             )
-            already = any(
-                (a.metadata or {}).get("anomaly_signature") == sig
-                and a.status in ("pending_approval", "running", "approved", "rejected")
-                for a in recent_props
-            )
-            if not already:
-                detail_lines = [
-                    f"Specialist agent '{agent.name}' ({agent.execution_mode}) detected {len(findings)} finding(s):"
-                ]
-                for f in findings:
-                    detail_lines.append(f"- [{f['severity']}] {f['title']}: {f['detail']}")
-                if agent.bound_asset_ids:
-                    detail_lines.append(f"Bound Library assets: {', '.join(agent.bound_asset_ids)}")
-
-                launch_now = agent.autonomy_level == "run_goal" and agent.execution_mode != "deterministic"
-                created_action = await self.propose_app_upgrade(
-                    ControlPlaneUpgradeRequest(
-                        title=f"[{agent.name}] {findings[0]['title']}"[:180],
-                        objective="\n".join(detail_lines),
-                        target_repo_id=agent.target_repo_ids[0] if agent.target_repo_ids else None,
-                        launch_campaign=launch_now,
-                    ),
-                    triggered_by=agent.id,
-                    extra_metadata={"anomaly_signature": sig, "probes_run": probe_res["probes_run"]},
+            if not prop_dec.allowed:
+                await self._record_permission_denial(
+                    agent_id=agent.id,
+                    action="propose_upgrade",
+                    rule_id=prop_dec.rule_id,
+                    reason=prop_dec.reason,
+                    policy_hash=prop_dec.policy_hash,
                 )
-                summary = f"{summary} · Queued proposal ({created_action.status})."
+                summary = f"{summary} · Proposal skipped ({prop_dec.rule_id})."
+            else:
+                sig = f"{agent.id}:{findings[0]['probe']}:{findings[0]['title']}"
+                recent_props = await self.db.list_control_plane_actions(
+                    limit=50, action_kind="upgrade_proposal"
+                )
+                already = any(
+                    (a.metadata or {}).get("anomaly_signature") == sig
+                    and a.status in ("pending_approval", "running", "approved", "rejected")
+                    for a in recent_props
+                )
+                if not already:
+                    detail_lines = [
+                        f"Specialist agent '{agent.name}' ({agent.execution_mode}, {eff_pol.tier}) detected {len(findings)} finding(s):"
+                    ]
+                    for f in findings:
+                        detail_lines.append(f"- [{f['severity']}] {f['title']}: {f['detail']}")
+                    if agent.bound_asset_ids:
+                        detail_lines.append(f"Bound Library assets: {', '.join(agent.bound_asset_ids)}")
+
+                    wants_launch = agent.autonomy_level == "run_goal" and agent.execution_mode != "deterministic"
+                    launch_now = False
+                    if wants_launch:
+                        goal_dec = authorize_agent_action(
+                            agent,
+                            "launch_goal",
+                            org_policy=org_pol,
+                            repo_id=scoped_repos[0] if scoped_repos else None,
+                            allow_edits=eff_pol.allow_edits,
+                            security_profile=eff_pol.security_profile,
+                            runs_today=runs_24h,
+                        )
+                        if goal_dec.allowed and not goal_dec.requires_human_approval:
+                            launch_now = True
+                        elif not goal_dec.allowed:
+                            await self._record_permission_denial(
+                                agent_id=agent.id,
+                                action="launch_goal",
+                                rule_id=goal_dec.rule_id,
+                                reason=goal_dec.reason,
+                                policy_hash=goal_dec.policy_hash,
+                            )
+                    created_action = await self.propose_app_upgrade(
+                        ControlPlaneUpgradeRequest(
+                            title=f"[{agent.name}] {findings[0]['title']}"[:180],
+                            objective="\n".join(detail_lines),
+                            target_repo_id=scoped_repos[0] if scoped_repos else None,
+                            launch_campaign=launch_now,
+                        ),
+                        triggered_by=agent.id,
+                        extra_metadata={
+                            "anomaly_signature": sig,
+                            "probes_run": probe_res["probes_run"],
+                            "agent_policy_hash": eff_pol.policy_hash,
+                        },
+                    )
+                    summary = f"{summary} · Queued proposal ({created_action.status})."
 
         if created_action is None and (reason == "manual" or findings):
             created_action = await self.db.insert_control_plane_action(
@@ -967,11 +1270,17 @@ class ControlPlaneConductor:
                     "description": (a.description or "")[:140],
                 }
             )
+        org_pol = load_policy(self.config)
         return {
             "blueprints": SPECIALIST_BLUEPRINTS,
             "probes": BUILTIN_PROBES,
             "library_assets": library_assets[:80],
             "repos": [{"id": r.id, "name": r.name} for r in repos],
+            "permission_tiers": PERMISSION_TIER_CATALOG,
+            "human_only_actions": [
+                {"action": k, "reason": v} for k, v in HUMAN_ONLY_FORBIDDEN_ACTIONS.items()
+            ],
+            "permission_ceiling": org_pol.control_plane.model_dump(),
         }
 
     async def _find_self_repo_id(self) -> str | None:
@@ -1147,36 +1456,79 @@ class ControlPlaneConductor:
             action_status = "pending_approval"
             severity_lvl = "warning"
             if req.launch_campaign and admit.allowed and target_repo_id:
-                upgrade_prompt = (
-                    f"[Control Plane App Upgrade Proposal — Isolated Branch '{branch_name}']\n"
-                    f"Title: {req.title.strip()}\n"
-                    f"Recommended Layer: {scorecard.recommended_layer}\n\n"
-                    f"Objective:\n{req.objective.strip()}\n\n"
-                    "Mandatory Guardrails (AGENTS.md):\n"
-                    "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
-                    "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
-                    "- Run `./scripts/verify_all.sh` and record verification status before finishing.\n"
-                    "- Leave final merge approval to the human via Human Attention Inbox."
+                org_pol = load_policy(self.config)
+                upgrader_agent = (
+                    await self.db.get_control_plane_agent(triggered_by)
+                    or await self.db.get_control_plane_agent("agent_app_upgrader")
                 )
-                try:
-                    camp = await self.goal_orchestrator.create_goal(
-                        GoalCreateRequest(
-                            title=f"[Upgrade] {req.title.strip()}"[:140],
-                            goal_prompt=upgrade_prompt,
-                            target_repo_ids=[target_repo_id],
-                            allow_edits=True,
-                            security_profile="safe_sandbox",
-                            brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+                compiled_mandate = (
+                    compile_execution_mandate_for_agent(
+                        upgrader_agent,
+                        title=f"[Upgrade] {req.title.strip()}",
+                        org_policy=org_pol,
+                    )
+                    if upgrader_agent is not None
+                    else None
+                )
+                if upgrader_agent is not None:
+                    launch_dec = authorize_agent_action(
+                        upgrader_agent,
+                        "launch_goal",
+                        org_policy=org_pol,
+                        repo_id=target_repo_id,
+                        allow_edits=compiled_mandate.allow_edits if compiled_mandate else True,
+                        security_profile=compiled_mandate.security_profile if compiled_mandate else "safe_sandbox",
+                    )
+                    if not launch_dec.allowed:
+                        await self._record_permission_denial(
+                            agent_id=upgrader_agent.id,
+                            action="launch_goal",
+                            rule_id=launch_dec.rule_id,
+                            reason=launch_dec.reason,
+                            policy_hash=launch_dec.policy_hash,
                         )
+                        detail_parts.append(
+                            f"Campaign auto-launch blocked by Permission PEP ({launch_dec.rule_id}): {launch_dec.reason}"
+                        )
+                        compiled_mandate = None
+                        upgrader_agent = None
+                if upgrader_agent is not None:
+                    upgrade_prompt = (
+                        f"[Control Plane App Upgrade Proposal — Isolated Branch '{branch_name}']\n"
+                        f"Title: {req.title.strip()}\n"
+                        f"Recommended Layer: {scorecard.recommended_layer}\n\n"
+                        f"Objective:\n{req.objective.strip()}\n\n"
+                        "Mandatory Guardrails (AGENTS.md):\n"
+                        "- Work strictly inside the isolated campaign worktree branch (NEVER push to main or tag v*).\n"
+                        "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
+                        "- Run `./scripts/verify_all.sh` and record verification status before finishing.\n"
+                        "- Leave final merge approval to the human via Human Attention Inbox."
                     )
-                    campaign_id = camp.id
-                    action_status = "running"
-                    detail_parts.append(
-                        f"Launched isolated-worktree Goal Campaign '{camp.id}' "
-                        f"(brain: {admit.selected_brain_id or 'auto'}, requires human approval before execution & merge)."
-                    )
-                except Exception as exc:
-                    detail_parts.append(f"Deferred campaign launch ({exc}); queued as proposal for human review.")
+                    try:
+                        camp = await self.goal_orchestrator.create_goal(
+                            GoalCreateRequest(
+                                title=f"[Upgrade] {req.title.strip()}"[:140],
+                                goal_prompt=upgrade_prompt,
+                                target_repo_ids=[target_repo_id],
+                                allow_edits=compiled_mandate.allow_edits if compiled_mandate else True,
+                                security_profile=compiled_mandate.security_profile if compiled_mandate else "safe_sandbox",
+                                network_allowlist=list(compiled_mandate.allowed_domains) if compiled_mandate else [],
+                                max_tokens_budget=compiled_mandate.max_tokens if compiled_mandate else None,
+                                max_duration_seconds=compiled_mandate.max_duration_seconds if compiled_mandate else None,
+                                brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
+                            )
+                        )
+                        campaign_id = camp.id
+                        action_status = "running"
+                        mandate_note = (
+                            f", mandate:{compiled_mandate.mandate_hash[:10]}" if compiled_mandate else ""
+                        )
+                        detail_parts.append(
+                            f"Launched isolated-worktree Goal Campaign '{camp.id}' "
+                            f"(brain: {admit.selected_brain_id or 'auto'}{mandate_note}, requires human approval before execution & merge)."
+                        )
+                    except Exception as exc:
+                        detail_parts.append(f"Deferred campaign launch ({exc}); queued as proposal for human review.")
             elif req.launch_campaign and not admit.allowed:
                 detail_parts.append(
                     f"Deferred campaign execution due to LLM Quota Governor: {admit.reason}"
@@ -1255,23 +1607,41 @@ class ControlPlaneConductor:
                         "- Update behavioral tests in tests/ and UI E2E if applicable.\n"
                         "- Run `./scripts/verify_all.sh` and record verification status before finishing."
                     )
+                    org_pol = load_policy(self.config)
+                    upgrader = await self.db.get_control_plane_agent("agent_app_upgrader")
+                    compiled_mandate = (
+                        compile_execution_mandate_for_agent(
+                            upgrader,
+                            title=f"[Upgrade] {cur.title}",
+                            org_policy=org_pol,
+                        )
+                        if upgrader is not None
+                        else None
+                    )
                     try:
                         camp = await self.goal_orchestrator.create_goal(
                             GoalCreateRequest(
                                 title=f"[Upgrade] {cur.title}"[:140],
                                 goal_prompt=upgrade_prompt,
                                 target_repo_ids=[str(target_repo_id)],
-                                allow_edits=True,
-                                security_profile="safe_sandbox",
+                                allow_edits=compiled_mandate.allow_edits if compiled_mandate else True,
+                                security_profile=compiled_mandate.security_profile if compiled_mandate else "safe_sandbox",
+                                network_allowlist=list(compiled_mandate.allowed_domains) if compiled_mandate else [],
+                                max_tokens_budget=compiled_mandate.max_tokens if compiled_mandate else None,
+                                max_duration_seconds=compiled_mandate.max_duration_seconds if compiled_mandate else None,
                                 brain_pool=[admit.selected_brain_id] if admit.selected_brain_id else [],
                             )
                         )
                         launched_campaign_id = camp.id
                         new_meta["launched_on_approve"] = True
                         new_meta["selected_brain_id"] = admit.selected_brain_id
+                        if compiled_mandate is not None:
+                            new_meta["mandate_hash"] = compiled_mandate.mandate_hash
+                            new_meta["mandate_security_profile"] = compiled_mandate.security_profile
                         detail_parts.append(
                             f"[Approved] Launched isolated-worktree Goal Campaign '{camp.id}' "
-                            f"(brain: {admit.selected_brain_id or 'auto'})."
+                            f"(brain: {admit.selected_brain_id or 'auto'}"
+                            f"{f', mandate:{compiled_mandate.mandate_hash[:10]}' if compiled_mandate else ''})."
                         )
                     except Exception as exc:
                         detail_parts.append(f"[Approved] Campaign launch deferred: {exc}")
@@ -1301,7 +1671,7 @@ class ControlPlaneConductor:
         if not quotas:
             quotas = await self.governor.refresh_quotas(probe_live_clis=False)
         goals = await self.db.list_control_plane_goals()
-        agents = await self.db.list_control_plane_agents()
+        agents = [self._effective_agent_view(a) for a in await self.db.list_control_plane_agents()]
         actions = await self.db.list_control_plane_actions(limit=40)
         all_upgrades = await self.db.list_control_plane_actions(
             limit=40, action_kind="upgrade_proposal"
@@ -1312,6 +1682,7 @@ class ControlPlaneConductor:
         evaluated_upgrades = [
             a for a in all_upgrades if a.status in ("deferred", "rejected", "approved")
         ][:20]
+        org_pol = load_policy(self.config)
         summary = {
             "total_brains": len(quotas),
             "healthy_brains": sum(1 for q in quotas if q.state in ("healthy", "unlimited")),
@@ -1322,6 +1693,8 @@ class ControlPlaneConductor:
             "pending_upgrades": len(pending_upgrades),
             "deferred_upgrades": sum(1 for a in all_upgrades if a.status == "deferred"),
             "rejected_upgrades": sum(1 for a in all_upgrades if a.status == "rejected"),
+            "permission_denials": sum(1 for a in actions if a.action_kind == "permission_denied"),
+            "max_agent_tier_ceiling": org_pol.control_plane.max_agent_tier,
             "lowest_remaining_pct": min((q.effective_remaining_pct for q in quotas), default=100.0),
         }
         return ControlPlaneOverviewResponse(

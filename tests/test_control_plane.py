@@ -729,6 +729,213 @@ async def test_control_plane_upgrade_gate_works_with_zero_configured_brains(
             assert k8s[0]["status"] == "pending_approval"
 
 
+@pytest.mark.asyncio
+async def test_control_plane_deterministic_permission_boundaries_pep_delegation_and_ceiling(
+    tmp_path: Path,
+) -> None:
+    """Verify deterministic Control Plane permission boundaries:
+    - L0-L3 least-privilege presets & canonical SHA-256 policy_hash
+    - Immutable L4 Human-Only HITL floor (always denied for every tier including L3)
+    - Repo scope, sandbox profile, probe allowlist, and compiled kernel ExecutionMandate
+    - Monotonic delegation attenuation (child <= parent, HTTP 403 on escalation)
+    - Host policy.yaml ceiling deterministically clamping SQLite agents."""
+    from agent_hub.policy import ControlPlanePolicy, OrgPolicy, save_policy
+
+    ws = tmp_path / "ws"
+    repo_a = ws / "repo-alpha"
+    repo_b = ws / "repo-beta"
+    repo_a.mkdir(parents=True)
+    repo_b.mkdir(parents=True)
+    (repo_a / "README.md").write_text("# Alpha\n", encoding="utf-8")
+    (repo_b / "README.md").write_text("# Beta\n", encoding="utf-8")
+
+    cfg = load_config(roots=[ws], data_dir=tmp_path / "data", config_dir=tmp_path / "cfg", include_global_dirs=False)
+    cfg.watch_filesystem = False
+    app = create_app(cfg)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+            # 1. Tiers catalog & built-in least-privilege defaults
+            tiers_res = await client.get("/api/control-plane/permissions/tiers")
+            assert tiers_res.status_code == 200, tiers_res.text
+            tiers_data = tiers_res.json()
+            assert [t["tier"] for t in tiers_data["tiers"]] == [
+                "L0_observer",
+                "L1_advisor",
+                "L2_sandboxed_executor",
+                "L3_delegator",
+            ]
+            l4_actions = {x["action"] for x in tiers_data["human_only_actions"]}
+            assert {"push_main", "create_release_tag", "sign_license", "disable_sandbox", "edit_own_permissions", "approve_own_upgrade"}.issubset(l4_actions)
+
+            agents = {a["id"]: a for a in (await client.get("/api/control-plane/agents")).json()}
+            assert agents["agent_conductor"]["permission_policy"]["tier"] == "L3_delegator"
+            assert agents["agent_llm_governor"]["permission_policy"]["tier"] == "L1_advisor"
+            assert agents["agent_app_upgrader"]["permission_policy"]["tier"] == "L2_sandboxed_executor"
+            assert agents["agent_reliability"]["permission_policy"]["tier"] == "L0_observer"
+            for aid in ("agent_conductor", "agent_llm_governor", "agent_app_upgrader", "agent_reliability"):
+                assert len(agents[aid]["permission_policy"]["policy_hash"]) == 64
+
+            # 2. L0 Observer: allows run_probe, denies call_llm / propose_upgrade / launch_goal / spawn_agent
+            chk_l0_ok = (
+                await client.post(
+                    "/api/control-plane/agents/agent_reliability/permissions/check",
+                    json={"action": "run_probe", "probe_id": "failure_cluster_scan"},
+                )
+            ).json()
+            assert chk_l0_ok["decision"]["allowed"] is True
+
+            for blocked_act in ("call_llm", "propose_upgrade", "launch_goal", "spawn_agent"):
+                chk = (
+                    await client.post(
+                        "/api/control-plane/agents/agent_reliability/permissions/check",
+                        json={"action": blocked_act},
+                    )
+                ).json()
+                assert chk["decision"]["allowed"] is False
+
+            # 3. L1 Advisor: allows propose_upgrade, denies launch_goal
+            chk_l1_prop = (
+                await client.post(
+                    "/api/control-plane/agents/agent_llm_governor/permissions/check",
+                    json={"action": "propose_upgrade"},
+                )
+            ).json()
+            assert chk_l1_prop["decision"]["allowed"] is True
+            assert chk_l1_prop["decision"]["requires_human_approval"] is True
+
+            chk_l1_goal = (
+                await client.post(
+                    "/api/control-plane/agents/agent_llm_governor/permissions/check",
+                    json={"action": "launch_goal", "allow_edits": True},
+                )
+            ).json()
+            assert chk_l1_goal["decision"]["allowed"] is False
+
+            # 4. L2 Sandboxed Executor: repo scope, unrestricted denial & compiled kernel ExecutionMandate
+            repos = (await client.get("/api/repos")).json()
+            rid_a = next(r["id"] for r in repos if r["name"] == "repo-alpha")
+            rid_b = next(r["id"] for r in repos if r["name"] == "repo-beta")
+
+            scoped_l2 = (
+                await client.post(
+                    "/api/control-plane/agents",
+                    json={
+                        "name": "Scoped Alpha Remediator",
+                        "execution_mode": "hybrid",
+                        "autonomy_level": "run_goal",
+                        "permission_tier": "L2_sandboxed_executor",
+                        "target_repo_ids": [rid_a],
+                        "capabilities": ["sarif_open_findings"],
+                    },
+                )
+            ).json()
+            assert scoped_l2["permission_policy"]["tier"] == "L2_sandboxed_executor"
+            assert scoped_l2["permission_policy"]["allowed_repo_ids"] == [rid_a]
+
+            # Allowed on repo-alpha -> returns compiled ExecutionMandate with mandatory denied_write_globs
+            chk_in = (
+                await client.post(
+                    f"/api/control-plane/agents/{scoped_l2['id']}/permissions/check",
+                    json={"action": "launch_goal", "repo_id": rid_a, "allow_edits": True},
+                )
+            ).json()
+            assert chk_in["decision"]["allowed"] is True
+            mandate = chk_in["compiled_mandate"]
+            assert len(mandate["mandate_hash"]) == 64
+            assert mandate["allow_edits"] is True
+            assert ".github/workflows/**" in mandate["denied_write_globs"]
+            assert "scripts/issue_license.py" in mandate["denied_write_globs"]
+
+            # Out-of-scope repo-beta -> DENIED
+            chk_out = (
+                await client.post(
+                    f"/api/control-plane/agents/{scoped_l2['id']}/permissions/check",
+                    json={"action": "launch_goal", "repo_id": rid_b, "allow_edits": True},
+                )
+            ).json()
+            assert chk_out["decision"]["allowed"] is False
+            assert chk_out["decision"]["rule_id"] == "RULE_REPO_OUT_OF_SCOPE"
+
+            # Unrestricted sandbox -> DENIED
+            chk_unr = (
+                await client.post(
+                    f"/api/control-plane/agents/{scoped_l2['id']}/permissions/check",
+                    json={"action": "launch_goal", "repo_id": rid_a, "security_profile": "unrestricted"},
+                )
+            ).json()
+            assert chk_unr["decision"]["allowed"] is False
+            assert chk_unr["decision"]["rule_id"] == "RULE_SANDBOX_REQUIRED"
+
+            # 5. Immutable L4 Human-Only floor ALWAYS denied even for L3_delegator
+            for l4_act in ("push_main", "create_release_tag", "sign_license", "disable_sandbox", "edit_own_permissions", "approve_own_upgrade"):
+                chk_l4 = (
+                    await client.post(
+                        "/api/control-plane/agents/agent_conductor/permissions/check",
+                        json={"action": l4_act},
+                    )
+                ).json()
+                assert chk_l4["decision"]["allowed"] is False
+                assert chk_l4["decision"]["rule_id"] == "RULE_L4_HUMAN_ONLY"
+
+            # 6. Monotonic Delegation Attenuation (child <= parent):
+            # 6a. L0 observer cannot spawn any child -> HTTP 403
+            esc_l0 = await client.post(
+                "/api/control-plane/agents",
+                json={
+                    "name": "Unauthorized Child",
+                    "permission_tier": "L0_observer",
+                    "spawned_by_agent_id": "agent_reliability",
+                },
+            )
+            assert esc_l0.status_code == 403
+
+            # 6b. L3 conductor (allow_edits=False) cannot spawn L2 child with allow_edits=True -> HTTP 403
+            esc_edit = await client.post(
+                "/api/control-plane/agents",
+                json={
+                    "name": "Escalated Editor Child",
+                    "permission_tier": "L2_sandboxed_executor",
+                    "spawned_by_agent_id": "agent_conductor",
+                },
+            )
+            assert esc_edit.status_code == 403
+
+            # 6c. L3 conductor spawning bounded L0 child -> HTTP 200 succeeds!
+            ok_child = await client.post(
+                "/api/control-plane/agents",
+                json={
+                    "name": "Bounded L0 Watcher",
+                    "execution_mode": "deterministic",
+                    "permission_tier": "L0_observer",
+                    "capabilities": ["git_hygiene_check"],
+                    "spawned_by_agent_id": "agent_conductor",
+                },
+            )
+            assert ok_child.status_code == 200, ok_child.text
+            assert ok_child.json()["permission_policy"]["tier"] == "L0_observer"
+
+            # 7. Host policy.yaml ceiling caps SQLite agents deterministically!
+            save_policy(
+                cfg,
+                OrgPolicy(
+                    enabled=True,
+                    control_plane=ControlPlanePolicy(
+                        max_agent_tier="L1_advisor",
+                        allow_agent_goal_launch=False,
+                        allow_agent_spawning=False,
+                    ),
+                ),
+            )
+            clamped_agents = {a["id"]: a for a in (await client.get("/api/control-plane/agents")).json()}
+            assert clamped_agents["agent_conductor"]["permission_policy"]["tier"] == "L1_advisor"
+            assert clamped_agents["agent_conductor"]["permission_policy"]["allow_spawn_agents"] is False
+            assert clamped_agents["agent_app_upgrader"]["permission_policy"]["tier"] == "L1_advisor"
+            assert clamped_agents["agent_app_upgrader"]["permission_policy"]["allow_goal_launch"] is False
+            assert clamped_agents["agent_app_upgrader"]["permission_policy"]["allow_edits"] is False
+
+
+
 
 
 

@@ -635,6 +635,7 @@ CREATE TABLE IF NOT EXISTS control_plane_agents (
   capabilities_json TEXT NOT NULL DEFAULT '[]',
   bound_asset_ids_json TEXT NOT NULL DEFAULT '[]',
   target_repo_ids_json TEXT NOT NULL DEFAULT '[]',
+  permission_policy_json TEXT NOT NULL DEFAULT '{}',
   is_builtin INTEGER NOT NULL DEFAULT 0,
   last_run_at TEXT,
   last_summary TEXT NOT NULL DEFAULT '',
@@ -790,6 +791,13 @@ MIGRATIONS: list[tuple[int, str, list[tuple[str, str, str]]]] = [
             ("control_plane_agents", "bound_asset_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("control_plane_agents", "target_repo_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("control_plane_agents", "is_builtin", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    ),
+    (
+        10,
+        "control_plane_agent_permissions",
+        [
+            ("control_plane_agents", "permission_policy_json", "TEXT NOT NULL DEFAULT '{}'"),
         ],
     ),
 ]
@@ -3879,6 +3887,41 @@ class HubDatabase:
         raw_exec = r["execution_mode"] if "execution_mode" in keys and r["execution_mode"] else (
             "deterministic" if brain_pref == "deterministic" else "hybrid"
         )
+        autonomy_val = r["autonomy_level"] if "autonomy_level" in keys and r["autonomy_level"] else "propose_upgrade"
+        caps_list = _load_list("capabilities_json")
+        bound_list = _load_list("bound_asset_ids_json") if "bound_asset_ids_json" in keys else []
+        repo_list = _load_list("target_repo_ids_json") if "target_repo_ids_json" in keys else []
+        from agent_hub.control_plane.permissions import (
+            build_policy_for_tier,
+            compile_agent_permission_policy,
+            infer_default_tier,
+        )
+        from agent_hub.models import AgentPermissionPolicy
+
+        perm_policy: AgentPermissionPolicy
+        raw_perm = r["permission_policy_json"] if "permission_policy_json" in keys else "{}"
+        parsed_perm: dict[str, Any] = {}
+        try:
+            obj = json.loads(raw_perm or "{}")
+            if isinstance(obj, dict):
+                parsed_perm = obj
+        except Exception:
+            parsed_perm = {}
+        if parsed_perm and parsed_perm.get("tier"):
+            try:
+                perm_policy = compile_agent_permission_policy(AgentPermissionPolicy.model_validate(parsed_perm))
+            except Exception:
+                perm_policy = build_policy_for_tier(
+                    infer_default_tier(role=r["role"], execution_mode=raw_exec, autonomy_level=autonomy_val),
+                    allowed_asset_ids=bound_list,
+                    allowed_repo_ids=repo_list,
+                )
+        else:
+            perm_policy = build_policy_for_tier(
+                infer_default_tier(role=r["role"], execution_mode=raw_exec, autonomy_level=autonomy_val),
+                allowed_asset_ids=bound_list,
+                allowed_repo_ids=repo_list,
+            )
         return ControlPlaneAgentRecord(
             id=r["id"],
             name=r["name"],
@@ -3890,10 +3933,11 @@ class HubDatabase:
             brain_preference=brain_pref,
             trigger_mode=r["trigger_mode"] if "trigger_mode" in keys and r["trigger_mode"] else "every_tick",
             interval_minutes=int(r["interval_minutes"]) if "interval_minutes" in keys and r["interval_minutes"] else 60,
-            autonomy_level=r["autonomy_level"] if "autonomy_level" in keys and r["autonomy_level"] else "propose_upgrade",
-            capabilities=_load_list("capabilities_json"),
-            bound_asset_ids=_load_list("bound_asset_ids_json") if "bound_asset_ids_json" in keys else [],
-            target_repo_ids=_load_list("target_repo_ids_json") if "target_repo_ids_json" in keys else [],
+            autonomy_level=autonomy_val,
+            capabilities=caps_list,
+            bound_asset_ids=bound_list,
+            target_repo_ids=repo_list,
+            permission_policy=perm_policy,
             is_builtin=bool(r["is_builtin"]) if "is_builtin" in keys else (r["role"] in ("conductor", "llm_governor", "app_upgrader", "reliability")),
             last_run_at=r["last_run_at"],
             last_summary=r["last_summary"] or "",
@@ -3909,9 +3953,9 @@ class HubDatabase:
                 INSERT INTO control_plane_agents (
                   id, name, role, description, enabled, status, execution_mode, brain_preference,
                   trigger_mode, interval_minutes, autonomy_level, capabilities_json,
-                  bound_asset_ids_json, target_repo_ids_json, is_builtin,
+                  bound_asset_ids_json, target_repo_ids_json, permission_policy_json, is_builtin,
                   last_run_at, last_summary, run_count, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   name=excluded.name,
                   role=excluded.role,
@@ -3926,6 +3970,7 @@ class HubDatabase:
                   capabilities_json=excluded.capabilities_json,
                   bound_asset_ids_json=excluded.bound_asset_ids_json,
                   target_repo_ids_json=excluded.target_repo_ids_json,
+                  permission_policy_json=excluded.permission_policy_json,
                   is_builtin=excluded.is_builtin,
                   last_run_at=excluded.last_run_at,
                   last_summary=excluded.last_summary,
@@ -3947,6 +3992,7 @@ class HubDatabase:
                     json.dumps(agent.capabilities),
                     json.dumps(agent.bound_asset_ids),
                     json.dumps(agent.target_repo_ids),
+                    json.dumps(agent.permission_policy.model_dump()),
                     int(agent.is_builtin),
                     agent.last_run_at,
                     agent.last_summary,

@@ -11,6 +11,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Shield,
   ShieldAlert,
   Sparkles,
   Target,
@@ -27,6 +28,7 @@ import type {
   ControlPlaneExecutionMode,
   ControlPlaneGoalCategory,
   ControlPlaneOverviewResponse,
+  ControlPlanePermissionTier,
   ControlPlaneQuotaPolicyRecord,
   ControlPlaneQuotaState,
   ControlPlaneTriggerMode,
@@ -144,6 +146,32 @@ const EXEC_MODE_META: Record<ControlPlaneExecutionMode, { label: string; cls: st
   },
 };
 
+const PERMISSION_TIER_META: Record<
+  ControlPlanePermissionTier,
+  { label: string; cls: string; summary: string }
+> = {
+  L0_observer: {
+    label: "L0 Observer",
+    cls: "border-slate-600/60 bg-slate-800/80 text-slate-200",
+    summary: "Read-only $0 probes only",
+  },
+  L1_advisor: {
+    label: "L1 Advisor",
+    cls: "border-sky-500/40 bg-sky-500/15 text-sky-200",
+    summary: "Propose-only + capped LLM",
+  },
+  L2_sandboxed_executor: {
+    label: "L2 Sandboxed",
+    cls: "border-amber-500/40 bg-amber-500/15 text-amber-200",
+    summary: "Worktree Goals + Mandate",
+  },
+  L3_delegator: {
+    label: "L3 Delegator",
+    cls: "border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-200",
+    summary: "Bounded Spawner (child <= parent)",
+  },
+};
+
 const AUTONOMY_LABEL: Record<ControlPlaneAutonomyLevel, string> = {
   observe: "Observe & Log",
   propose_upgrade: "Propose Upgrade (Human Gate)",
@@ -221,6 +249,11 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
   const [agentExtraCaps, setAgentExtraCaps] = useState("");
   const [selectedBoundAssets, setSelectedBoundAssets] = useState<string[]>([]);
   const [selectedTargetRepos, setSelectedTargetRepos] = useState<string[]>([]);
+  const [agentPermTier, setAgentPermTier] = useState<ControlPlanePermissionTier>("L1_advisor");
+  const [agentMaxRunsPerDay, setAgentMaxRunsPerDay] = useState(48);
+  const [agentMaxTokensPerDay, setAgentMaxTokensPerDay] = useState(250000);
+  const [agentAllowedDomains, setAgentAllowedDomains] = useState("");
+  const [agentDeniedWriteGlobs, setAgentDeniedWriteGlobs] = useState("");
 
   // Propose App Upgrade form + Reasoning Gate preview
   const [showUpgradeForm, setShowUpgradeForm] = useState(false);
@@ -367,6 +400,32 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     setAgentExtraCaps("");
     setSelectedBoundAssets([]);
     setSelectedTargetRepos([]);
+    setAgentPermTier("L1_advisor");
+    setAgentMaxRunsPerDay(48);
+    setAgentMaxTokensPerDay(250000);
+    setAgentAllowedDomains("");
+    setAgentDeniedWriteGlobs("");
+  };
+
+  const applyTierDefaults = (tier: ControlPlanePermissionTier) => {
+    setAgentPermTier(tier);
+    const spec = (catalog?.permission_tiers || []).find((t) => t.tier === tier);
+    if (spec) {
+      setAgentMaxRunsPerDay(spec.max_runs_per_day);
+      setAgentMaxTokensPerDay(spec.max_tokens_per_day);
+    } else if (tier === "L0_observer") {
+      setAgentMaxRunsPerDay(48);
+      setAgentMaxTokensPerDay(0);
+    } else if (tier === "L1_advisor") {
+      setAgentMaxRunsPerDay(48);
+      setAgentMaxTokensPerDay(250000);
+    } else if (tier === "L2_sandboxed_executor") {
+      setAgentMaxRunsPerDay(12);
+      setAgentMaxTokensPerDay(1000000);
+    } else {
+      setAgentMaxRunsPerDay(48);
+      setAgentMaxTokensPerDay(1500000);
+    }
   };
 
   const applyBlueprint = (bp: ControlPlaneBlueprintInfo) => {
@@ -380,6 +439,9 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     setAgentAutonomy(bp.autonomy_level);
     setSelectedProbes([...bp.capabilities]);
     setAgentExtraCaps("");
+    applyTierDefaults(
+      bp.permission_tier || (bp.autonomy_level === "observe" ? "L0_observer" : "L1_advisor")
+    );
   };
 
   const startEditAgent = (a: ControlPlaneAgentRecord) => {
@@ -396,6 +458,12 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
     setAgentExtraCaps(a.capabilities.filter((c) => !knownProbeIds.has(c)).join(", "));
     setSelectedBoundAssets([...(a.bound_asset_ids || [])]);
     setSelectedTargetRepos([...(a.target_repo_ids || [])]);
+    const pp = a.permission_policy;
+    setAgentPermTier(pp?.tier || (a.autonomy_level === "observe" ? "L0_observer" : "L1_advisor"));
+    setAgentMaxRunsPerDay(pp?.max_runs_per_day ?? 48);
+    setAgentMaxTokensPerDay(pp?.max_tokens_per_day ?? 0);
+    setAgentAllowedDomains((pp?.allowed_domains || []).join(", "));
+    setAgentDeniedWriteGlobs((pp?.denied_write_globs || []).join(", "));
     setShowAgentForm(true);
   };
 
@@ -418,6 +486,37 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
         ])
       );
       const effectiveBrain = agentExecMode === "deterministic" ? "deterministic" : agentBrainPref;
+      const tierSpec = (catalog?.permission_tiers || []).find((t) => t.tier === agentPermTier);
+      const parsedDomains = agentAllowedDomains
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const parsedDeniedGlobs = agentDeniedWriteGlobs
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const permissionPolicyPayload = {
+        tier: agentPermTier,
+        allowed_actions: tierSpec?.allowed_actions || [],
+        allowed_probes: selectedProbes,
+        allowed_asset_ids: selectedBoundAssets,
+        allowed_repo_ids: selectedTargetRepos,
+        allow_edits: tierSpec ? tierSpec.allow_edits : agentPermTier === "L2_sandboxed_executor",
+        allowed_write_globs: [],
+        denied_write_globs: parsedDeniedGlobs,
+        security_profile:
+          tierSpec?.security_profile || (agentPermTier === "L0_observer" ? "airgapped" : "safe_sandbox"),
+        allowed_domains: parsedDomains,
+        allow_llm_calls: tierSpec ? tierSpec.allow_llm_calls : agentPermTier !== "L0_observer",
+        allow_goal_launch: tierSpec
+          ? tierSpec.allow_goal_launch
+          : agentPermTier === "L2_sandboxed_executor" || agentPermTier === "L3_delegator",
+        allow_spawn_agents: tierSpec ? tierSpec.allow_spawn_agents : agentPermTier === "L3_delegator",
+        max_runs_per_day: Math.max(0, Number(agentMaxRunsPerDay) || 0),
+        max_tokens_per_day: Math.max(0, Number(agentMaxTokensPerDay) || 0),
+        max_cost_usd_per_day: tierSpec?.max_cost_usd_per_day ?? (agentPermTier === "L0_observer" ? 0 : 1),
+        max_duration_seconds: tierSpec?.max_duration_seconds ?? 300,
+      };
       if (editingAgentId) {
         await api.updateControlPlaneAgent(editingAgentId, {
           name: agentName.trim(),
@@ -430,8 +529,10 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
           capabilities: mergedCaps,
           bound_asset_ids: selectedBoundAssets,
           target_repo_ids: selectedTargetRepos,
+          permission_tier: agentPermTier,
+          permission_policy: permissionPolicyPayload,
         });
-        setNotice(`Updated specialist agent "${agentName.trim()}".`);
+        setNotice(`Updated specialist agent "${agentName.trim()}" (${PERMISSION_TIER_META[agentPermTier].label}).`);
       } else {
         await api.spawnControlPlaneAgent({
           name: agentName.trim(),
@@ -445,8 +546,10 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
           capabilities: mergedCaps,
           bound_asset_ids: selectedBoundAssets,
           target_repo_ids: selectedTargetRepos,
+          permission_tier: agentPermTier,
+          permission_policy: permissionPolicyPayload,
         });
-        setNotice(`Spawned specialist agent "${agentName.trim()}" in the Control Plane.`);
+        setNotice(`Spawned specialist agent "${agentName.trim()}" (${PERMISSION_TIER_META[agentPermTier].label}).`);
       }
       resetAgentForm();
       setShowAgentForm(false);
@@ -1223,6 +1326,86 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                 </div>
               )}
 
+              {/* Deterministic Permission Boundary (L0–L3 + Immutable L4 HITL Floor) */}
+              <div className="space-y-2 rounded-lg border border-indigo-500/30 bg-indigo-950/20 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-200">
+                    <Shield className="h-3 w-3 text-indigo-400" />
+                    Deterministic Permission Boundary
+                  </span>
+                  {catalog?.permission_ceiling && (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      policy.yaml ceiling: {catalog.permission_ceiling.max_agent_tier}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {(["L0_observer", "L1_advisor", "L2_sandboxed_executor", "L3_delegator"] as ControlPlanePermissionTier[]).map(
+                    (tierKey) => {
+                      const tm = PERMISSION_TIER_META[tierKey];
+                      const active = agentPermTier === tierKey;
+                      return (
+                        <button
+                          key={tierKey}
+                          type="button"
+                          onClick={() => applyTierDefaults(tierKey)}
+                          className={`rounded-md border px-2 py-1.5 text-left transition ${
+                            active
+                              ? `${tm.cls} ring-1 ring-white/30`
+                              : "border-slate-800 bg-slate-900/80 text-slate-400 hover:text-slate-200"
+                          }`}
+                          title={tm.summary}
+                        >
+                          <div className="text-[11px] font-semibold">{tm.label}</div>
+                          <div className="text-[9px] opacity-80">{tm.summary}</div>
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="space-y-0.5 text-[10px] text-slate-400">
+                    <span>Max runs / 24h</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      value={agentMaxRunsPerDay}
+                      onChange={(e) => setAgentMaxRunsPerDay(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-[10px] text-slate-400">
+                    <span>Max tokens / 24h (0 = $0 deterministic)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50000}
+                      value={agentMaxTokensPerDay}
+                      onChange={(e) => setAgentMaxTokensPerDay(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={agentAllowedDomains}
+                    onChange={(e) => setAgentAllowedDomains(e.target.value)}
+                    placeholder="Allowed egress domains (empty = air-gapped)"
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                  />
+                  <input
+                    value={agentDeniedWriteGlobs}
+                    onChange={(e) => setAgentDeniedWriteGlobs(e.target.value)}
+                    placeholder="Extra denied write globs (e.g. infra/**)"
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-white"
+                  />
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  L4 Human-Only Floor (always hard-blocked): <span className="font-mono text-rose-300/90">push_main, create_release_tag, sign_license, disable_sandbox, edit_own_permissions, approve_own_upgrade</span>
+                </div>
+              </div>
+
               <input
                 value={agentExtraCaps}
                 onChange={(e) => setAgentExtraCaps(e.target.value)}
@@ -1254,6 +1437,9 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
           <div className="space-y-2.5">
             {(data?.agents || []).map((a) => {
               const execMeta = EXEC_MODE_META[a.execution_mode || "deterministic"] || EXEC_MODE_META.deterministic;
+              const permPol = a.permission_policy;
+              const tierKey: ControlPlanePermissionTier = permPol?.tier || "L1_advisor";
+              const tierMeta = PERMISSION_TIER_META[tierKey] || PERMISSION_TIER_META.L1_advisor;
               const assetLookup = new Map((catalog?.library_assets || []).map((x) => [x.id, x.name]));
               return (
                 <div
@@ -1264,6 +1450,13 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-semibold text-white">{a.name}</span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${tierMeta.cls}`}
+                          title={`Permission Policy ${permPol?.policy_hash ? `sha256:${permPol.policy_hash.slice(0, 12)}` : ""} · ${tierMeta.summary}`}
+                        >
+                          <Shield className="h-2.5 w-2.5" />
+                          {tierMeta.label}
+                        </span>
                         <span
                           className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${execMeta.cls}`}
                         >
@@ -1338,6 +1531,35 @@ export function ControlPlaneView({ onOpenGoal, onChanged }: Props) {
                           Skill/Tool: {assetLookup.get(aid) || aid}
                         </span>
                       ))}
+                    </div>
+                  )}
+
+                  {/* Deterministic Permission Boundary Summary Strip */}
+                  {permPol && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="text-slate-500">Boundary:</span>
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                        {permPol.allow_edits ? "Worktree Edits" : "Read-Only"}
+                      </span>
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-slate-300">
+                        {permPol.security_profile}
+                      </span>
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                        {permPol.max_runs_per_day}/day runs
+                      </span>
+                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                        {permPol.max_tokens_per_day === 0
+                          ? "$0 / 0 tok"
+                          : `${Math.round(permPol.max_tokens_per_day / 1000)}k tok/day`}
+                      </span>
+                      {permPol.policy_hash && (
+                        <span
+                          className="rounded border border-indigo-500/20 bg-indigo-950/30 px-1.5 py-0.5 font-mono text-indigo-300"
+                          title={`Canonical SHA-256 Permission Policy Fingerprint: ${permPol.policy_hash}`}
+                        >
+                          pol:{permPol.policy_hash.slice(0, 8)}
+                        </span>
+                      )}
                     </div>
                   )}
 
